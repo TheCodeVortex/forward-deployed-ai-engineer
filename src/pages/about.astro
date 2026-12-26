@@ -1,0 +1,246 @@
+---
+/**
+ * /about/: who writes the wiki, why it exists, and how to reach the author.
+ * Linked from the footer on every page. The author's details live in AUTHOR (site.ts).
+ */
+import { Icon, LinkButton } from '@astrojs/starlight/components';
+import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
+
+import { getCurriculum, getStartHref } from '~/lib/curriculum';
+import { ABOUT_META, AUTHOR, SITE } from '~/lib/site';
+
+const { tracks, order } = await getCurriculum();
+const startHref = await getStartHref();
+
+const stats = [
+  { value: tracks.length, label: 'tracks' },
+  { value: order.length, label: 'lessons' },
+  { value: 'Free', label: 'no sign-up' },
+];
+const host = (href: string) => {
+  const url = new URL(href);
+  return `${url.hostname.replace(/^www\./, '')}${url.pathname.replace(/\/$/, '')}`;
+};
+---
+
+<StarlightPage
+  frontmatter={{
+    title: ABOUT_META.title,
+    description: ABOUT_META.description,
+    template: 'splash',
+    type: 'reference',
+    tableOfContents: false,
+  }}
+>
+  <div class="fp-about">
+    <div class="fp-about__intro not-content">
+      <span class="fp-about__avatar" aria-hidden="true">
+        {AUTHOR.initials}
+      </span>
+      <p class="fp-about__role">{AUTHOR.role}</p>
+    </div>
+
+    <section aria-labelledby="why-this-wiki">
+      <h2 id="why-this-wiki">Why this wiki</h2>
+      <p>
+        I wrote {SITE.name} as the guide I wanted while building AI products. Getting a demo to work
+        is the easy part. The hard part is the gap between that demo and a system a customer relies
+        on every day: discovery and scoping, the Claude API, retrieval, agents, evals, security,
+        cost, and keeping it all running in production.
+      </p>
+      <p>
+        Every lesson has runnable code, exercises, and a quiz. It's free, there's no sign-up, and
+        your progress stays in your browser.
+      </p>
+      <dl class="fp-about__stats not-content">
+        {stats.map((s) => (
+          <div>
+            <dt>{s.label}</dt>
+            <dd>{s.value}</dd>
+          </div>
+        ))}
+      </dl>
+    </section>
+
+    <section aria-labelledby="get-in-touch">
+      <h2 id="get-in-touch">Get in touch</h2>
+      <p>
+        Spotted a mistake, have feedback on a lesson, or want to talk about forward deployed
+        engineering or a role? I'd like to hear from you.
+      </p>
+      <ul class="fp-about__links not-content">
+        {AUTHOR.links.map((link) => (
+          <li>
+            <a href={link.href} rel="me noopener">
+              <Icon name={link.icon} size="1.5rem" class="fp-about__icon" />
+              <span class="fp-about__link-text">
+                <span class="fp-about__link-label">{link.label}</span>
+                <span class="fp-about__link-note">{link.note}</span>
+                <span class="fp-about__link-host">{host(link.href)}</span>
+              </span>
+            </a>
+          </li>
+        ))}
+      </ul>
+    </section>
+
+    <div class="fp-about__cta not-content">
+      <LinkButton href={startHref} icon="right-arrow">
+        Start reading the wiki
+      </LinkButton>
+      <LinkButton href="/roadmap/" variant="minimal">
+        See the roadmap
+      </LinkButton>
+    </div>
+  </div>
+</StarlightPage>
+
+<style>
+  .fp-about {
+    display: grid;
+    gap: 2.5rem;
+    max-width: 44rem;
+  }
+  .fp-about section > :first-child {
+    margin-top: 0;
+  }
+
+  .fp-about__intro {
+    display: flex;
+    align-items: center;
+    gap: 1.25rem;
+  }
+  .fp-about__avatar {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 4.5rem;
+    height: 4.5rem;
+    border: 1px solid var(--fp-border-strong);
+    border-radius: 50%;
+    background: var(--fp-accent-soft);
+    color: var(--fp-text-strong);
+    font-size: var(--fp-text-xl);
+    font-weight: 700;
+    letter-spacing: 0.02em;
+  }
+  .fp-about__role {
+    margin: 0;
+    max-width: 48ch;
+    color: var(--fp-text-muted);
+    font-size: var(--fp-text-lg);
+    line-height: 1.5;
+    text-wrap: pretty;
+  }
+
+  .fp-about__stats {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.75rem;
+    margin: 1.5rem 0 0;
+  }
+  .fp-about__stats div {
+    display: flex;
+    flex-direction: column-reverse;
+    justify-content: flex-end;
+    gap: 0.125rem;
+    padding: 1rem 1.125rem;
+    border: 1px solid var(--fp-border);
+    border-radius: var(--fp-radius);
+    background: var(--fp-surface);
+  }
+  .fp-about__stats dt {
+    color: var(--fp-text-muted);
+    font-size: var(--fp-text-sm);
+  }
+  .fp-about__stats dd {
+    margin: 0;
+    color: var(--fp-text-strong);
+    font-size: var(--fp-text-2xl);
+    font-weight: 700;
+    line-height: 1.1;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .fp-about__links {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+    gap: 0.75rem;
+    margin: 1.25rem 0 0;
+    padding: 0;
+    list-style: none;
+  }
+  .fp-about__links a {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.875rem;
+    height: 100%;
+    padding: 1rem 1.125rem;
+    border: 1px solid var(--fp-border);
+    border-radius: var(--fp-radius);
+    background: var(--fp-surface);
+    color: var(--fp-text);
+    text-decoration: none;
+    transition:
+      border-color var(--fp-duration) var(--fp-ease),
+      background-color var(--fp-duration) var(--fp-ease);
+  }
+  .fp-about__links a:hover {
+    border-color: var(--fp-accent);
+    background: color-mix(in srgb, var(--fp-accent) 6%, var(--fp-surface));
+  }
+  .fp-about__links :global(.fp-about__icon) {
+    flex: none;
+    margin-top: 0.125rem;
+    color: var(--fp-text-strong);
+  }
+  .fp-about__link-text {
+    display: grid;
+    gap: 0.125rem;
+    min-width: 0;
+  }
+  .fp-about__link-label {
+    color: var(--fp-text-strong);
+    font-weight: 600;
+  }
+  .fp-about__link-note {
+    color: var(--fp-text-muted);
+    font-size: var(--fp-text-sm);
+  }
+  .fp-about__link-host {
+    overflow-wrap: anywhere;
+    color: var(--fp-accent-strong);
+    font-size: var(--fp-text-sm);
+  }
+
+  .fp-about__cta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.75rem 1.25rem;
+  }
+  /* Starlight adds a margin to link buttons on small screens; the gap spaces them here. */
+  .fp-about__cta :global(.sl-link-button) {
+    margin: 0;
+  }
+
+  @media (max-width: 30rem) {
+    .fp-about__intro {
+      align-items: flex-start;
+    }
+    .fp-about__avatar {
+      width: 3.5rem;
+      height: 3.5rem;
+      font-size: var(--fp-text-lg);
+    }
+    .fp-about__stats {
+      gap: 0.5rem;
+    }
+    .fp-about__stats div {
+      padding: 0.75rem;
+    }
+    .fp-about__stats dd {
+      font-size: var(--fp-text-xl);
+    }
+  }
+</style>

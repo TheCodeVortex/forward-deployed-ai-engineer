@@ -139,6 +139,7 @@ async function checkExternal(urls) {
   const headers = { 'user-agent': 'Mozilla/5.0 (compatible; site-link-check/1.0)', accept: '*/*' };
   // A dead host or an HTTP error is broken; anything else (bot blocking, rate limits,
   // TLS or protocol trouble on this machine, timeouts) is reported as "couldn't check".
+  // 999 is LinkedIn's answer to any non-browser client.
   const DEAD = new Set(['ENOTFOUND', 'ECONNREFUSED', 'EAI_AGAIN']);
   const one = async (url) => {
     let status = 0;
@@ -158,7 +159,7 @@ async function checkExternal(urls) {
       }
     }
     const blocked =
-      [401, 403, 429].includes(status) || (typeof status === 'string' && !DEAD.has(status));
+      [401, 403, 429, 999].includes(status) || (typeof status === 'string' && !DEAD.has(status));
     return { url, status, kind: blocked ? 'blocked' : 'broken' };
   };
   const results = [];

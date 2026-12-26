@@ -5,7 +5,7 @@
  */
 import { getCollection } from 'astro:content';
 
-import { ROADMAP_META, SITE } from './site';
+import { ABOUT_META, ROADMAP_META, SITE } from './site';
 
 export interface OgPage {
   title: string;
@@ -36,6 +36,7 @@ async function load(): Promise<Record<string, OgPage>> {
     // Plain Astro pages that aren't in the docs collection.
     index: { title: SITE.tagline.replace(/\.$/, ''), description: SITE.description },
     roadmap: { title: ROADMAP_META.title, description: ROADMAP_META.description },
+    about: { title: ABOUT_META.title, description: ABOUT_META.description },
   };
   for (const entry of docs) {
     pages[ogKey(entry.id)] = { title: entry.data.title, description: entry.data.description ?? '' };

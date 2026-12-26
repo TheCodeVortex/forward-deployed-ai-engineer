@@ -61,7 +61,7 @@ src/
     schemas.ts     Zod schemas for frontmatter, quizzes, and glossary terms
     curriculum.ts  the track → module → lesson tree
     og.ts          OpenGraph image keys
-  pages/           landing page, roadmap, rss.xml, robots.txt, og/[...key].ts
+  pages/           landing page, roadmap, about, rss.xml, robots.txt, og/[...key].ts
   route-data.ts    Starlight middleware: SEO tags, prev/next rules
   scripts/         small browser scripts (progress, accessibility fixes)
 public/

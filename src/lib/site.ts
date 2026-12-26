@@ -18,6 +18,36 @@ export const ROADMAP_META = {
 } as const;
 
 /**
+ * The site's author, shown on /about/ and credited in the footer. Links open in the same
+ * tab; `icon` names a Starlight built-in icon.
+ */
+export const AUTHOR = {
+  name: 'Ghassen Khabacha',
+  initials: 'GK',
+  role: 'Senior full-stack engineer building AI products with Node.js, React, and Next.js.',
+  links: [
+    {
+      label: 'LinkedIn',
+      note: 'Connect or send a message',
+      href: 'https://www.linkedin.com/in/khabacha/',
+      icon: 'linkedin',
+    },
+    {
+      label: 'GitHub',
+      note: 'Code and projects',
+      href: 'https://github.com/TheCodeVortex',
+      icon: 'github',
+    },
+  ],
+} as const;
+
+/** The about page's title and description, shared with its OpenGraph image. */
+export const ABOUT_META = {
+  title: AUTHOR.name,
+  description: `Who writes ${SITE.name}, why it exists, and how to get in touch.`,
+} as const;
+
+/**
  * Primary header navigation. `match` is the path prefix that marks a link as current.
  * "Start here" is resolved by getNavLinks in curriculum.ts: Track 0's overview, with
  * fallbacks so it never points at a missing page.

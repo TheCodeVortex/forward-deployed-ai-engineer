@@ -23,6 +23,7 @@ test.describe('pages', () => {
   for (const path of [
     '/',
     '/roadmap/',
+    '/about/',
     '/start-here/',
     '/claude-api/',
     '/claude-api/api-essentials/',
@@ -134,6 +135,29 @@ test('the mobile menu opens and navigates', async ({ page, isMobile }) => {
   await sidebar.locator('summary', { hasText: 'Reference' }).click();
   await sidebar.getByRole('link', { name: 'Glossary' }).click();
   await expect(page).toHaveURL(/\/reference\/glossary\/$/);
+});
+
+test('the footer credit leads to the about page and its contact links', async ({ page }) => {
+  await page.goto(LESSON);
+  const footer = page.locator('.site-footer');
+  await expect(footer.getByRole('link', { name: 'GitHub' })).toHaveAttribute('href', /github\.com/);
+  await footer.locator('.copy').getByRole('link').click();
+  await expect(page).toHaveURL(/\/about\/$/);
+  await expect(page.getByRole('heading', { level: 2, name: 'Get in touch' })).toBeVisible();
+  // Starlight puts the footer inside <main>, so look in the page's own contact list.
+  const contact = page.getByRole('region', { name: 'Get in touch' }).getByRole('list');
+  await expect(contact.getByRole('link', { name: /LinkedIn/ })).toHaveAttribute(
+    'href',
+    /linkedin\.com/,
+  );
+  await expect(contact.getByRole('link', { name: /GitHub/ })).toHaveAttribute(
+    'href',
+    /github\.com/,
+  );
+  await expect(page.getByRole('link', { name: 'Start reading the wiki' })).toHaveAttribute(
+    'href',
+    /\/start-here\//,
+  );
 });
 
 test('unknown pages get the designed 404', async ({ page }) => {

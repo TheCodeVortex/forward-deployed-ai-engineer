@@ -11,6 +11,7 @@ const WCAG = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
 const KEY_PAGES = [
   '/',
   '/roadmap/',
+  '/about/',
   '/start-here/',
   '/start-here/how-to-use-this-wiki/',
   '/claude-api/',

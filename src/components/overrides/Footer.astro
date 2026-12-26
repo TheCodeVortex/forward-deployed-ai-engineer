@@ -4,12 +4,13 @@
  * "Mark as complete" toggle; then every page gets prev/next pagination and the site footer.
  * Edit links and git-based dates stay off until there's a repo.
  */
+import { Icon } from '@astrojs/starlight/components';
 import Pagination from '@astrojs/starlight/components/Pagination.astro';
 
 import MarkComplete from '~/components/islands/MarkComplete';
 import ModuleProgress from '~/components/progress/ModuleProgress.astro';
 import { getNavLinks, LEARNABLE_TYPES } from '~/lib/curriculum';
-import { SITE } from '~/lib/site';
+import { AUTHOR, SITE } from '~/lib/site';
 
 const { entry } = Astro.locals.starlightRoute;
 const { data } = entry;
@@ -78,13 +79,27 @@ const navLinks = await getNavLinks();
           </li>
         ))}
         <li>
+          <a href="/about/">About</a>
+        </li>
+        <li>
           <a href="/rss.xml">RSS</a>
         </li>
       </ul>
     </nav>
-    <p class="copy">
-      © {year} {SITE.name}
-    </p>
+    <div class="credits">
+      <p class="copy">
+        © {year} {SITE.name}. Built by <a href="/about/">{AUTHOR.name}</a>.
+      </p>
+      <ul class="social">
+        {AUTHOR.links.map((link) => (
+          <li>
+            <a href={link.href} rel="me noopener" aria-label={link.label} title={link.label}>
+              <Icon name={link.icon} size="1.125rem" />
+            </a>
+          </li>
+        ))}
+      </ul>
+    </div>
   </div>
 </footer>
 
@@ -151,7 +166,8 @@ const navLinks = await getNavLinks();
   }
   ul {
     display: flex;
-    gap: 1rem;
+    flex-wrap: wrap;
+    gap: 0.25rem 1rem;
     margin: 0;
     padding: 0;
     list-style: none;
@@ -163,11 +179,37 @@ const navLinks = await getNavLinks();
   a:hover {
     color: var(--fp-text-strong);
   }
-  .copy {
+  .credits {
     grid-column: 1 / -1;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem 1rem;
+  }
+  .copy {
     margin: 0;
     font-size: var(--fp-text-xs);
     color: var(--fp-text-subtle);
+  }
+  .copy a {
+    color: var(--fp-text-muted);
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+  }
+  .social {
+    gap: 0.25rem;
+  }
+  .social a {
+    display: grid;
+    place-items: center;
+    /* 24px minimum target size (WCAG 2.5.8). */
+    width: 2rem;
+    height: 2rem;
+    border-radius: var(--fp-radius-sm);
+  }
+  .social a:hover {
+    background: var(--fp-surface-2);
   }
   @media (max-width: 40rem) {
     .site-footer {
