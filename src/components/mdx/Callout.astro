@@ -1,0 +1,90 @@
+---
+/**
+ * Callout box. Each type has its own icon and label, so meaning never relies on color.
+ *
+ * <Callout type="in-the-field">When a customer says "the AI feels slow"…</Callout>
+ * <Callout type="tip" title="Custom title">…</Callout>
+ */
+import { Briefcase, Info, Lightbulb, MessagesSquare, TriangleAlert } from 'lucide-react';
+
+type CalloutType = 'note' | 'tip' | 'warning' | 'in-the-field' | 'interview-angle';
+
+interface Props {
+  type?: CalloutType;
+  title?: string;
+}
+
+const variants = {
+  note: { label: 'Note', Icon: Info },
+  tip: { label: 'Tip', Icon: Lightbulb },
+  warning: { label: 'Warning', Icon: TriangleAlert },
+  'in-the-field': { label: 'In the field', Icon: Briefcase },
+  'interview-angle': { label: 'Interview angle', Icon: MessagesSquare },
+} as const;
+
+const { type = 'note', title } = Astro.props;
+const { label, Icon } = variants[type];
+const heading = title ?? label;
+---
+
+<aside class:list={['fp-callout', `fp-callout--${type}`]} aria-label={heading}>
+  <p class="fp-callout__title">
+    <Icon size={18} strokeWidth={2} aria-hidden="true" />
+    <span>{heading}</span>
+  </p>
+  <div class="fp-callout__body">
+    <slot />
+  </div>
+</aside>
+
+<style>
+  .fp-callout {
+    --hue: var(--fp-note);
+    margin-block: 1.5rem;
+    padding: 1rem 1.125rem;
+    border: 1px solid color-mix(in srgb, var(--hue) 28%, var(--fp-border));
+    border-inline-start: 3px solid var(--hue);
+    border-radius: var(--fp-radius);
+    background: color-mix(in srgb, var(--hue) 7%, var(--fp-bg));
+  }
+  .fp-callout--tip {
+    --hue: var(--fp-tip);
+  }
+  .fp-callout--warning {
+    --hue: var(--fp-warning);
+  }
+  .fp-callout--in-the-field {
+    --hue: var(--fp-field);
+  }
+  .fp-callout--interview-angle {
+    --hue: var(--fp-interview);
+  }
+  .fp-callout__title {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    margin: 0;
+    /* Nudged toward the strong text color: keeps the hue, clears 4.5:1 on the tint. */
+    color: color-mix(in srgb, var(--hue) 80%, var(--fp-text-strong));
+    font-weight: 600;
+    line-height: 1.3;
+  }
+  .fp-callout__title :global(svg) {
+    flex-shrink: 0;
+  }
+  .fp-callout__body {
+    margin-top: 0.5rem;
+    color: var(--fp-text);
+  }
+  .fp-callout__body > :global(:first-child) {
+    margin-top: 0;
+  }
+  .fp-callout__body :global(:not(pre) > code) {
+    background: color-mix(in srgb, var(--hue) 10%, var(--fp-surface));
+    border-color: color-mix(in srgb, var(--hue) 25%, var(--fp-border));
+  }
+  /* On the light tints the accent drops just under 4.5:1; the stronger accent is ≥ 6:1. */
+  :global([data-theme='light']) .fp-callout__body :global(a:not(.fp-term__trigger)) {
+    color: var(--fp-accent-strong);
+  }
+</style>

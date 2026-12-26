@@ -1,0 +1,144 @@
+---
+title: The FDE skills matrix
+description: The skills the job draws on, what "working level" looks like for each, and a self-assessment that turns your ratings into a ranked study list.
+type: lesson
+status: complete
+level: beginner
+estimatedTime: 30
+prerequisites:
+  - start-here/fde-vs-other-roles
+objectives:
+  - Name the skill areas FDE work draws on and what working level means for each
+  - Rate yourself honestly against concrete descriptions
+  - Turn your ratings into a ranked list of tracks to study
+tags: [orientation, career, self-assessment]
+lastUpdated: 2026-12-25
+sidebar:
+  order: 5
+---
+
+import { Callout, Exercise, KeyTakeaways, PyRunner, Quiz, Term } from '~/components/mdx';
+import skillsGap from '~/examples/start-here/skills-matrix/skills_gap.py?raw';
+
+Nobody arrives with every skill the job uses. Strong FDEs are good enough at all of
+them to work without help, and very good at a few. This lesson lays out the skill
+areas, describes what "working level" looks like for each, and helps you find where
+to start.
+
+## The rating scale
+
+Rate each skill from 0 to 3. Use the descriptions, not how you feel about the topic.
+
+| Rating | Level   | What it means                                                       |
+| ------ | ------- | ------------------------------------------------------------------- |
+| 0      | New     | You've never done it                                                |
+| 1      | Aware   | You know what it is and could follow a tutorial                     |
+| 2      | Working | You've done it on a real project and could do it again without help |
+| 3      | Strong  | You could teach it, or you've fixed it when it broke in production  |
+
+The target for every skill is **2, working**. Getting from 2 to 3 happens on the job.
+
+## The matrix
+
+### Engineering
+
+| Skill                                  | Working level looks like                                                    | Track |
+| -------------------------------------- | --------------------------------------------------------------------------- | ----- |
+| Backend code in Python or TypeScript   | You've shipped a service with tests, typed models, and async I/O            | 1     |
+| APIs, webhooks, and auth               | You've integrated a third-party API with OAuth, retries, and webhooks       | 1     |
+| SQL and data wrangling                 | You can write joins and aggregations, and clean a messy CSV export          | 1     |
+| Docker, cloud, and deployment          | You've containerized a service and deployed it with secrets and a pipeline | 1, 8  |
+
+### AI
+
+| Skill                          | Working level looks like                                                                 | Track |
+| ------------------------------ | ---------------------------------------------------------------------------------------- | ----- |
+| How LLMs behave and fail       | You can explain tokens, context windows, and why a model makes things up                | 2     |
+| Building with the Claude API   | You've built an app with streaming, tool use, and structured outputs                     | 3     |
+| Prompt and context engineering | You write prompts as versioned code and improve them by measuring, not guessing          | 4     |
+| Retrieval and RAG              | You've built retrieval on real documents and measured whether it finds the right passages | 5     |
+| Agents, tools, and MCP         | You've built an agent loop with well-designed tools and limits on what it can do         | 6     |
+| Evals and measuring quality    | You've built an eval set, graded it automatically, and used it to catch a regression     | 7     |
+
+### Production and trust
+
+| Skill                    | Working level looks like                                                         | Track |
+| ------------------------ | -------------------------------------------------------------------------------- | ----- |
+| Operating AI systems     | You've traced requests, tracked cost per request, and set up a fallback           | 8     |
+| Security and compliance  | You can explain <Term id="prompt-injection" /> defenses and answer a data-flow questionnaire | 9     |
+
+### Customer
+
+| Skill                                   | Working level looks like                                                         | Track |
+| --------------------------------------- | -------------------------------------------------------------------------------- | ----- |
+| Discovery and scoping                   | You've run a discovery call and turned it into a scope with success metrics      | 10    |
+| Explaining trade-offs to non-engineers  | You've walked a non-technical stakeholder through a trade-off and got a decision | 10    |
+| Writing                                 | Your proposals, updates, and docs get read and acted on                          | 10    |
+
+<Callout type="in-the-field">
+  The skill that most often separates good FDEs from great ones isn't on the AI list.
+  It's discovery: finding the problem worth solving before building anything. A
+  mediocre solution to the right problem beats a brilliant solution to the wrong one,
+  every time.
+</Callout>
+
+## Find your gaps
+
+Edit the ratings in the first column of `SKILLS`, using the scale above, and run the
+script. It ranks your gaps by how far each skill is from working level, multiplied by
+how much the job relies on it. The weights are a reasonable default. Change them if
+the roles you're targeting lean differently.
+
+<PyRunner title="skills_gap.py" code={skillsGap} />
+
+<Callout type="tip" title="Rate yourself on evidence">
+  For each rating of 2 or more, you should be able to name the project where you did
+  it. If you can't, it's a 1. Overrating feels better today and costs you in interviews.
+</Callout>
+
+<Callout type="interview-angle">
+  FDE interviews often probe a weakness directly: "Tell me about something on this list
+  you're still learning." A specific gap with a specific plan ("I've never run evals in
+  CI, so I'm building a harness for my capstone") is a strong answer. "I'm a
+  perfectionist" isn't.
+</Callout>
+
+<Exercise title="Your top three" minutes={20}>
+  Rate yourself on every skill, run the script, and write down:
+
+  1. Your top three gaps, with the evidence behind each rating.
+  2. For each gap, the track that covers it and a small project that would prove you've
+     closed it.
+  3. One skill you rated 3. You'll lean on it in interviews.
+
+  Save this. You'll use it in the next lesson to pick your path.
+
+  <div slot="hint">
+    Make each proof project small enough to finish in a weekend or two. "Build a
+    full RAG platform" is too big. "Answer questions over my team's runbooks, with 30
+    eval questions" is the right size.
+  </div>
+
+  <div slot="solution">
+    An example from a backend engineer:
+
+    1. **Evals (0):** never measured LLM output beyond reading it.
+       **Track 7.** Proof: an eval set of 50 cases for a summarizer, graded in CI.
+    2. **Building with the Claude API (0):** only used chat apps.
+       **Track 3.** Proof: a CLI that streams answers and calls two tools.
+    3. **Discovery (1):** joined customer calls but never led one.
+       **Track 10.** Proof: run a mock discovery call with a friend and write the scope.
+
+    **Strong:** APIs and integration (3). Shipped five third-party integrations,
+    including OAuth and webhook retries.
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Aim for working level (2) in every skill area. Strength in a few comes from the job.
+- Rate on evidence: if you can't name the project, it's a 1.
+- Rank gaps by distance from working level times how much the job relies on the skill.
+- Turn each gap into a small proof project. Those become your portfolio.
+</KeyTakeaways>

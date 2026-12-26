@@ -1,0 +1,33 @@
+questions:
+  - prompt: An unrelated passage scores 0.40 cosine similarity against a query, and a relevant one scores 0.62 against another query. What does that tell you about thresholds?
+    options:
+      - Anything above 0.5 is relevant
+      - Scores depend on the model and the query, so choose any cut-off from labeled questions, not a rule of thumb
+      - Cosine similarity can't be used for retrieval
+      - The model is broken, since unrelated text should score 0
+    answer: 1
+    explanation: Embedding scores are rarely near zero and vary by model and query. A threshold only means something once it's checked against labeled questions.
+  - prompt: Snowflake's Arctic model scored 70% R@1 on the help centre, and 86% after one change. What was the change?
+    options:
+      - Adding the query prefix the model was trained to expect
+      - Doubling the dimensions
+      - Switching from cosine to Euclidean distance
+      - Embedding documents with the query method
+    answer: 0
+    explanation: Some models expect queries to start with a fixed instruction, or need an input_type. Read the model card and check you're using it.
+  - prompt: You switch from a 384-dimension local model to a hosted 1,024-dimension model. What else must change?
+    options:
+      - Only the query embedding code
+      - Nothing, since vectors are compatible across models
+      - Re-embed every chunk with the new model, change the vector column's dimensions, and embed queries with the same model
+      - Only the similarity operator
+    answer: 2
+    explanation: Vectors from different models can't be compared. A model change is a full re-index, and queries must use the same model as the documents.
+  - prompt: A bank won't let documents leave its network. What does that decide?
+    options:
+      - That RAG can't be used
+      - That the embedding model must run inside their environment rather than as a hosted API
+      - That vectors must be 1,024 dimensions
+      - That only keyword search is allowed
+    answer: 1
+    explanation: Hosted embedding models receive every document and query. A model you run yourself, or one hosted inside the customer's cloud, keeps the data in.

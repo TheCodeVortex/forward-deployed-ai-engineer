@@ -1,0 +1,748 @@
+---
+title: SQL and Postgres
+description: The SQL and Postgres skills FDE work needs, including joins, aggregates, window functions, indexes and EXPLAIN, JSONB, and migrations that don't take the app down.
+type: lesson
+status: complete
+level: beginner
+estimatedTime: 75
+objectives:
+  - Write joins, aggregations, and window functions
+  - Use indexes and EXPLAIN to fix slow queries
+  - Store and query semi-structured data with JSONB
+  - Change a live schema without locking out the application
+  - Query Postgres safely from Python
+tags: [foundations, sql, postgres, data]
+lastUpdated: 2026-12-25
+lastVerified: 2026-12-25
+sources:
+  - label: PostgreSQL documentation
+    url: https://www.postgresql.org/docs/current/
+  - label: Using EXPLAIN
+    url: https://www.postgresql.org/docs/current/using-explain.html
+  - label: JSON types
+    url: https://www.postgresql.org/docs/current/datatype-json.html
+  - label: ALTER TABLE
+    url: https://www.postgresql.org/docs/current/sql-altertable.html
+  - label: Psycopg 3 documentation
+    url: https://www.psycopg.org/psycopg3/docs/
+  - label: Official Postgres Docker image
+    url: https://hub.docker.com/_/postgres
+sidebar:
+  order: 1
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz } from '~/components/mdx';
+
+Almost every customer you work with keeps the data that matters in a relational
+database, and most often it's Postgres. Before you build an AI feature over their
+tickets, orders, or contracts, you'll query that data to understand it, size the
+problem, and find the edge cases. Later you'll store your own state in it: sync
+cursors, eval results, conversation logs.
+
+This lesson uses one support-ticket database throughout. All the output shown comes
+from PostgreSQL 19.0, the current major version.
+
+## Set up the practice database
+
+Run Postgres in Docker (you'll learn Docker properly in the
+[next lesson](/foundations/data-and-infrastructure/docker-basics/)), and use the
+`psql` client that ships inside the image:
+
+```sh
+docker run --name support-db -e POSTGRES_PASSWORD=postgres -p 5432:5432 -d postgres:19
+docker exec -i support-db psql -U postgres -c "CREATE DATABASE support"
+```
+
+The schema has two tables. Note the types: `bigint` identity keys, `timestamptz`
+for every timestamp, `CHECK` constraints for statuses, and a `jsonb` column for
+the fields that vary between helpdesks.
+
+```sql title="schema.sql"
+CREATE TABLE customers (
+    id     bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    name   text NOT NULL,
+    plan   text NOT NULL CHECK (plan IN ('free', 'pro', 'enterprise')),
+    region text NOT NULL
+);
+
+CREATE TABLE tickets (
+    id                bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    customer_id       bigint NOT NULL REFERENCES customers (id),
+    subject           text NOT NULL,
+    status            text NOT NULL CHECK (status IN ('open', 'pending', 'closed')),
+    priority          text NOT NULL CHECK (priority IN ('low', 'normal', 'urgent')),
+    created_at        timestamptz NOT NULL,
+    first_response_at timestamptz,
+    closed_at         timestamptz,
+    metadata          jsonb NOT NULL DEFAULT '{}'
+);
+```
+
+The seed script generates 100,000 tickets. You don't need to follow how it works.
+It uses arithmetic instead of `random()`, so your results match the ones below.
+
+```sql title="seed.sql"
+-- 40 customers and 100,000 tickets from 2026-01-01 on, with volume growing over
+-- time. The values come from arithmetic on the row number instead of random(), so
+-- every run produces the same data.
+INSERT INTO customers (name, plan, region)
+SELECT 'Customer ' || i,
+       (ARRAY['free', 'pro', 'enterprise'])[1 + i % 3],
+       (ARRAY['eu', 'us', 'apac'])[1 + (i / 3) % 3]
+FROM generate_series(1, 40) AS i;
+
+INSERT INTO tickets (customer_id, subject, status, priority, created_at,
+                     first_response_at, closed_at, metadata)
+SELECT
+    1 + (r.a * r.a * 36) / 994010,
+    'Ticket ' || i,
+    CASE WHEN p.done THEN 'closed' WHEN i % 3 = 0 THEN 'pending' ELSE 'open' END,
+    p.priority,
+    p.created,
+    p.created + make_interval(mins => 5 + r.b % 240),
+    CASE WHEN p.done THEN p.created + make_interval(
+        hours => CASE p.priority WHEN 'urgent' THEN 1 + r.c % 12 ELSE 2 + r.c % 96 END)
+    END,
+    jsonb_build_object(
+        'channel', CASE WHEN r.b < 450 THEN 'email' WHEN r.b < 750 THEN 'chat'
+                        WHEN r.b < 930 THEN 'web' ELSE 'phone' END,
+        'tags', jsonb_build_array(CASE WHEN r.c < 300 THEN 'billing' WHEN r.c < 500 THEN 'login'
+                                       WHEN r.c < 750 THEN 'bug' WHEN r.c < 900 THEN 'refund'
+                                       ELSE 'api' END)
+                || CASE WHEN r.d < 120 THEN '["vip"]'::jsonb ELSE '[]'::jsonb END)
+FROM generate_series(1, 100000) AS i,
+     LATERAL (SELECT (i * 7919) % 997 AS a, (i * 6007) % 1009 AS b,
+                     (i * 4001) % 1019 AS c, (i * 3001) % 1021 AS d) AS r,
+     LATERAL (SELECT CASE WHEN r.d % 5 = 0 THEN 'urgent' WHEN r.d % 5 = 1 THEN 'low'
+                          ELSE 'normal' END AS priority,
+                     i <= 99000 AND i % 409 <> 0 AS done,
+                     date_trunc('minute', timestamptz '2026-01-01 00:00+00'
+                                          + sqrt(i) * interval '22 hours') AS created) AS p;
+
+ANALYZE;
+```
+
+Load both files, then open an interactive session:
+
+```sh
+docker exec -i support-db psql -U postgres -d support < schema.sql
+docker exec -i support-db psql -U postgres -d support < seed.sql
+docker exec -it support-db psql -U postgres -d support
+```
+
+Inside `psql`, `\dt` lists tables, `\d tickets` describes one, `\x` toggles a
+vertical layout for wide rows, and `\q` quits.
+
+## Joins and aggregates
+
+Most questions a customer asks start as a join and a `GROUP BY`. How many tickets
+did each plan open in September, how many were urgent, and how long did they take
+to close?
+
+```sql
+SELECT c.plan,
+       count(*) AS tickets,
+       count(*) FILTER (WHERE t.priority = 'urgent') AS urgent,
+       round(avg(extract(epoch FROM t.closed_at - t.created_at)) / 3600, 1) AS avg_hours_to_close
+FROM tickets AS t
+JOIN customers AS c ON c.id = t.customer_id
+WHERE t.created_at >= '2026-09-01' AND t.created_at < '2026-10-01'
+GROUP BY c.plan
+ORDER BY tickets DESC;
+```
+
+```text
+    plan    | tickets | urgent | avg_hours_to_close
+------------+---------+--------+--------------------
+ pro        |    7665 |   1542 |               40.0
+ enterprise |    5590 |   1122 |               40.1
+ free       |    5167 |   1035 |               39.9
+(3 rows)
+```
+
+Three habits are worth copying:
+
+- **Half-open date ranges.** `>= '2026-09-01' AND < '2026-10-01'` catches every
+  instant in September. `BETWEEN '2026-09-01' AND '2026-09-30'` silently drops
+  everything after midnight on the 30th.
+- **`FILTER`** counts a subset inside the same pass, which is clearer than
+  `sum(CASE WHEN ... THEN 1 ELSE 0 END)`.
+- **`avg` skips NULLs.** Open tickets have no `closed_at`, so they don't count
+  toward the average. That's what you want here, but know when it happens.
+
+An inner `JOIN` only returns rows that match on both sides. To find customers with
+**no** tickets, use a `LEFT JOIN`, which keeps every customer and fills the missing
+side with NULLs:
+
+```sql
+SELECT c.id, c.name, c.plan, count(t.id) AS tickets
+FROM customers AS c
+LEFT JOIN tickets AS t ON t.customer_id = c.id
+GROUP BY c.id
+HAVING count(t.id) = 0
+ORDER BY c.id;
+```
+
+```text
+ id |    name     |    plan    | tickets
+----+-------------+------------+---------
+ 37 | Customer 37 | pro        |       0
+ 38 | Customer 38 | enterprise |       0
+ 39 | Customer 39 | free       |       0
+ 40 | Customer 40 | pro        |       0
+(4 rows)
+```
+
+`count(t.id)` counts non-NULL values, so it's 0 for the unmatched rows, where
+`count(*)` would say 1. `GROUP BY c.id` is enough to select `c.name` and `c.plan`,
+because Postgres knows the other columns depend on the primary key. `HAVING`
+filters groups after aggregation, and `WHERE` filters rows before it.
+
+## Window functions
+
+An aggregate collapses rows into one per group. A **window function** computes
+across a group of rows but keeps every row. That's how you rank, compare to the
+previous row, or compute a share of a total.
+
+The top two customers by ticket volume in each region, and their share of the
+region:
+
+```sql
+WITH per_customer AS (
+    SELECT c.region, c.name, count(*) AS tickets
+    FROM tickets AS t
+    JOIN customers AS c ON c.id = t.customer_id
+    GROUP BY c.region, c.name
+),
+ranked AS (
+    SELECT region, name, tickets,
+           rank() OVER (PARTITION BY region ORDER BY tickets DESC) AS rank_in_region,
+           round(100.0 * tickets / sum(tickets) OVER (PARTITION BY region), 1) AS pct_of_region
+    FROM per_customer
+)
+SELECT * FROM ranked
+WHERE rank_in_region <= 2
+ORDER BY region, rank_in_region;
+```
+
+```text
+ region |    name    | tickets | rank_in_region | pct_of_region
+--------+------------+---------+----------------+---------------
+ apac   | Customer 6 |    3608 |              1 |          14.0
+ apac   | Customer 7 |    3209 |              2 |          12.5
+ eu     | Customer 1 |   16747 |              1 |          38.4
+ eu     | Customer 2 |    6821 |              2 |          15.6
+ us     | Customer 3 |    5317 |              1 |          17.4
+ us     | Customer 4 |    4509 |              2 |          14.7
+(6 rows)
+```
+
+`PARTITION BY` splits the rows into groups, and `ORDER BY` inside `OVER` sets the
+order within each group. You can't filter on a window function in the same query's
+`WHERE`, because `WHERE` runs first. That's why the `ranked` CTE exists. `WITH`
+clauses (CTEs) are the readable way to build a query in steps.
+
+Week-over-week change uses `lag`, which reads a value from the previous row:
+
+```sql
+SELECT week, tickets,
+       tickets - lag(tickets) OVER (ORDER BY week) AS change
+FROM (
+    SELECT date_trunc('week', created_at)::date AS week, count(*) AS tickets
+    FROM tickets
+    WHERE created_at >= '2026-08-31' AND created_at < '2026-10-05'
+    GROUP BY 1
+) AS weekly
+ORDER BY week;
+```
+
+```text
+    week    | tickets | change
+------------+---------+--------
+ 2026-08-31 |    4091 |
+ 2026-09-07 |    4207 |    116
+ 2026-09-14 |    4323 |    116
+ 2026-09-21 |    4441 |    118
+ 2026-09-28 |    4556 |    115
+(5 rows)
+```
+
+The functions you'll use most are `row_number`, `rank`, `lag` and `lead`, plus
+`sum`, `avg` and `count` with `OVER (...)` for running totals and moving averages.
+
+<Callout type="tip">
+  `date_trunc` uses the session's time zone. Customers care about weeks and days in
+  their own time zone, so set it explicitly when you report: `SET TIME ZONE
+  'America/New_York';`, or `date_trunc('day', created_at, 'Europe/Paris')`.
+</Callout>
+
+## Indexes and EXPLAIN
+
+A support agent opens a customer's page, which shows their newest open tickets:
+
+```sql
+EXPLAIN ANALYZE
+SELECT id, subject, created_at
+FROM tickets
+WHERE customer_id = 7 AND status = 'open'
+ORDER BY created_at DESC
+LIMIT 20;
+```
+
+```text
+                                                      QUERY PLAN
+----------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=3393.67..3393.72 rows=20 width=28) (actual time=5.283..5.287 rows=20.00 loops=1)
+   Buffers: shared hit=1896
+   ->  Sort  (cost=3393.67..3393.74 rows=28 width=28) (actual time=5.282..5.284 rows=20.00 loops=1)
+         Sort Key: created_at DESC
+         Sort Method: quicksort  Memory: 26kB
+         Buffers: shared hit=1896
+         ->  Seq Scan on tickets  (cost=0.00..3393.00 rows=28 width=28) (actual time=0.590..5.245 rows=26.00 loops=1)
+               Filter: ((customer_id = 7) AND (status = 'open'::text))
+               Rows Removed by Filter: 99974
+               Buffers: shared hit=1893
+ Planning:
+   Buffers: shared hit=30
+ Planning Time: 0.094 ms
+ Execution Time: 5.302 ms
+(14 rows)
+```
+
+Read a plan from the innermost line out:
+
+- **`Seq Scan on tickets`** read the whole table, and **`Rows Removed by Filter:
+  99974`** says it threw nearly all of it away. That's the problem.
+- **`rows=28`** is the planner's estimate, and **`rows=26.00`** is what actually
+  happened. When the two are far apart, the planner chooses badly. Run `ANALYZE` to
+  refresh statistics.
+- **`actual time`** is in milliseconds, and **`Buffers`** counts 8 kB pages read.
+  Pages are the better measure, because times depend on what's cached.
+
+5 ms looks fine on 100,000 rows. With 50 million rows it's seconds per page view.
+An index on the columns the query filters and sorts by fixes it:
+
+```sql
+CREATE INDEX tickets_customer_status_created_idx
+    ON tickets (customer_id, status, created_at DESC);
+```
+
+Run the same `EXPLAIN ANALYZE` again:
+
+```text
+                                                                        QUERY PLAN
+-----------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=0.42..83.57 rows=20 width=28) (actual time=0.046..0.058 rows=20.00 loops=1)
+   Buffers: shared hit=21 read=3
+   ->  Index Scan using tickets_customer_status_created_idx on tickets  (cost=0.42..116.84 rows=28 width=28) (actual time=0.045..0.056 rows=20.00 loops=1)
+         Index Cond: ((customer_id = 7) AND (status = 'open'::text))
+         Index Searches: 1
+         Buffers: shared hit=21 read=3
+ Planning:
+   Buffers: shared hit=22 read=1
+ Planning Time: 0.221 ms
+ Execution Time: 0.068 ms
+(10 rows)
+```
+
+The `Sort` step is gone too: the index already stores rows in `created_at DESC`
+order, so Postgres reads the first 20 and stops. 24 pages instead of 1,896.
+
+Rules for composite indexes:
+
+- Put columns compared with `=` first, then the column you sort or range-filter on.
+  An index on `(customer_id, status, created_at)` helps `WHERE customer_id = 7`, but
+  not `WHERE status = 'open'` alone.
+- **Postgres doesn't index foreign keys for you.** `tickets.customer_id` had no
+  index until you created one. Joins and `ON DELETE` checks on unindexed foreign
+  keys are a common cause of slow customer databases.
+- Every index slows down writes and takes disk space. Add indexes for queries you
+  actually run, and check `pg_stat_user_indexes` for ones that are never used.
+
+<Callout type="warning">
+  `EXPLAIN ANALYZE` really runs the statement. For an `UPDATE` or `DELETE`, wrap it
+  in `BEGIN;` ... `ROLLBACK;`, or use plain `EXPLAIN`, which only plans.
+</Callout>
+
+## JSONB for flexible data
+
+Customer data is messy: custom fields, tags, payloads from other systems. A `jsonb`
+column stores them without a schema change for every new field. The key operators:
+
+| Operator | Meaning | Example |
+| -------- | ------- | ------- |
+| `->` | Get a field as `jsonb` | `metadata -> 'tags'` |
+| `->>` | Get a field as `text` | `metadata ->> 'channel'` |
+| `@>` | Contains | `metadata @> '{"tags": ["refund"]}'` |
+| `?` | Has this key | `metadata ? 'channel'` |
+
+```sql
+SELECT metadata->>'channel' AS channel, count(*) AS tickets
+FROM tickets
+GROUP BY 1
+ORDER BY tickets DESC;
+```
+
+```text
+ channel | tickets
+---------+---------
+ email   |   44598
+ chat    |   29732
+ web     |   17838
+ phone   |    7832
+(4 rows)
+```
+
+To count array elements, expand the array into rows with
+`jsonb_array_elements_text`:
+
+```sql
+SELECT tag, count(*) AS tickets
+FROM tickets, jsonb_array_elements_text(metadata->'tags') AS tag
+WHERE created_at >= '2026-09-01'
+GROUP BY tag
+ORDER BY tickets DESC;
+```
+
+```text
+   tag   | tickets
+---------+---------
+ billing |    8752
+ bug     |    7294
+ login   |    5834
+ refund  |    4375
+ vip     |    3494
+ api     |    3472
+(6 rows)
+```
+
+Containment queries (`@>`) can use a GIN index. Without one, finding VIP refund
+tickets scans all 100,000 rows (25 ms). With one:
+
+```sql
+CREATE INDEX tickets_metadata_idx ON tickets USING gin (metadata jsonb_path_ops);
+
+EXPLAIN ANALYZE
+SELECT count(*) FROM tickets WHERE metadata @> '{"tags": ["refund", "vip"]}';
+```
+
+```text
+                                                                 QUERY PLAN
+---------------------------------------------------------------------------------------------------------------------------------------------
+ Aggregate  (cost=2010.06..2010.07 rows=1 width=8) (actual time=4.296..4.297 rows=1.00 loops=1)
+   Buffers: shared hit=1251
+   ->  Bitmap Heap Scan on tickets  (cost=55.02..2005.73 rows=1733 width=0) (actual time=1.792..4.165 rows=1732.00 loops=1)
+         Recheck Cond: (metadata @> '{"tags": ["refund", "vip"]}'::jsonb)
+         Heap Blocks: exact=1239
+         Buffers: shared hit=1251
+         ->  Bitmap Index Scan on tickets_metadata_idx  (cost=0.00..54.59 rows=1733 width=0) (actual time=1.575..1.576 rows=1732.00 loops=1)
+               Index Cond: (metadata @> '{"tags": ["refund", "vip"]}'::jsonb)
+               Index Searches: 1
+               Buffers: shared hit=12
+ Planning:
+   Buffers: shared hit=23
+ Planning Time: 0.220 ms
+ Execution Time: 4.341 ms
+(14 rows)
+```
+
+`jsonb_path_ops` makes a smaller, faster index, but it only supports `@>`. Use the
+default operator class (`USING gin (metadata)`) if you also need `?`.
+
+JSONB is for data whose shape varies. Once you filter, join, or sort on a field
+regularly, promote it to a real column, which gets proper types, constraints, and
+statistics. A generated column keeps it in sync with the JSON:
+
+```sql
+ALTER TABLE tickets ADD COLUMN channel text
+    GENERATED ALWAYS AS (metadata->>'channel') STORED;
+```
+
+## Migrations without downtime
+
+Customers' databases are live: an app is reading and writing while you change the
+schema. The danger isn't usually the change itself, but the **lock** it takes. Most
+`ALTER TABLE` forms need an exclusive lock. If a long-running query holds the table,
+your `ALTER` waits, and every query that arrives after it queues behind it. A
+"two-second migration" can take the app down for minutes.
+
+Always set a lock timeout, so the migration fails fast and you retry, instead of
+blocking everyone:
+
+```sql
+SET lock_timeout = '5s';
+```
+
+| Change | Safe way to do it |
+| ------ | ----------------- |
+| Add a nullable column | Safe: `ADD COLUMN assignee text` is instant |
+| Add a column with a constant default | Safe since Postgres 11: no table rewrite |
+| Add a column with a volatile default, or a stored generated column | Rewrites the table. Add it nullable, then backfill in batches |
+| Create an index | `CREATE INDEX CONCURRENTLY`, which doesn't block writes |
+| Add `NOT NULL` to an existing column | Add it `NOT VALID`, then `VALIDATE` it separately (below) |
+| Add a foreign key | `ADD CONSTRAINT ... NOT VALID`, then `VALIDATE CONSTRAINT` |
+| Rename or change the type of a column | Expand and contract (below), never in one step |
+
+Adding a `NOT NULL` column to a busy table, step by step:
+
+```sql
+SET lock_timeout = '5s';
+ALTER TABLE tickets ADD COLUMN source text;
+
+-- Backfill in batches, so no single statement locks many rows for long.
+-- Repeat until it reports UPDATE 0.
+UPDATE tickets SET source = 'helpdesk'
+WHERE id IN (SELECT id FROM tickets WHERE source IS NULL LIMIT 50000);
+
+-- Postgres 18 and later: add the constraint without checking, then check it
+-- with a lighter lock that doesn't block reads or writes.
+ALTER TABLE tickets ADD CONSTRAINT tickets_source_not_null NOT NULL source NOT VALID;
+ALTER TABLE tickets VALIDATE CONSTRAINT tickets_source_not_null;
+```
+
+On Postgres 17 and older, use `CHECK (source IS NOT NULL) NOT VALID` the same way.
+
+`CREATE INDEX CONCURRENTLY` can't run inside a transaction, and if it fails it
+leaves an `INVALID` index behind. Drop that and try again.
+
+To **rename** a column or change its type, **expand and contract** instead of one
+`ALTER`:
+
+1. Add the new column.
+2. Deploy code that writes to both columns.
+3. Backfill the new column in batches.
+4. Deploy code that reads from the new column.
+5. Stop writing the old column, and drop it in a later release.
+
+Each step is safe on its own, and you can stop or roll back between any two. Keep
+migrations as files in the repository, run by a tool such as Alembic, Django
+migrations, or the migration runner of your TypeScript ORM, so every environment
+gets the same changes in the same order.
+
+<Callout type="in-the-field">
+  You will often get access to a customer's production database for analysis. Ask
+  for a read-only role on a replica, not the primary. Then make your own sessions
+  read-only too: `BEGIN; SET TRANSACTION READ ONLY; SET LOCAL statement_timeout =
+  '30s';` turns a mistyped `DELETE` into an error, and stops a runaway query before
+  it hurts their app.
+</Callout>
+
+## Querying from Python
+
+Use [psycopg](https://www.psycopg.org/psycopg3/docs/) 3, the standard Postgres
+driver for Python. Read the connection string from the environment, never from
+the code:
+
+```sh
+uv add "psycopg[binary]"
+```
+
+```ini title=".env.example"
+# Copy to .env and fill in. Never commit .env.
+DATABASE_URL=postgresql://postgres:postgres@localhost:5432/support
+```
+
+```python title="backlog.py"
+import os
+import sys
+from dataclasses import dataclass
+
+import psycopg
+from psycopg.rows import class_row
+
+
+@dataclass
+class Backlog:
+    name: str
+    unresolved: int
+    oldest_days: int
+
+
+QUERY = """
+    SELECT c.name,
+           count(*) AS unresolved,
+           extract(day FROM now() - min(t.created_at))::int AS oldest_days
+    FROM tickets AS t
+    JOIN customers AS c ON c.id = t.customer_id
+    WHERE t.status IN ('open', 'pending') AND c.plan = %(plan)s
+    GROUP BY c.id
+    ORDER BY unresolved DESC
+    LIMIT %(limit)s
+"""
+
+
+def backlog(conn: psycopg.Connection, plan: str, limit: int = 3) -> list[Backlog]:
+    with conn.cursor(row_factory=class_row(Backlog)) as cur:
+        cur.execute(QUERY, {"plan": plan, "limit": limit})
+        return cur.fetchall()
+
+
+if __name__ == "__main__":
+    plan = sys.argv[1] if len(sys.argv) > 1 else "enterprise"
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        for row in backlog(conn, plan):
+            print(row)
+```
+
+```sh
+cp .env.example .env
+uv run --env-file .env backlog.py enterprise
+```
+
+```text
+Backlog(name='Customer 2', unresolved=85, oldest_days=332)
+Backlog(name='Customer 5', unresolved=48, oldest_days=275)
+Backlog(name='Customer 8', unresolved=37, oldest_days=321)
+```
+
+The `oldest_days` values count from today, so yours will be larger.
+
+<Callout type="warning">
+  Pass values as parameters (`%(plan)s` or `%s`), and never build SQL with
+  f-strings. With `f"... c.plan = '{plan}'"`, the input `free' OR '1'='1` returns
+  tickets for every customer, closed ones included. With parameters, the driver sends the value separately from the
+  SQL, and the same input just matches no rows. This matters even more when the
+  value comes from an LLM, as in text-to-SQL features: treat model output as
+  untrusted user input.
+</Callout>
+
+`class_row` turns each row into a dataclass, so the rest of your code gets typed
+objects instead of tuples. For web services, use a connection pool
+(`psycopg_pool.ConnectionPool`) instead of connecting on every request.
+
+<Exercise title="Analyze a support-ticket database" minutes={30}>
+  The customer's head of support wants three numbers before your first meeting.
+  Using the practice database, write a query for each:
+
+  1. The five customers with the most unresolved (open or pending) tickets, and the
+     age in days of each one's oldest unresolved ticket, as of 2026-10-18 00:00 UTC.
+  2. The median and 90th-percentile hours to close, by priority, for tickets
+     created in Q3 2026 (July to September).
+  3. For tickets created in September, the percentage answered within one hour, by
+     channel.
+
+  Then add an index that makes query 1 fast, and confirm with `EXPLAIN ANALYZE` that
+  Postgres uses it.
+
+  <div slot="hint">
+    Query 2 needs `percentile_cont(0.5) WITHIN GROUP (ORDER BY ...)`. Compute hours
+    with `extract(epoch FROM closed_at - created_at) / 3600`. For query 3, use
+    `count(*) FILTER (WHERE ...)`. For the index, only about 1% of tickets are
+    unresolved: look up partial indexes.
+  </div>
+
+  <div slot="solution">
+
+  ```sql
+  SELECT c.name, c.plan,
+         count(*) AS unresolved,
+         extract(day FROM timestamptz '2026-10-18 00:00+00' - min(t.created_at)) AS oldest_days
+  FROM tickets AS t
+  JOIN customers AS c ON c.id = t.customer_id
+  WHERE t.status IN ('open', 'pending')
+  GROUP BY c.id
+  ORDER BY unresolved DESC, oldest_days DESC
+  LIMIT 5;
+  ```
+
+  ```text
+      name    |    plan    | unresolved | oldest_days
+  ------------+------------+------------+-------------
+   Customer 1 | pro        |        207 |         248
+   Customer 2 | enterprise |         85 |         263
+   Customer 3 | free       |         67 |         218
+   Customer 4 | pro        |         56 |         240
+   Customer 5 | enterprise |         48 |         207
+  (5 rows)
+  ```
+
+  ```sql
+  SELECT priority,
+         count(*) AS closed,
+         round(percentile_cont(0.5) WITHIN GROUP (ORDER BY hours)::numeric, 1) AS median_hours,
+         round(percentile_cont(0.9) WITHIN GROUP (ORDER BY hours)::numeric, 1) AS p90_hours
+  FROM (
+      SELECT priority, extract(epoch FROM closed_at - created_at) / 3600 AS hours
+      FROM tickets
+      WHERE status = 'closed' AND created_at >= '2026-07-01' AND created_at < '2026-10-01'
+  ) AS closed_q3
+  GROUP BY priority
+  ORDER BY median_hours;
+  ```
+
+  ```text
+   priority | closed | median_hours | p90_hours
+  ----------+--------+--------------+-----------
+   urgent   |   9956 |          6.0 |      11.0
+   low      |   9908 |         48.0 |      87.0
+   normal   |  29722 |         48.0 |      87.0
+  (3 rows)
+  ```
+
+  ```sql
+  SELECT t.metadata->>'channel' AS channel,
+         count(*) AS tickets,
+         round(100.0 * count(*) FILTER (
+             WHERE t.first_response_at - t.created_at <= interval '1 hour') / count(*), 1)
+             AS pct_answered_within_1h
+  FROM tickets AS t
+  WHERE t.created_at >= '2026-09-01' AND t.created_at < '2026-10-01'
+  GROUP BY 1
+  ORDER BY pct_answered_within_1h;
+  ```
+
+  ```text
+   channel | tickets | pct_answered_within_1h
+  ---------+---------+------------------------
+   web     |    3285 |                   14.5
+   email   |    8214 |                   24.9
+   chat    |    5479 |                   28.7
+   phone   |    1444 |                   62.0
+  (4 rows)
+  ```
+
+  For the index, a **partial index** covers only the rows the query reads:
+
+  ```sql
+  CREATE INDEX tickets_unresolved_idx ON tickets (customer_id, created_at)
+      WHERE status IN ('open', 'pending');
+  ```
+
+  The plan for query 1 changes from a `Seq Scan` that removes 98,758 rows to:
+
+  ```text
+  ->  Index Only Scan using tickets_unresolved_idx on tickets t  (cost=0.28..47.02 rows=1253 width=16) (actual time=0.034..0.200 rows=1242.00 loops=1)
+  ...
+  Execution Time: 0.398 ms
+  ```
+
+  down from 13.6 ms. The index is 56 kB, against 2,208 kB for the primary key,
+  because it holds only the 1,242 unresolved tickets. It's an **index-only scan**:
+  both columns the query needs are in the index, so Postgres barely touches the
+  table.
+
+  The numbers also tell a story worth taking to the meeting: Customer 1 has one in
+  six unresolved tickets, some unresolved tickets are eight months old, and web
+  tickets wait far longer for a first response than phone tickets.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Use half-open date ranges, `FILTER` for conditional counts, and `LEFT JOIN` when
+  you need rows with no match.
+- Window functions compute across rows without collapsing them. Rank, compare with
+  `lag`, and compute shares with `OVER (PARTITION BY ...)`.
+- Read `EXPLAIN ANALYZE` from the inside out: look for sequential scans that remove
+  most rows, and for estimates far from actual counts.
+- Index for the queries you run, with equality columns first. Postgres doesn't
+  index foreign keys for you, and partial indexes are small and fast.
+- Use JSONB for varying data, with a GIN index for `@>`, and promote fields you
+  query often to real columns.
+- Change live schemas with `lock_timeout`, `CONCURRENTLY`, `NOT VALID` then
+  `VALIDATE`, batched backfills, and expand and contract.
+- Query from code with parameters, never string formatting, and read the
+  connection string from the environment.
+</KeyTakeaways>

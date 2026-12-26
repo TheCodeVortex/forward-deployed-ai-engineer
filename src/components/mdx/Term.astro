@@ -1,0 +1,154 @@
+---
+/**
+ * Glossary term with a definition popover. Opens on click or tap, on keyboard
+ * activation, and on hover with a fine pointer. Esc or clicking elsewhere closes it.
+ * Definitions come from src/content/glossary/terms.yaml; an unknown id fails the build.
+ *
+ * <Term id="sse">server-sent events</Term>   (text defaults to the term's name)
+ */
+import { getEntry } from 'astro:content';
+
+interface Props {
+  id: string;
+}
+
+const { id } = Astro.props;
+const entry = await getEntry('glossary', id);
+if (!entry) {
+  throw new Error(
+    `<Term id="${id}"> on ${Astro.url.pathname}: no glossary entry with that id in src/content/glossary/terms.yaml.`,
+  );
+}
+const popId = `term-${id}-${crypto.randomUUID().slice(0, 8)}`;
+const anchor = `--${popId}`;
+const label = Astro.slots.has('default') ? await Astro.slots.render('default') : entry.data.term;
+---
+
+<span class="fp-term">
+  <button
+    type="button"
+    class="fp-term__trigger"
+    popovertarget={popId}
+    style={`anchor-name: ${anchor}`}
+    set:html={label}
+  />
+  <span id={popId} popover="auto" class="fp-term__pop" style={`position-anchor: ${anchor}`}>
+    <strong class="fp-term__name">{entry.data.term}</strong>
+    <span class="fp-term__def">{entry.data.short}</span>
+    <a class="fp-term__more" href={`/reference/glossary/#${id}`}>
+      Glossary entry →
+    </a>
+  </span>
+</span>
+
+<style>
+  .fp-term__trigger {
+    display: inline;
+    padding: 0;
+    border: 0;
+    background: none;
+    font: inherit;
+    color: inherit;
+    cursor: help;
+    text-decoration-line: underline;
+    text-decoration-style: dotted;
+    text-decoration-thickness: 1.5px;
+    text-decoration-color: var(--fp-text-subtle);
+    text-underline-offset: 0.22em;
+  }
+  .fp-term__trigger:hover {
+    text-decoration-color: var(--fp-accent);
+  }
+  .fp-term__pop {
+    /* Fallback without CSS anchor positioning: a sheet pinned to the bottom of the viewport. */
+    inset: auto 1rem 1rem 1rem;
+    margin: 0;
+    width: auto;
+    max-width: 24rem;
+    margin-inline: auto;
+    padding: 0.875rem 1rem;
+    border: 1px solid var(--fp-border-strong);
+    border-radius: var(--fp-radius);
+    background: var(--fp-surface);
+    color: var(--fp-text);
+    box-shadow: 0 12px 32px -12px rgb(0 0 0 / 0.35);
+    font-size: var(--fp-text-sm);
+    line-height: 1.55;
+  }
+  .fp-term__pop:popover-open {
+    display: grid;
+    gap: 0.375rem;
+  }
+  @supports (anchor-name: --a) {
+    @media (min-width: 40rem) {
+      .fp-term__pop {
+        inset: auto;
+        margin: 0.5rem 0;
+        width: max-content;
+        max-width: 22rem;
+        position-area: bottom span-right;
+        position-try-fallbacks:
+          flip-block,
+          flip-inline,
+          flip-block flip-inline;
+      }
+    }
+  }
+  .fp-term__name {
+    color: var(--fp-text-strong);
+    font-weight: 600;
+  }
+  .fp-term__more {
+    justify-self: start;
+    color: var(--fp-accent);
+    font-weight: 500;
+    text-decoration: none;
+  }
+  .fp-term__more:hover {
+    text-decoration: underline;
+  }
+</style>
+
+<script>
+  // Hover support for mouse and trackpad users; touch and keyboard use the click/toggle.
+  const fine = matchMedia('(hover: hover) and (pointer: fine)');
+  document.querySelectorAll<HTMLButtonElement>('.fp-term__trigger').forEach((trigger) => {
+    const pop = document.getElementById(trigger.getAttribute('popovertarget') ?? '');
+    if (!pop) return;
+    let closeTimer: ReturnType<typeof setTimeout> | undefined;
+    // Hover opens a "peek". A click while peeking pins it open (instead of the
+    // button's default toggle closing it); a second click closes it as usual.
+    let peeking = false;
+    let pinned = false;
+    const open = () => {
+      if (!fine.matches) return;
+      clearTimeout(closeTimer);
+      if (!pop.matches(':popover-open')) {
+        pop.showPopover();
+        peeking = true;
+      }
+    };
+    const close = () => {
+      if (!fine.matches || pinned) return;
+      closeTimer = setTimeout(() => {
+        if (pop.matches(':popover-open') && !pop.matches(':focus-within')) pop.hidePopover();
+      }, 150);
+    };
+    trigger.addEventListener('click', (event) => {
+      if (!peeking) return;
+      event.preventDefault();
+      peeking = false;
+      pinned = true;
+    });
+    pop.addEventListener('toggle', (event) => {
+      if ((event as ToggleEvent).newState === 'closed') {
+        peeking = false;
+        pinned = false;
+      }
+    });
+    trigger.addEventListener('pointerenter', open);
+    trigger.addEventListener('pointerleave', close);
+    pop.addEventListener('pointerenter', () => clearTimeout(closeTimer));
+    pop.addEventListener('pointerleave', close);
+  });
+</script>

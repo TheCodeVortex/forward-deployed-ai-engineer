@@ -1,0 +1,36 @@
+questions:
+  - prompt: You open a lesson and can already do everything in its "You'll learn to" list. What should you do?
+    options:
+      - Read it anyway, start to finish
+      - Skip it, or skim the exercise to confirm
+      - Mark it complete without opening it
+      - Wait until you've done its prerequisites
+    answer: 1
+    explanation: The objectives list is there so you can decide quickly. If you can already do all of it, skimming the exercise is enough of a check before you move on.
+
+  - prompt: Where is your progress stored?
+    options:
+      - In your FDE Path account
+      - On the FDE Path server
+      - In this browser's local storage only
+      - In a cookie shared across your devices
+    answer: 2
+    explanation: There are no accounts. Progress lives in local storage, so it stays on this browser and device, and clearing site data removes it.
+
+  - prompt: Why do Claude API examples run on your machine instead of in the page?
+    options:
+      - The browser runner is too slow for them
+      - They need your own credentials, which should never go into a web page
+      - The SDKs only work on Linux
+      - They're too long to fit in the runner
+    answer: 1
+    explanation: Calling the API needs your credentials. They belong in your local environment, not in a public page. The in-page runner is limited to standard-library Python without network access.
+
+  - prompt: A page lists a model price with "Last verified" two years ago. What do you trust?
+    options:
+      - The page, since it was checked once
+      - The official docs it links to
+      - Whatever price you remember
+      - The average of the two
+    answer: 1
+    explanation: Fast-changing facts are dated for exactly this reason. When the date is old, the linked official docs are the source of truth.

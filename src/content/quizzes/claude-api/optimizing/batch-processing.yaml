@@ -1,0 +1,36 @@
+questions:
+  - prompt: Which workload fits the Message Batches API best?
+    options:
+      - A chat assistant answering customers live
+      - Labelling 50,000 archived support tickets overnight
+      - A multi-step agent that needs each tool result before its next call
+      - A voice assistant that must answer in under a second
+    answer: 1
+    explanation: Batches suit large volumes of independent requests where nobody is waiting. Live chat, voice, and multi-step agent loops need immediate responses.
+
+  - prompt: How should you match batch results to your input records?
+    options:
+      - By their position in the results file
+      - By the custom_id you set on each request
+      - By the order of the timestamps
+      - By the text of the response
+    answer: 1
+    explanation: Results can come back in any order. The custom_id is the only reliable link back to your input.
+
+  - prompt: A batch result has type errored with an invalid_request_error. What's the right move?
+    options:
+      - Resend it unchanged in the next batch
+      - Fix the request first, because resending it as it is will fail again
+      - Ignore it; it will be processed later
+      - Cancel the whole batch
+    answer: 1
+    explanation: An invalid request is a problem with the request itself. Server errors and expired items can be resent as they are; invalid ones need fixing.
+
+  - prompt: Why save the batch IDs to a file as soon as you create the batches?
+    options:
+      - The API deletes batches without them
+      - So a crash or restart can pick up the same batches instead of paying for new ones
+      - It makes processing faster
+      - The results need them as a password
+    answer: 1
+    explanation: Once submitted, a batch is running and billed. Saving the IDs right away lets a restarted script collect those results instead of submitting the work again.

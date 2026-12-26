@@ -1,0 +1,36 @@
+questions:
+  - prompt: Claude returns three independent, read-only lookups that each take about a second. Roughly how long does the tool step take if you run them concurrently?
+    options:
+      - About one second
+      - About three seconds
+      - About six seconds
+      - It depends on the order of the calls
+    answer: 0
+    explanation: Concurrent calls take about as long as the slowest one. Run one after another, they take the sum.
+
+  - prompt: How should you send back the results of three parallel tool calls?
+    options:
+      - Three user messages, one result each
+      - One user message with all three tool_result blocks
+      - One assistant message with the results
+      - Only the first result, then the others on later turns
+    answer: 1
+    explanation: All results go in a single user message. Splitting them into separate messages teaches Claude to make one call at a time.
+
+  - prompt: Where do you set disable_parallel_tool_use?
+    options:
+      - As a top-level request parameter
+      - In the system prompt
+      - Inside the tool_choice object
+      - On each tool definition
+    answer: 2
+    explanation: It's a field of tool_choice. With type auto, Claude then makes at most one tool call per response.
+
+  - prompt: A legacy backend allows only one connection at a time, but your other tools are fast cloud APIs. What's usually the best design?
+    options:
+      - Turn off parallel tool calls for the whole assistant
+      - Keep parallel calls on and limit concurrency for that backend in your own code
+      - Remove the legacy tool
+      - Use a cheaper model
+    answer: 1
+    explanation: Limiting concurrency where it's needed, for example with a semaphore, protects the fragile system while the rest of the calls stay fast.

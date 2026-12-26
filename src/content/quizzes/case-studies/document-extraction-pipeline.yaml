@@ -1,0 +1,33 @@
+questions:
+  - prompt: Why did the team audit 500 invoices typed by people before setting the accuracy target?
+    options:
+      - To find staff who make mistakes
+      - To train the model on them
+      - To know today's error rate, 1.6%, so the target could be "better than today"
+      - Because the ERP required it
+    answer: 2
+    explanation: Without a baseline, the debate is whether AI makes mistakes. With one, it's whether it makes fewer than the current process.
+  - prompt: At a threshold of 0.85, auto-posted invoices had a 0.5% observed error rate, but the worst likely rate was 1.1%. Does it meet a 99% target?
+    options:
+      - No, because the audit can't rule out an error rate above 1%
+      - Yes, because 0.5% is below 1%
+      - Yes, because most invoices are correct
+      - It depends on the model used
+    answer: 0
+    explanation: Judge the threshold on the upper end of the interval. An observed rate under the target isn't enough when the sample can't rule out more.
+  - prompt: What decides whether an extracted invoice can be trusted?
+    options:
+      - The model's own statement that it is confident
+      - The length of the invoice
+      - Whether the supplier is large
+      - Validation checks such as sums, purchase orders, duplicates, bank details, and agreement between two passes
+    answer: 3
+    explanation: The model reads the document; checks against data the business already has decide what to trust.
+  - prompt: Why couldn't 300 audited contracts support auto-posting at 99%?
+    options:
+      - Contracts are too long for the model
+      - Even with no errors, it takes about 381 correct documents to show a 99% rate with 95% confidence
+      - Contracts can't use structured outputs
+      - Procurement didn't approve it
+    answer: 1
+    explanation: Small samples can't prove high accuracy. Review them, count every review as evidence, and ask again later.

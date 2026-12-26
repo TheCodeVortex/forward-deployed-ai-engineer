@@ -1,0 +1,36 @@
+questions:
+  - prompt: You're signed in with ant auth login, but every request fails with a 401. What's the most likely cause?
+    options:
+      - The model ID is wrong
+      - An old ANTHROPIC_API_KEY is set in your shell and overrides the sign-in
+      - Your organization has no credits
+      - The SDK doesn't support sign-ins
+    answer: 1
+    explanation: The SDKs check ANTHROPIC_API_KEY before an ant profile. A stale exported key is used, and rejected, even though your sign-in is valid.
+
+  - prompt: Where should the API key for a production service running in a container come from?
+    options:
+      - A constant in the code
+      - A copy of your ant sign-in files
+      - The platform's secret store, injected as an environment variable, or workload identity
+      - A committed .env file
+    answer: 2
+    explanation: Code that runs elsewhere gets its credential from that platform's secret store or workload identity. Sign-in files stay on your machine, and keys never go in code or Git.
+
+  - prompt: Which call is a free way to check that a credential is accepted?
+    options:
+      - Sending a one-word message
+      - Listing models
+      - Counting tokens on a long prompt
+      - Creating a batch
+    answer: 1
+    explanation: Listing models costs nothing and fails with a 401 if the credential is bad. Only a real message proves your organization has credits.
+
+  - prompt: What should .env.example contain?
+    options:
+      - Your real key, so teammates can run the code
+      - The names of the variables the project uses, with placeholder values or commented out
+      - Nothing, since it's optional
+      - A copy of your ant credentials
+    answer: 1
+    explanation: It documents which variables exist without holding any secret. Teammates copy it to .env and fill in their own values.

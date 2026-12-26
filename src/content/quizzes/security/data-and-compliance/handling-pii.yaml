@@ -1,0 +1,33 @@
+questions:
+  - prompt: The redaction evaluation shows 100% recall for emails and 0% for names. What does that mean for the ticket summariser's prompts?
+    options:
+      - Names are safe because the vault hides them
+      - Names still reach the model and the provider's logs, so detecting them needs a named-entity model or an LLM-based detector, measured the same way
+      - The evaluation is wrong because names are personal data
+      - Names don't count as personal data under the GDPR
+    answer: 1
+    explanation: The vault only hides what the detectors find. Names have no pattern, so a regex can't find them; a model-based detector can, and the same script measures it.
+  - prompt: A product serial, 4000 0000 0000 0002, gets redacted as a card number. What should you do?
+    options:
+      - Remove the Luhn check
+      - Turn off card detection
+      - Leave it, because a false alarm costs a little readability and a missed card number is a leak
+      - Add the serial to an allowlist of safe numbers in the prompt
+    answer: 2
+    explanation: It passes Luhn because it's a well-known test card number. For redaction, recall matters more than precision, so a false alarm like this is the safe failure.
+  - prompt: When should you pseudonymize to tokens like <EMAIL_1> instead of redacting to [EMAIL]?
+    options:
+      - When the model's answer has to refer to the value, so your process can put the real value back
+      - Always, because tokens are shorter
+      - Only in logs
+      - When the provider has zero data retention
+    answer: 0
+    explanation: Redaction is fine where nobody needs the value back, such as logs. Pseudonymization lets the answer say "I've emailed <EMAIL_1>" and the team see the real address, while the model never does.
+  - prompt: 'The retention job finds debug_dump.jsonl, which has no entry in POLICY. What does it do, and why?'
+    options:
+      - Deletes it, because unknown data is risky
+      - Skips it silently, because it isn't in scope
+      - Applies the shortest period in the policy
+      - Reports it on every run, because a store nobody gave a retention period is the one that grows for years
+    answer: 3
+    explanation: Deleting unknown data could destroy something needed, and skipping it hides the problem. Flagging it makes someone decide on a period.

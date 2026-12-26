@@ -1,0 +1,247 @@
+---
+title: "The interview process"
+description: "What FDE interview loops usually include and how to prepare for each stage. The common stages and what each tests, what to ask the recruiter, questions to ask interviewers, and a script that turns a self-assessment into a four-week plan."
+type: lesson
+status: complete
+level: beginner
+estimatedTime: 35
+prerequisites:
+  - career/resume-and-applications
+objectives:
+  - "Describe the typical FDE interview stages"
+  - "Plan preparation for each stage"
+  - "Prepare questions to ask interviewers"
+tags: [career, interviews]
+lastUpdated: 2026-12-26
+sidebar:
+  order: 3
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz } from '~/components/mdx';
+
+FDE interviews test the two halves of the job: building AI systems, and working with
+customers. Every company runs its loop differently, and loops change often, so this
+lesson doesn't describe any one company's. It describes the stages you're likely to
+meet, what each is usually testing, and how to prepare for them in four weeks.
+
+## Typical loops
+
+Most loops are built from some of these stages, usually four to six of them:
+
+| Stage | Usually tests | Prepare with |
+| --- | --- | --- |
+| Recruiter screen | Fit, motivation, logistics | Your two-minute story |
+| Hiring manager | Judgement, how you work with customers | Two project stories, two customer stories |
+| Coding | Practical code: APIs, data, LLM calls | [Live coding](/career/live-coding/) |
+| AI system design | Requirements, architecture, evals, cost | [AI system design](/career/ai-system-design/) |
+| Customer role-play or presentation | Discovery, objections, bad news | [Customer role-play](/career/customer-role-play/) |
+| Project deep dive | Depth, decisions, honesty about results | [Building an FDE portfolio](/career/building-an-fde-portfolio/) |
+| Behavioral | How you handle conflict, ambiguity, mistakes | [Question bank](/career/question-bank/) |
+
+Some companies add a take-home project instead of live coding, or combine stages.
+The only reliable source for a given loop is the company: ask.
+
+## Screening and recruiter calls
+
+The recruiter call is short and decides whether you get the rest. Have three
+things ready:
+
+- **Your story in two minutes**: where you've been, what you're good at, and why
+  FDE is the next step, with one piece of evidence.
+- **Why this company**: something specific about their customers or product, not
+  their funding.
+- **Logistics**: location, travel to customers, start date, and salary
+  expectations if asked; research the range for the role and location first.
+
+Then ask the recruiter about the loop. It's a normal question, and the answer
+shapes your preparation:
+
+- Which stages are there, and what does each one assess?
+- Is coding live or a take-home? Which language, and can I use my own editor?
+- Is there a role-play or presentation? Will I get material beforehand?
+- Who will I meet, and what are their roles?
+
+## Technical and customer rounds
+
+The technical rounds reward the same habits as the job: ask about requirements
+before designing, say your assumptions out loud, and measure. In system design,
+cover evals and cost without being asked. In coding, write tests or at least
+examples, and talk while you work.
+
+Customer rounds reward listening. Interviewers playing a customer usually hold
+back facts and reveal them only when asked well; the strongest candidates ask more
+than they tell, summarize what they heard, and agree a next step. Delivering bad
+news plainly, early, with options, is often what separates candidates.
+
+## Questions to ask
+
+Every interview ends with "do you have questions for us?". Good questions show how
+you think about the work and tell you whether you want it:
+
+- What does a typical engagement look like, from first call to handoff?
+- How is an FDE's work measured here?
+- How much time is spent with customers, building, and travelling?
+- What happens to what an FDE builds after the engagement ends?
+- What's the hardest part of the role for people who join?
+- What would you want someone in this role to have done in their first three months?
+
+Pick two or three for each interviewer, suited to their role. Write down the
+answers: they help you compare offers.
+
+<Callout type="in-the-field" title="The interview is a discovery call">
+You're finding out what the company needs while showing how you'd help. The same
+moves work: ask open questions, listen for the real problem, summarize, and agree
+the next step.
+</Callout>
+
+<Callout type="interview-angle">
+  For "do you have any questions for us?", say: yes, always two or three, specific
+  to the interviewer's role, about how the work is done and measured. Never "no", and
+  avoid questions the website answers.
+</Callout>
+
+<Exercise title="A four-week prep plan" minutes={20}>
+Rate yourself on each stage from 1 (not ready) to 5 (ready), set your hours a week,
+and generate a plan. Then put the sessions in your calendar.
+
+```toml title="the-interview-process/self_assessment.toml"
+# Rate each stage from 1 (not ready) to 5 (ready for a real interview).
+hours_per_week = 6
+
+[stages]
+recruiter_screen = 4
+project_deep_dive = 3
+coding = 4
+system_design = 2
+customer_role_play = 2
+behavioral = 3
+```
+
+```python title="the-interview-process/prep_plan.py"
+"""Turn a self-assessment into a four-week interview prep plan.
+
+  uv run prep_plan.py self_assessment.toml
+Weeks 1 to 3 split your hours by how far each stage is from ready; week 4 is for mock
+interviews. Rate yourself honestly, or ask someone who has interviewed you.
+"""
+
+import sys
+import tomllib
+
+# stage: (what to do, where in the wiki)
+PRACTICE = {
+    "recruiter_screen": (
+        "your two-minute story and why FDE, out loud",
+        "/career/the-interview-process/",
+    ),
+    "project_deep_dive": (
+        "one capstone: problem, numbers, decisions",
+        "/capstones/overview-and-rubric/",
+    ),
+    "coding": ("one timed practice problem, then review", "/career/live-coding/"),
+    "system_design": ("one 45-minute design with the estimator", "/career/ai-system-design/"),
+    "customer_role_play": ("one role-play scenario and its debrief", "/career/customer-role-play/"),
+    "behavioral": ("three stories in situation-action-result form", "/career/question-bank/"),
+}
+
+
+def split(total: float, weights: dict[str, int]) -> dict[str, float]:
+    """Share total hours by weight, in half hours, so the parts add up exactly."""
+    halves, whole = round(total * 2), sum(weights.values())
+    if whole == 0:
+        return dict.fromkeys(weights, 0.0)
+    exact = {k: halves * w / whole for k, w in weights.items()}
+    parts = {k: int(v) for k, v in exact.items()}
+    for k in sorted(exact, key=lambda k: exact[k] - parts[k], reverse=True)[
+        : halves - sum(parts.values())
+    ]:
+        parts[k] += 1
+    return {k: v / 2 for k, v in parts.items()}
+
+
+def main(path: str) -> None:
+    with open(path, "rb") as f:
+        me = tomllib.load(f)
+    hours, ratings = me["hours_per_week"], me["stages"]
+    gaps = {stage: 5 - rating for stage, rating in ratings.items()}
+    weekly = split(hours, gaps)
+    print(f"4-week plan, {hours} hours a week\n")
+    print(f"{'stage':<20}{'ready':>6}{'hours a week':>14}")
+    for stage in sorted(ratings, key=lambda s: -gaps[s]):
+        print(f"{stage.replace('_', ' '):<20}{ratings[stage]:>4}/5{weekly[stage]:>14.1f}")
+    print("\nweeks 1 to 3, each week:")
+    for stage in sorted(ratings, key=lambda s: -gaps[s]):
+        if weekly[stage]:
+            what, where = PRACTICE[stage]
+            print(f"  {weekly[stage]:>4.1f} h  {stage.replace('_', ' ')}: {what} ({where})")
+    weakest = sorted(ratings, key=lambda s: -gaps[s])[:2]
+    print("\nweek 4:")
+    print(f"  {hours / 2:>4.1f} h  two mock interviews with someone else, covering every stage")
+    first = " and ".join(weakest).replace("_", " ")
+    print(f"  {hours / 2:>4.1f} h  fix what the mocks showed, starting with {first}")
+    print("\nthen rate yourself again, and run this once more before the next loop")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])
+```
+
+```sh
+uv run prep_plan.py self_assessment.toml
+```
+
+  <div slot="hint">
+
+  Rate yourself as an interviewer would, not as you'd like to be: a 4 means you've
+  done that stage out loud recently and it went well. If you're unsure, ask someone
+  who has interviewed you.
+
+  </div>
+
+  <div slot="solution">
+
+  For the sample ratings:
+
+  ```txt wrap=false
+  4-week plan, 6 hours a week
+
+  stage                ready  hours a week
+  system design          2/5           1.5
+  customer role play     2/5           1.5
+  project deep dive      3/5           1.0
+  behavioral             3/5           1.0
+  recruiter screen       4/5           0.5
+  coding                 4/5           0.5
+
+  weeks 1 to 3, each week:
+     1.5 h  system design: one 45-minute design with the estimator (/career/ai-system-design/)
+     1.5 h  customer role play: one role-play scenario and its debrief (/career/customer-role-play/)
+     1.0 h  project deep dive: one capstone: problem, numbers, decisions (/capstones/overview-and-rubric/)
+     1.0 h  behavioral: three stories in situation-action-result form (/career/question-bank/)
+     0.5 h  recruiter screen: your two-minute story and why FDE, out loud (/career/the-interview-process/)
+     0.5 h  coding: one timed practice problem, then review (/career/live-coding/)
+
+  week 4:
+     3.0 h  two mock interviews with someone else, covering every stage
+     3.0 h  fix what the mocks showed, starting with system design and customer role play
+
+  then rate yourself again, and run this once more before the next loop
+  ```
+
+  The plan puts most time on system design and customer role-play, the two stages
+  rated 2. Week 4 is for mock interviews, because practicing each stage alone isn't
+  the same as a full loop. After the mocks, rate yourself again: the second plan is
+  usually different from the first.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Loops differ by company and change often; ask the recruiter which stages there are.
+- Have your two-minute story, why this company, and logistics ready for the first call.
+- Technical rounds reward requirements first, assumptions out loud, and measuring.
+- Customer rounds reward listening, summarizing, and bad news delivered early.
+- Ask two or three questions per interviewer, and plan four weeks of practice.
+</KeyTakeaways>

@@ -1,0 +1,33 @@
+questions:
+  - prompt: An old prompt says "Think step by step in <thinking> tags, then give your answer." What should you do with it on Claude Opus 5.6?
+    options:
+      - Keep it; it's the best way to get reasoning
+      - Remove it, rely on adaptive thinking and effort, and keep the reply for the answer
+      - Replace the tags with <reasoning> tags
+      - Move it to a prefilled assistant message
+    answer: 1
+    explanation: The model thinks on its own. A prompt that asks for written-out reasoning can be declined on models with safety classifiers, and prefill returns a 400 on current models.
+  - prompt: Your classifier sometimes returns stop_reason "max_tokens" with no answer after you raised effort to high. Why?
+    options:
+      - High effort disables the answer
+      - The model refused the request
+      - Thinking counts toward max_tokens, so the limit ran out before the answer; raise max_tokens
+      - The effort parameter is in the wrong place
+    answer: 2
+    explanation: max_tokens caps thinking and the answer together. More effort means more thinking, so leave room for both.
+  - prompt: What does display "summarized" change?
+    options:
+      - The thinking blocks contain a readable summary instead of nothing; the cost is the same
+      - The model thinks less, so it costs less
+      - The response includes the raw reasoning
+      - The answer itself is summarized
+    answer: 0
+    explanation: Display controls only what comes back. Thinking happens and is billed the same either way, and the raw reasoning is never returned.
+  - prompt: Return decisions fail on day counts near the 30-day limit. Which fix is cheapest and most reliable?
+    options:
+      - Raise effort to max
+      - Add "be very careful with dates" to the prompt
+      - Ask the model to double-check its answer
+      - Compute the days since delivery in code and pass them in the request
+    answer: 3
+    explanation: Date arithmetic is deterministic, and code never gets it wrong. Higher effort costs more on every request and still isn't guaranteed.

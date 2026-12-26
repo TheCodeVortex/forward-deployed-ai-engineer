@@ -1,0 +1,36 @@
+questions:
+  - prompt: A customer reports that "Invoice is wrong" was routed to the general queue. What should you do first?
+    options:
+      - Fix the routing code, then check it by hand
+      - Add the subject as a row in the parametrized routing test, watch it fail, then fix the code
+      - Delete the routing tests
+      - Ask the customer to reword their tickets
+    answer: 1
+    explanation: A failing test that reproduces the bug proves the fix works and stops the bug from coming back.
+
+  - prompt: Why shouldn't unit tests call the real model?
+    options:
+      - The model refuses test traffic
+      - It's slow, costs money, and the answer can vary, so tests fail when the code is fine
+      - The SDK doesn't work in tests
+      - Unit tests can't make network calls
+    answer: 1
+    explanation: Pass the model call in and use a fake in unit tests. Measure the model's quality separately with evals.
+
+  - prompt: Which question should an eval answer, not a unit test?
+    options:
+      - Does the code strip whitespace from the model's answer?
+      - Does the code raise on a 404 from the helpdesk?
+      - Does the model classify real tickets correctly often enough?
+      - Does the client send the auth header?
+    answer: 2
+    explanation: Model quality on real data is measured with evals on a labeled set. The other three are about your code, which unit tests cover.
+
+  - prompt: In a RESPX-mocked test, your code requests a URL with a typo that no route matches. What happens?
+    options:
+      - The request goes to the real server
+      - The test fails, because unmatched requests aren't allowed
+      - RESPX returns 200 with an empty body
+      - The request is silently skipped
+    answer: 1
+    explanation: By default the respx_mock fixture fails on requests that don't match a route, so mistakes can't reach real APIs.

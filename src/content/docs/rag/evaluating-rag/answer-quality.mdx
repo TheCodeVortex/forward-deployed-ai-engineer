@@ -1,0 +1,429 @@
+---
+title: Answer quality
+description: Answer from retrieved passages with citations, then grade the answers for correctness, faithfulness to the sources, and citation quality, in code where possible and with a model where not.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 50
+prerequisites:
+  - rag/evaluating-rag/retrieval-metrics
+  - claude-api/tool-use/structured-outputs
+objectives:
+  - Define what a good answer means for a project
+  - Answer from retrieved passages with search result citations
+  - Grade faithfulness and correctness, and know why they differ
+  - Check citations automatically, and calibrate a model grader
+tags: [rag, evals, citations, llm-as-judge]
+lastUpdated: 2026-12-26
+lastVerified: 2026-12-26
+sources:
+  - label: Search results (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/search-results
+  - label: Citations (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/citations
+  - label: Reduce hallucinations (Claude docs)
+    url: https://platform.claude.com/docs/en/test-and-evaluate/strengthen-guardrails/reduce-hallucinations
+  - label: Structured outputs (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/structured-outputs
+  - label: Pricing (Claude docs)
+    url: https://platform.claude.com/docs/en/about-claude/pricing
+sidebar:
+  order: 2
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz, Term } from '~/components/mdx';
+
+Retrieval found the passage. Now the model has to use it: answer the question that
+was asked, only from what the passages say, cite where each claim came from, and say
+"I don't know" when the passages don't answer it. Each of those can fail on its own,
+and a customer will judge the whole system by the answers. This lesson builds the
+answering step for the help centre and an eval that grades it.
+
+## What makes a RAG answer good
+
+Write the definition down with the customer before you grade anything. For a support
+assistant, it's usually:
+
+| Property | Question | Graded by |
+| --- | --- | --- |
+| Correct | Does it give the right facts for this question? | A model, with the reference sentence |
+| Faithful | Is every claim supported by the passages it was given? | A model, with the passages |
+| Cited | Does it cite the passage that contains the answer? | Code |
+| Honest about gaps | Does it say it doesn't know when the passages don't answer? | Code and a model, on unanswerable questions |
+| Useful | Is it short, direct, and in the customer's terms? | People, on a sample |
+
+## Answering with citations
+
+Claude's search result blocks are made for this. Each retrieved chunk becomes a
+`search_result` block with a source, a title, and its text, and with citations turned
+on the answer comes back with `search_result_location` citations: which result, and
+the exact text quoted. The source can be any identifier; here it's the chunk ID.
+
+```python title="answer.py"
+"""Answer a question from the help centre, citing the passages the answer relies on.
+
+Usage: uv run --env-file .env answer.py "Can I put my cast iron pan in the dishwasher?"
+"""
+
+import sys
+from dataclasses import dataclass, field
+
+import anthropic
+import psycopg
+from anthropic.types import ContentBlockParam, SearchResultBlockParam
+
+from rerank import reranked_search
+from search import Hit
+from store import connect
+
+MODEL = "claude-opus-5-6"
+SYSTEM = """You answer customer questions for Example Homeware, an online shop for kitchen
+and home goods, using only the search results in the message. If they don't answer the
+question, say that you don't know and suggest contacting the support team. Don't use
+outside knowledge, and don't guess. Keep answers short and practical."""
+
+client = anthropic.Anthropic()
+
+
+@dataclass
+class Answer:
+    text: str
+    stop_reason: str | None
+    chunks: list[Hit]  # what retrieval returned, in the order the model saw it
+    cited: list[tuple[str, str]] = field(default_factory=list)  # (chunk ID, quoted text)
+
+
+def as_search_results(hits: list[Hit]) -> list[SearchResultBlockParam]:
+    return [
+        {
+            "type": "search_result",
+            "source": f"kb://{hit.id}",  # any stable identifier: we use the chunk ID
+            "title": " > ".join([hit.title, *hit.headings]),
+            "content": [{"type": "text", "text": hit.content}],
+            "citations": {"enabled": True},  # every result in a request must agree
+        }
+        for hit in hits
+    ]
+
+
+def answer(
+    conn: psycopg.Connection, question: str, audiences: tuple[str, ...] = ("public",)
+) -> Answer:
+    hits = reranked_search(conn, question, k=5, audiences=audiences)
+    # Retrieved passages first and the question last, as for any long input.
+    content: list[ContentBlockParam] = [
+        *as_search_results(hits),
+        {"type": "text", "text": f"<question>{question}</question>"},
+    ]
+    response = client.messages.create(
+        model=MODEL,
+        max_tokens=4000,
+        system=SYSTEM,
+        output_config={"effort": "low"},
+        messages=[{"role": "user", "content": content}],
+    )
+    result = Answer("", response.stop_reason, hits)
+    for block in response.content:
+        if block.type != "text":
+            continue
+        result.text += block.text
+        for c in block.citations or []:
+            if c.type == "search_result_location":
+                result.cited.append((c.source.removeprefix("kb://"), c.cited_text))
+    return result
+
+
+def main() -> None:
+    with connect() as conn:
+        result = answer(conn, sys.argv[1])
+    print(result.text)
+    for chunk_id, quote in result.cited:
+        print(f'  [{chunk_id}] "{" ".join(quote.split())[:90]}"')
+
+
+if __name__ == "__main__":
+    main()
+```
+
+- The passages come first and the question last, as for any long input.
+- The system prompt says to answer only from the results and to say so when they
+  don't answer. Without that, the model fills gaps from general knowledge, which for
+  a shop's own policies is usually wrong.
+- Every search result in one request must use the same citations setting.
+- Citations can't be combined with [structured outputs](/claude-api/tool-use/structured-outputs/)
+  (the request returns a 400 error), and a prompt that asks for JSON only gets few
+  or no citations. Keep the answer as text.
+
+```sh
+ant auth login   # or set ANTHROPIC_API_KEY in .env
+uv run --env-file .env answer.py "Can I put my cast iron pan in the dishwasher?"
+```
+
+If Claude Code warns that its own `/login` is expiring or has ended, run `/login`
+first, or Claude Code can switch to this sign-in without asking, which sends the
+conversation so far to the Console organization and bills it.
+
+Expect output of this shape:
+
+```txt
+<a short answer: no, wash cast iron by hand, because the dishwasher makes it rust>
+  [cookware:1] "Wash by hand with hot water and a brush. A little washing-up liquid is fine. Nev"
+```
+
+## Faithfulness versus correctness
+
+The two measure different things, and the difference tells you where to look:
+
+| | Correct | Wrong |
+| --- | --- | --- |
+| **Faithful** | The goal | Retrieval returned the wrong passage, and the model used it faithfully. Fix retrieval. |
+| **Not faithful** | Right by luck, from outside knowledge. A risk: next time it's wrong. | A hallucination. Fix the prompt, or the model. |
+
+A faithful wrong answer is the common case in RAG, and the reason the cast iron and
+stainless steel guarantees are in the question set: if retrieval returns the
+stainless steel chunk for a cast iron question, a model that faithfully says "five
+years" is wrong. The fix is in retrieval, not in the answer prompt.
+
+## Grading with code and with models
+
+Grade in code everything code can check, and use a model for the rest. `grade_answers.py`
+answers 45 public questions and the 5 unanswerable ones in `unanswerable.jsonl`, then
+grades each answer both ways:
+
+```python title="grade_answers.py"
+"""Answer labeled questions and grade the answers: in code where possible, by a model otherwise.
+
+Usage: uv run --env-file .env grade_answers.py [how many answerable questions, default 45]
+"""
+
+import json
+import sys
+from pathlib import Path
+from typing import Any, Literal
+
+import anthropic
+from pydantic import BaseModel
+
+from answer import Answer, answer
+from corpus import normalize
+from evaluate import load_questions
+from store import connect
+
+GRADER_MODEL = "claude-opus-5-6"
+RUBRIC = """You grade answers from a customer support assistant. You get the question, the
+search results the assistant was given, the answer, and a reference sentence from the
+help centre that contains the right answer.
+
+- correct: the answer gives the same facts as the reference sentence, and nothing that
+  contradicts it. Extra detail is fine if it's true.
+- faithful: every claim in the answer is supported by the search results. An answer can
+  be faithful and still wrong, if the search results were the wrong ones.
+
+Explain your reasoning in one or two sentences first, then give the grades."""
+
+client = anthropic.Anthropic()
+
+
+class Grade(BaseModel):
+    reasoning: str
+    correct: bool
+    faithful: bool
+
+
+def code_checks(q: dict[str, Any], a: Answer) -> list[str]:
+    """Checks that need no model: citations exist and point at the right passage."""
+    problems = []
+    if q["kind"] == "unanswerable":
+        if a.cited:
+            problems.append("cited passages for a question the help centre can't answer")
+        return problems
+    if not a.cited:
+        problems.append("no citations")
+    elif not any(normalize(q["evidence"]) in normalize(quote) for _, quote in a.cited):
+        # Weaker but still useful: was the evidence in a chunk it cited?
+        cited_chunks = {chunk_id for chunk_id, _ in a.cited}
+        texts = [h.content for h in a.chunks if h.id in cited_chunks]
+        if not any(normalize(q["evidence"]) in normalize(t) for t in texts):
+            problems.append("citations don't include the passage with the answer")
+    return problems
+
+
+def model_grade(q: dict[str, Any], a: Answer) -> Grade | None:
+    results = "\n\n".join(f"<result>{h.content}</result>" for h in a.chunks)
+    reference = q.get("evidence") or "None: the help centre doesn't answer this question."
+    prompt = (
+        f"<search_results>\n{results}\n</search_results>\n\n<question>{q['question']}</question>"
+        f"\n\n<answer>{a.text}</answer>\n\n<reference>{reference}</reference>\n\n{RUBRIC}"
+    )
+    response = client.messages.parse(
+        model=GRADER_MODEL,
+        max_tokens=4000,
+        output_config={"effort": "medium"},
+        messages=[{"role": "user", "content": prompt}],
+        output_format=Grade,
+    )
+    return response.parsed_output if response.stop_reason == "end_turn" else None
+
+
+def main() -> None:
+    limit = int(sys.argv[1]) if len(sys.argv) > 1 else 45
+    answerable = [q for q in load_questions() if q["kind"] != "staff"][:limit]
+    unanswerable = load_questions("unanswerable.jsonl")
+    rows: list[dict[str, Any]] = []
+    with connect() as conn:
+        for q in answerable + unanswerable:
+            a = answer(conn, q["question"])
+            grade = model_grade(q, a)
+            problems = code_checks(q, a)
+            rows.append(
+                {
+                    "id": q["id"],
+                    "kind": q["kind"],
+                    "answer": a.text,
+                    "problems": problems,
+                    "grade": grade.model_dump() if grade else None,
+                }
+            )
+            mark = "ok " if not problems and grade and grade.correct and grade.faithful else "BAD"
+            print(f"{mark} {q['id']:<4} {' '.join(a.text.split())[:70]}")
+
+    Path("answer_grades.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n", "utf-8")
+    graded = [r for r in rows if r["grade"]]
+
+    def rate(key: Literal["correct", "faithful"]) -> str:
+        return f"{sum(r['grade'][key] for r in graded) / len(graded):.0%}"
+
+    print(
+        f"\n{len(rows)} answers. Correct {rate('correct')}, faithful {rate('faithful')}, "
+        f"code checks failed on {sum(bool(r['problems']) for r in rows)}."
+    )
+    print("Read the BAD ones in answer_grades.jsonl before trusting the grader's numbers.")
+
+
+if __name__ == "__main__":
+    main()
+```
+
+The code checks need no model and never disagree with themselves:
+
+- An answerable question must have citations, and one of them must quote the
+  evidence sentence or point to the chunk that contains it.
+- An unanswerable question must have no citations. Citing passages for "Do you price
+  match?" means the model found something to say, which is the failure.
+
+The model grader handles correctness and faithfulness, which need judgement. It's a
+separate request with a rubric that defines both properties, asks for reasoning
+before the verdict, and returns a typed `Grade`. It sees the passages, the answer,
+and the reference sentence, and uses Claude Opus 5.6: grading is where a wrong
+verdict costs most, because every decision you make rests on it. If the grader stops
+for any reason other than `end_turn`, the answer is ungraded: it's marked BAD and
+left out of the percentages, never counted as a pass.
+
+<Callout type="warning" title="Calibrate the grader before you trust it">
+  A model grader is a model with its own errors. Grade 20 answers yourself, compare
+  with the grader's verdicts, and read every disagreement. If it's too lenient or too
+  strict, fix the rubric with examples and check again. Re-check whenever you change
+  the rubric or the grader model.
+</Callout>
+
+## Citation checks
+
+Citations are the cheapest quality signal you have, because they can be checked
+exactly:
+
+- **Present**: an answer to an answerable question with no citations is unsupported,
+  whatever it says.
+- **Pointing at the answer**: does a cited quote, or the chunk it comes from, contain
+  the evidence sentence? `code_checks` tests both, because a model may quote the
+  sentence next to the key fact.
+- **Real**: the quoted text should appear in the chunk it names. Collapse whitespace
+  and check the substring, as [Long-context strategies](/prompt-engineering/context-engineering/long-context-strategies/)
+  does for quotes. In production, a failed check is a reason to show the answer
+  without that citation, or not at all.
+
+<Callout type="in-the-field">
+  Show the customer's subject-matter experts the faithful-but-wrong answers first.
+  They're the ones that look convincing, cite a real passage, and are still wrong, and
+  they usually reveal a retrieval or content problem the experts recognize at once:
+  two documents that disagree, or a policy that was superseded but never removed.
+</Callout>
+
+<Callout type="interview-angle">
+  Asked how you'd evaluate RAG answers, separate correctness from faithfulness and
+  explain what each failure means. Put citation and refusal checks in code, a model
+  grader with a written rubric for the rest, and calibration against human grades.
+  Mention unanswerable questions: a system that never says "I don't know" fails them
+  all.
+</Callout>
+
+<Exercise title="Grade 50 answers" minutes={45}>
+  Run the grader on 45 answerable and 5 unanswerable questions, and turn the results
+  into decisions.
+
+  1. Estimate the cost, then run five questions first to check everything works.
+  2. Run all 50, and sort the failures into retrieval problems, answer problems, and
+     grader mistakes.
+  3. Grade ten answers yourself and compare with the grader.
+
+  <div slot="hint">
+    Retrieval problems show up as faithful but incorrect, with the evidence missing
+    from `a.chunks`. Answer problems are unfaithful, or cite the wrong passage when the
+    right one was retrieved. A grader mistake is a verdict you disagree with after
+    reading the passages.
+  </div>
+
+  <div slot="solution">
+
+  **Cost.** Each question makes two Opus 5.6 requests. The answer request reads five
+  short passages, about 1,000 input tokens with the system prompt, and writes a
+  short answer. The grading request reads the passages, the answer, and the rubric,
+  about 1,500 tokens, and writes reasoning and grades. At $4 per million input tokens
+  and $20 per million output tokens, with a few hundred output tokens per request
+  including thinking, that's about $0.02 to $0.03 per question, or roughly $1 to $2
+  for all 50. Check `response.usage` on the first five.
+
+  ```sh
+  uv run --env-file .env grade_answers.py 5
+  uv run --env-file .env grade_answers.py
+  ```
+
+  The first command grades 10 answers: 5 answerable and the 5 unanswerable. Expect
+  output of this shape:
+
+  ```txt wrap=false
+  ok  q01  <answer>
+  BAD q05  <answer>
+  ...
+  50 answers. Correct <n>%, faithful <n>%, code checks failed on <n>.
+  Read the BAD ones in answer_grades.jsonl before trusting the grader's numbers.
+  ```
+
+  <Callout type="note" title="Not run against the API">
+    `answer.py` and `grade_answers.py` were type-checked and run against a local mock
+    of the Messages API, so there are no real grades here.
+  </Callout>
+
+  For the sorting, start with q05: retrieval doesn't return its answer in the top
+  five (see [Retrieval metrics](/rag/evaluating-rag/retrieval-metrics/)), so expect the model
+  to say it doesn't know, which the grader should mark as faithful and not correct.
+  That's a retrieval and content problem, not an answer problem. Then read every BAD
+  row: the `problems` field says which code check failed, and the grader's
+  `reasoning` says why it decided as it did. Where you and the grader disagree on
+  your ten, tighten the rubric's definitions and rerun just those questions.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Define a good answer with the customer: correct, faithful, cited, honest about
+  gaps, and useful.
+- Send retrieved chunks as search result blocks with citations, passages first and
+  question last, and tell the model to answer only from them.
+- Faithful but wrong points at retrieval; unfaithful points at the answer prompt or
+  model. Grade both.
+- Check citations and refusals in code. Use a model grader with a rubric for
+  correctness and faithfulness, and calibrate it against your own grades.
+- Include unanswerable questions, and count an ungraded answer as a failure.
+</KeyTakeaways>

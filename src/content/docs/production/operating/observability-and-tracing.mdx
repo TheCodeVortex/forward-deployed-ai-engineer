@@ -1,0 +1,665 @@
+---
+title: Observability and tracing
+description: Trace an agent end to end with OpenTelemetry. Your spans plus the Claude SDK's model and tool spans, logs joined to traces with personal data redacted, and the queries that answer the first questions in an incident.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 55
+prerequisites:
+  - production/shipping/architecture-patterns
+  - agents/agent-fundamentals/the-agent-loop
+objectives:
+  - Trace requests through models, tools, and retrieval
+  - Log prompts and outputs safely
+  - Debug a quality issue from traces
+tags: [production, observability, opentelemetry, tracing, logging]
+lastUpdated: 2026-12-26
+lastVerified: 2026-12-26
+sources:
+  - label: OpenTelemetry overview (Claude docs)
+    url: https://platform.claude.com/docs/en/manage-claude/opentelemetry
+  - label: SDK tracing setup (Claude docs)
+    url: https://platform.claude.com/docs/en/manage-claude/opentelemetry/sdk
+  - label: Span reference (Claude docs)
+    url: https://platform.claude.com/docs/en/api/opentelemetry/spans
+  - label: Generative AI semantic conventions (OpenTelemetry, GitHub)
+    url: https://github.com/open-telemetry/semantic-conventions-genai
+  - label: OpenTelemetry Python exporters (OpenTelemetry docs)
+    url: https://opentelemetry.io/docs/languages/python/exporters/
+sidebar:
+  order: 1
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz, Term } from '~/components/mdx';
+
+"The assistant gave a customer the wrong answer" and "support tickets are taking 20
+seconds" are the two reports you'll get most. Answering either needs the story of one
+request: what was retrieved, what the model was sent, which tools ran and how long
+each took, and what came back. A trace records that story as a tree of timed steps.
+This lesson traces the support <Term id="agent">agent</Term> with OpenTelemetry,
+joins its logs to its traces without leaking personal data, and then uses an hour of
+traces to find the cause of an incident.
+
+## Traces, spans, and what to record
+
+A **trace** is one request, end to end. It's made of **spans**, one per step, each
+with a start time, a duration, a status, a parent, and attributes. For an agent
+handling one ticket:
+
+```txt
+handle_ticket                       your span: ticket ID, tenant
+  retrieve_policies                 your span: how many passages matched
+  anthropic.messages.tool_runner    the SDK: the whole agent loop
+    anthropic.messages.create       the SDK: one model call, with tokens
+    anthropic.custom_tool_use ...   the SDK: one tool run, with its status
+    anthropic.messages.create       the SDK: the call that answers
+```
+
+The Claude SDKs emit the model and tool spans themselves once an OpenTelemetry tracer
+provider is registered. You add spans for your own steps, and attributes that let you
+find a request later: the ticket ID, the tenant, the prompt version, how many
+passages retrieval returned. The SDK's attributes follow the OpenTelemetry
+generative AI conventions (`gen_ai.request.model`, `gen_ai.usage.input_tokens`,
+`gen_ai.tool.name`), so tracing backends can read them.
+
+<Callout type="note" title="Conventions still in development">
+The OpenTelemetry generative AI conventions are at Development status, so attribute
+names can still change. Build dashboards on the SDK's documented spans, and recheck
+the [span reference](https://platform.claude.com/docs/en/api/opentelemetry/spans)
+when you upgrade.
+</Callout>
+
+There are two ways to get Claude spans. **SDK tracing** runs in your process and sees
+everything the SDK does, including client tools run by the tool runner. **API
+tracing** is set up in the Claude Console or with the Admin API: the API sends its own
+spans, including server tools and each model run inside a request, to your OTLP
+endpoint. This lesson uses SDK tracing, which needs no admin access.
+
+## Trace an agent
+
+The project from [Architecture patterns](/production/shipping/architecture-patterns/)
+already includes `opentelemetry-sdk`. The script registers a tracer provider before
+creating the client, wraps the ticket and the retrieval step in its own spans, and
+runs the tool runner:
+
+```python title="observability-and-tracing/traced_agent.py"
+"""Trace one support ticket end to end: your spans, the SDK's model and tool spans, and logs.
+
+  uv run --env-file ../.env traced_agent.py T-1042 "Where is order SO-104233? It's late."
+Spans are appended to traces.jsonl, one JSON object per span; trace_report.py reads them.
+In production, replace JsonlExporter with an OTLP exporter for your tracing backend and
+SimpleSpanProcessor with BatchSpanProcessor, which exports off the request path.
+"""
+
+import json
+import logging
+import sys
+from collections.abc import Sequence
+
+import anthropic
+from anthropic import beta_tool
+from anthropic.lib.tools import ToolError
+from opentelemetry import trace
+from opentelemetry.sdk.resources import Resource
+from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor, SpanExporter, SpanExportResult
+
+from redact import RedactingFilter
+
+
+class JsonlExporter(SpanExporter):
+    def __init__(self, path: str) -> None:
+        self.path = path
+
+    def export(self, spans: Sequence[ReadableSpan]) -> SpanExportResult:
+        with open(self.path, "a", encoding="utf-8") as f:
+            for s in spans:
+                if s.context is None or s.start_time is None or s.end_time is None:
+                    continue  # not a finished, recorded span
+                row = {
+                    "trace_id": f"{s.context.trace_id:032x}",
+                    "span_id": f"{s.context.span_id:016x}",
+                    "parent_id": f"{s.parent.span_id:016x}" if s.parent else None,
+                    "name": s.name,
+                    "start_ms": s.start_time / 1e6,
+                    "duration_ms": round((s.end_time - s.start_time) / 1e6, 1),
+                    "status": s.status.status_code.name,
+                    "attributes": dict(s.attributes or {}),
+                }
+                f.write(json.dumps(row, default=list) + "\n")
+        return SpanExportResult.SUCCESS
+
+
+provider = TracerProvider(resource=Resource.create({"service.name": "support-agent"}))
+provider.add_span_processor(SimpleSpanProcessor(JsonlExporter("traces.jsonl")))
+trace.set_tracer_provider(provider)  # before the client, so the SDK finds it
+tracer = trace.get_tracer("support-agent")
+
+
+class TraceIdFilter(logging.Filter):
+    """Stamp each log line with the current trace ID, so logs and traces join up."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        ctx = trace.get_current_span().get_span_context()
+        record.trace_id = f"{ctx.trace_id:032x}" if ctx.is_valid else "-"
+        return True
+
+
+handler = logging.StreamHandler()
+handler.addFilter(TraceIdFilter())
+handler.addFilter(RedactingFilter())
+handler.setFormatter(logging.Formatter("%(levelname)s trace=%(trace_id)s %(message)s"))
+log = logging.getLogger("support")
+log.addHandler(handler)
+log.setLevel(logging.INFO)
+
+ORDERS = {"SO-104233": {"status": "in transit", "carrier": "CarryCo", "eta": "2026-12-29"}}
+POLICIES = {
+    "late": "If an order is more than 5 days late, offer a refund of the delivery charge.",
+    "return": "Returns are accepted within 30 days of delivery.",
+}
+
+
+@beta_tool(input_examples=[{"order_number": "SO-104233"}])
+def lookup_order(order_number: str) -> str:
+    """Look up an Example Homeware order's delivery status.
+
+    Args:
+        order_number: The order number, like SO-104233.
+    """
+    order = ORDERS.get(order_number)
+    if order is None:
+        # The runner sends this text back as an is_error tool result, and the tool span is ERROR.
+        raise ToolError(f"No order {order_number}. Ask the customer to check the number.")
+    return json.dumps(order)
+
+
+def retrieve_policies(question: str) -> list[str]:
+    with tracer.start_as_current_span("retrieve_policies") as span:
+        hits = [text for word, text in POLICIES.items() if word in question.lower()]
+        span.set_attribute("app.retrieval.hits", len(hits))
+        return hits
+
+
+def handle_ticket(ticket_id: str, tenant: str, question: str) -> str:
+    with tracer.start_as_current_span("handle_ticket") as span:
+        span.set_attributes({"app.ticket.id": ticket_id, "app.tenant": tenant})
+        log.info("ticket %s from %s: %s", ticket_id, tenant, question)
+        policies = retrieve_policies(question)
+
+        # conversation_id links every call for this ticket. It is exported even in
+        # metadata-only mode, so use your own ticket ID, never an email address.
+        client = anthropic.Anthropic()
+        client = client.with_options(
+            open_telemetry={**client.open_telemetry, "conversation_id": ticket_id}
+        )
+        runner = client.beta.messages.tool_runner(
+            model="claude-opus-5-6",
+            max_tokens=2048,
+            system="You help Example Homeware customers. Policies:\n" + "\n".join(policies),
+            tools=[lookup_order],
+            messages=[{"role": "user", "content": question}],
+        )
+        final = runner.until_done()
+        answer = "".join(b.text for b in final.content if b.type == "text")
+        span.set_attribute("app.answer.chars", len(answer))
+        log.info("ticket %s answered (%s)", ticket_id, final.stop_reason)
+        return answer
+
+
+if __name__ == "__main__":
+    print(handle_ticket(sys.argv[1], "tenant-example-homeware", sys.argv[2]))
+    provider.shutdown()
+```
+
+- **`set_tracer_provider` before the client.** The SDK looks for the registered
+  provider; register it first, or the SDK's spans go nowhere.
+- **`conversation_id`** links every model call for the ticket through
+  `gen_ai.conversation.id`. It's exported in every content mode, so it must be your
+  own opaque ID, never an email address.
+- **`ToolError`** sends the message back to the model as an error result, and the
+  tool span is marked ERROR, so failed lookups show up in the trace.
+- **The exporter writes JSON lines** so you can read the spans with a script. In
+  production, use an OTLP exporter for your backend and `BatchSpanProcessor`, which
+  exports off the request path.
+
+From the `observability-and-tracing` folder:
+
+```sh
+uv run --env-file ../.env traced_agent.py T-1042 "Where is order SO-104233? It's late. Reach me at sam@example.com or +44 20 7946 0958."
+```
+
+<Callout type="note" title="Not run against the API">
+This was type-checked and run against a local mock of the Messages API, which asked
+for one `lookup_order` call and then answered. The span names, order, and statuses
+below are what the SDK emitted; the durations and token counts came from the mock, so
+they're left out. Against the API, Claude writes the answer, and may call the tool a
+different number of times.
+</Callout>
+
+The two log lines, with the personal data redacted:
+
+```txt wrap=false
+INFO trace=232be4528f128ee34ef10ea533504708 ticket T-1042 from tenant-example-homeware: Where is order SO-104233? It's late. Reach me at [email] or [phone].
+INFO trace=232be4528f128ee34ef10ea533504708 ticket T-1042 answered (end_turn)
+```
+
+And the six spans in `traces.jsonl`, in the order they finished:
+
+```txt wrap=false
+retrieve_policies                         app.retrieval.hits 1
+anthropic.messages.create                 OK  gen_ai.operation.name chat, gen_ai.conversation.id T-1042
+anthropic.custom_tool_use lookup_order    OK  gen_ai.operation.name execute_tool, gen_ai.tool.name lookup_order
+anthropic.messages.create                 OK  gen_ai.operation.name chat
+anthropic.messages.tool_runner            OK  gen_ai.operation.name invoke_agent
+handle_ticket                             app.ticket.id T-1042, app.tenant tenant-example-homeware
+```
+
+Each model-call span also carries `gen_ai.request.model`,
+`gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, and the cache read and
+write counts. `gen_ai.usage.input_tokens` already includes the tokens read from and
+written to the cache, so don't add those on top when you count input. Don't treat
+spans as a billing record, though: API spans are delivered on a best-effort basis,
+and SDK spans are only as complete as your exporter. Use them for debugging, and the
+[Usage and Cost API](/production/operating/cost-monitoring/) for spend.
+
+## Log prompts and outputs safely
+
+The log line includes the trace ID, so a log search leads to the trace and back. That
+link is what makes logs useful. Message text is the risk: customers paste email
+addresses, phone numbers, and card numbers into support chats, and log pipelines copy
+everything to many places with wide access.
+
+Three rules:
+
+1. **Log IDs, counts, and outcomes by default**: the ticket ID, the tenant, the
+   prompt version, the stop reason, the number of tool calls.
+2. **Keep full transcripts in one store** with its own access control and retention,
+   referenced by ID, not in the general log pipeline.
+3. **Redact what still gets through**, as a safety net:
+
+```python title="observability-and-tracing/redact.py"
+"""Keep obvious personal data out of log lines.
+
+Pattern matching catches the common shapes (emails, phone numbers, card numbers); it is a
+safety net, not a guarantee. The better fix is not logging message text at all: log IDs,
+counts, and outcomes, and keep transcripts in a store with its own access rules.
+"""
+
+import logging
+import re
+
+
+def _phone(match: re.Match[str]) -> str:
+    # Phone numbers have 10 to 15 digits; dates like 2026-12-29 have 8 and stay as they are.
+    digits = sum(c.isdigit() for c in match.group())
+    return "[phone]" if 10 <= digits <= 15 else match.group()
+
+
+PATTERNS = [
+    (re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+"), "[email]"),
+    (re.compile(r"\b(?:\d[ -]?){13,19}\b"), "[card]"),  # before phone: card numbers are longer
+    (re.compile(r"\+?\(?\d[\d ()-]{8,}\d"), _phone),
+]
+
+
+def redact(text: str) -> str:
+    for pattern, replacement in PATTERNS:
+        text = pattern.sub(replacement, text)
+    return text
+
+
+class RedactingFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        record.msg = redact(record.getMessage())
+        record.args = None  # already merged into msg
+        return True
+```
+
+A redaction test has to check both directions: what must be hidden, and what must be
+left alone. A filter that turns order numbers and dates into `[phone]` makes the
+logs useless for debugging.
+
+```sh
+uv run test_redact.py
+```
+
+```txt
+PASS 'sam@example.com' -> '[email]'
+PASS '07700 900123' -> '[phone]'
+PASS '+44 20 7946 0958' -> '[phone]'
+PASS '(555) 010-0199 ext' -> '[phone] ext'
+PASS '4111 1111 1111 1111' -> '[card]'
+PASS '4111-1111-1111-1111' -> '[card]'
+PASS 'order SO-104233' -> 'order SO-104233'
+PASS 'due 2026-12-29' -> 'due 2026-12-29'
+PASS 'refund £250.00' -> 'refund £250.00'
+PASS 'ticket T-1042' -> 'ticket T-1042'
+PASS '10:00 to 12:00' -> '10:00 to 12:00'
+```
+
+Patterns miss things: a name, an address, a number written in words.
+[Handling PII](/security/data-and-compliance/handling-pii/) measures how much a
+detector like this misses, and covers detection you can rely on.
+
+The same choice applies to spans. The SDK's default content mode is
+`metadata_only`: spans carry model names, token counts, and timings, but no prompts or
+responses. Setting `traces: {"content_mode": "content"}` in the client's
+`open_telemetry` option puts the full messages into spans, which makes quality
+debugging much easier, and also puts customer data into your tracing backend. Turn it
+on only for a backend whose access and retention you'd accept for transcripts.
+
+## Debug a quality issue from traces
+
+A customer says the assistant wouldn't tell them whether they could return a broken
+kettle. The ticket is T-1043. Find its trace by `app.ticket.id`, and read it from the
+top:
+
+```sh
+uv run --env-file ../.env traced_agent.py T-1043 "My kettle arrived broken, can I send it back?"
+```
+
+Against the mock, `retrieve_policies` recorded:
+
+```json
+{"app.retrieval.hits": 0}
+```
+
+That's the cause. The customer wrote "send it back", the retrieval step matched on
+the word "return", so no policy reached the model, and the model had nothing to ground
+an answer in. Neither the model nor the prompt was at fault, and no error was raised
+anywhere. Without the `app.retrieval.hits` attribute, the trace would show a fast,
+successful request.
+
+Work through a quality report in this order:
+
+1. **Inputs.** What did retrieval return, and how many hits? Which prompt version and
+   model served it?
+2. **Tools.** Did each tool succeed? An ERROR tool span means the model answered from
+   an error message.
+3. **The model call.** Its stop reason: `max_tokens` means a cut-off answer,
+   `refusal` means a declined one. With content mode on, read the exact messages.
+4. **Then the prompt.** Only when the inputs were right and the model still answered
+   badly is it a prompt problem, and then it becomes an eval case.
+
+The fix here is in retrieval (see
+[Query rewriting](/rag/better-retrieval/query-rewriting/)), and the ticket's
+question goes into the retrieval eval set, so the miss can't come back unnoticed.
+
+## Use traces in an incident
+
+<Callout type="note" title="Simulated data">
+`simulate_traces.py` writes an hour of simulated support tickets in the span shape
+`traced_agent.py` produces, with a fixed seed: 600 traces, 3,618 spans. No API calls.
+From minute 35, something goes wrong. The report below doesn't say what; finding it is
+the point.
+</Callout>
+
+```python title="observability-and-tracing/trace_report.py"
+"""Answer the first incident questions from exported spans: where does the time go, what fails?
+
+  uv run trace_report.py traces.jsonl                    summary by span name
+  uv run trace_report.py incident_traces.jsonl 0-35     only traces starting in minutes 0 to 35
+  uv run trace_report.py incident_traces.jsonl 35       only traces starting at minute 35 or later
+  uv run trace_report.py incident_traces.jsonl slowest   the slowest trace as a tree
+Your tracing backend does all of this with queries; the point is knowing which to ask.
+"""
+
+import json
+import statistics
+import sys
+from collections import defaultdict
+
+
+def load(path: str) -> dict[str, list[dict]]:
+    traces: dict[str, list[dict]] = defaultdict(list)
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            row = json.loads(line)
+            traces[row["trace_id"]].append(row)
+    return traces
+
+
+def root_of(spans: list[dict]) -> dict:
+    return next(s for s in spans if s["parent_id"] is None)
+
+
+def p(values: list[float], q: int) -> float:
+    if len(values) == 1:
+        return values[0]
+    return statistics.quantiles(values, n=100, method="inclusive")[q - 1]
+
+
+def summary(traces: dict[str, list[dict]]) -> None:
+    by_name: dict[str, list[dict]] = defaultdict(list)
+    for spans in traces.values():
+        for s in spans:
+            by_name[s["name"]].append(s)
+    roots = [root_of(spans) for spans in traces.values()]
+    print(f"{len(traces)} traces, {sum(len(v) for v in traces.values())} spans\n")
+    print(f"{'span':40}{'count':>7}{'errors':>8}{'p50 ms':>9}{'p95 ms':>9}")
+    for name, spans in sorted(
+        by_name.items(), key=lambda kv: -p([s["duration_ms"] for s in kv[1]], 95)
+    ):
+        d = [s["duration_ms"] for s in spans]
+        errors = sum(s["status"] == "ERROR" for s in spans)
+        print(f"{name:40}{len(spans):>7}{errors:>8}{p(d, 50):>9.0f}{p(d, 95):>9.0f}")
+
+    failures = defaultdict(int)
+    for spans in traces.values():
+        for s in spans:
+            if s["status"] == "ERROR" and "error.type" in s["attributes"]:
+                failures[(s["name"], s["attributes"]["error.type"])] += 1
+    if failures:
+        print("\nerrors by type")
+        for (name, kind), n in sorted(failures.items(), key=lambda kv: -kv[1]):
+            print(f"  {n:>4}  {kind} in {name}")
+
+    calls = by_name.get("anthropic.messages.create", [])
+    tokens_in = sum(s["attributes"].get("gen_ai.usage.input_tokens", 0) for s in calls)
+    tokens_out = sum(s["attributes"].get("gen_ai.usage.output_tokens", 0) for s in calls)
+    print(f"\nmodel calls {len(calls)}, tokens in {tokens_in:,}, out {tokens_out:,}")
+    worst = sorted(roots, key=lambda r: -r["duration_ms"])[:3]
+    names = [
+        f"{r['attributes'].get('app.ticket.id', '?')} {r['duration_ms'] / 1000:.1f} s"
+        for r in worst
+    ]
+    print("slowest tickets:", ", ".join(names))
+
+
+def tree(spans: list[dict]) -> None:
+    children: dict[str | None, list[dict]] = defaultdict(list)
+    for s in spans:
+        children[s["parent_id"]].append(s)
+    root = root_of(spans)
+    slowest_leaf = max(
+        (s for s in spans if s["span_id"] not in children), key=lambda s: s["duration_ms"]
+    )
+
+    def show(s: dict, depth: int) -> None:
+        offset = s["start_ms"] - root["start_ms"]
+        mark = "  <- slowest step" if s is slowest_leaf else ""
+        status = (
+            "" if s["status"] != "ERROR" else f"  ERROR {s['attributes'].get('error.type', '')}"
+        )
+        name = "  " * depth + s["name"]
+        print(f"{name:46}{offset:>8.0f} ms{s['duration_ms']:>8.0f} ms{status}{mark}")
+        for child in sorted(children[s["span_id"]], key=lambda c: c["start_ms"]):
+            show(child, depth + 1)
+
+    print(f"{'span':46}{'starts at':>11}{'takes':>11}")
+    show(root, 0)
+
+
+def main() -> None:
+    traces = load(sys.argv[1])
+    arg = sys.argv[2] if len(sys.argv) > 2 else None
+    if arg == "slowest":
+        tree(max(traces.values(), key=lambda spans: root_of(spans)["duration_ms"]))
+        return
+    if arg is not None:
+        first, _, last = arg.partition("-")
+        start = min(root_of(s)["start_ms"] for s in traces.values())
+        low, high = float(first) * 60_000, float(last or "inf") * 60_000
+        traces = {
+            t: spans
+            for t, spans in traces.items()
+            if low <= root_of(spans)["start_ms"] - start < high
+        }
+        print(f"minutes {first} to {last or 'the end'}: ", end="")
+    summary(traces)
+
+
+if __name__ == "__main__":
+    main()
+```
+
+```sh
+uv run simulate_traces.py
+uv run trace_report.py incident_traces.jsonl
+```
+
+```txt wrap=false
+600 traces, 3618 spans
+
+span                                      count  errors   p50 ms   p95 ms
+handle_ticket                               600       9     3445    11925
+anthropic.messages.tool_runner              600       9     3424    11895
+anthropic.custom_tool_use lookup_order      609       0      135     7083
+anthropic.messages.create                  1209       9     1433     2622
+retrieve_policies                           600       0       17       29
+
+errors by type
+     9  overloaded_error in anthropic.messages.create
+
+model calls 1209, tokens in 2,656,994, out 283,218
+slowest tickets: T-2542 20.3 s, T-2477 19.6 s, T-2395 18.9 s
+```
+
+Two things stand out. Nine tickets failed with `overloaded_error` from the model, and
+`lookup_order` has a p50 of 135 ms but a p95 of 7 seconds. Split the hour at minute 35
+to compare before and after:
+
+```sh
+uv run trace_report.py incident_traces.jsonl 0-35
+uv run trace_report.py incident_traces.jsonl 35
+```
+
+```txt wrap=false
+minutes 0 to 35: 350 traces, 2070 spans
+...
+anthropic.messages.create                   685       0     1430     2508
+anthropic.custom_tool_use lookup_order      335       0      120      186
+
+minutes 35 to the end: 250 traces, 1548 spans
+...
+anthropic.custom_tool_use lookup_order      274       0     1656     8423
+anthropic.messages.create                   524       9     1435     2935
+```
+
+Model calls kept a p50 of about 1.4 seconds in both windows; the 9 overloaded errors
+are real but small. `lookup_order` went from a p95 of 186 ms to 8.4 seconds. The
+slowest ticket shows where the time went:
+
+```sh
+uv run trace_report.py incident_traces.jsonl slowest
+```
+
+```txt wrap=false
+span                                            starts at      takes
+handle_ticket                                        0 ms   20318 ms
+  retrieve_policies                                  2 ms      15 ms
+  anthropic.messages.tool_runner                    17 ms   20297 ms
+    anthropic.messages.create                       17 ms    1121 ms
+    anthropic.custom_tool_use lookup_order        1138 ms    7155 ms
+    anthropic.messages.create                     8293 ms    1355 ms
+    anthropic.custom_tool_use lookup_order        9648 ms    8267 ms  <- slowest step
+    anthropic.messages.create                    17915 ms    2400 ms
+```
+
+Fifteen of the 20 seconds are two order lookups. The model is the visible part of the
+product, so it's the first suspect, but the slow ticket is the order service's
+problem. That's the message for the incident channel, with this tree attached, and
+the owner of the order service is who to page.
+[Incident response](/production/operating/incident-response/) turns this into alerts
+and a runbook.
+
+<Callout type="in-the-field" title="Traces in the customer's stack">
+In a customer deployment, spans go to the customer's tracing backend, not yours.
+Agree before go-live which content mode is allowed (usually `metadata_only`), which
+attributes you'll add, and who on their side can give you read access during an
+incident. Without that, the first incident starts with a week of access requests.
+</Callout>
+
+<Exercise title="Trace a multi-step agent's incident to its customers" minutes={25}>
+The incident report needs to say who was affected. The root span of every trace
+carries `app.tenant`. Write `tenants.py`: count the tickets that failed, or took more
+than 10 seconds, by tenant, and print the five most affected. Run it on the simulated
+incident.
+
+  <div slot="hint">
+  Import `load` and `root_of` from `trace_report.py`. A ticket failed if its root
+  span's status is `ERROR`; it was slow if the root's `duration_ms` is over 10,000. A
+  `collections.Counter` gives you `most_common`.
+  </div>
+
+  <div slot="solution">
+
+  ```python title="tenants.py"
+  """Exercise solution: which tenants had failed or slow tickets? (add to trace_report.py)"""
+
+  import sys
+  from collections import Counter
+
+  from trace_report import load, root_of
+
+  SLOW_MS = 10_000
+  traces = load(sys.argv[1])
+  hurt: Counter[str] = Counter()
+  for spans in traces.values():
+      root = root_of(spans)
+      if root["status"] == "ERROR" or root["duration_ms"] > SLOW_MS:
+          hurt[root["attributes"].get("app.tenant", "?")] += 1
+  print(f"{sum(hurt.values())} tickets failed or took over {SLOW_MS / 1000:.0f} s")
+  for tenant, n in hurt.most_common(5):
+      print(f"  {tenant}: {n}")
+  ```
+
+  ```sh
+  uv run tenants.py incident_traces.jsonl
+  ```
+
+  ```txt
+  62 tickets failed or took over 10 s
+    tenant-010: 4
+    tenant-023: 3
+    tenant-033: 3
+    tenant-035: 3
+    tenant-027: 3
+  ```
+
+  The damage is spread across tenants, as you'd expect from a slow shared service,
+  so this goes out as one incident notice to all customers, not a per-customer
+  investigation. If one tenant had most of the slow tickets, you'd look at what's
+  different about their orders instead. This works only because `handle_ticket` set
+  the tenant on the root span: add the attributes you'll want in an incident before
+  the incident.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- A trace is one request as a tree of timed spans. The Claude SDK emits model and
+  tool spans once a tracer provider is registered; add your own for retrieval and
+  business steps.
+- Put the IDs you'll search by on your spans: ticket, tenant, prompt version, and
+  retrieval hits. Use an opaque ID for `conversation_id`.
+- Log IDs and outcomes, keep transcripts in a restricted store, and redact as a safety
+  net, tested in both directions.
+- Debug quality from the inputs forward: retrieval, then tools, then the model's stop
+  reason, then the prompt.
+- In an incident, compare before and after by span name, then read the slowest trace.
+  The slow step is often not the model.
+</KeyTakeaways>

@@ -1,0 +1,36 @@
+questions:
+  - prompt: In the example week, what took up roughly half the time besides building?
+    options:
+      - Writing documentation nobody reads
+      - Watching users, security reviews, agreeing metrics, and writing updates
+      - Internal meetings at your own company
+      - Travel
+    answer: 1
+    explanation: The non-building work, such as observing users, answering security questions, and agreeing on success metrics, is usually what decides whether a pilot happens on time.
+
+  - prompt: When should you ask for VPN accounts, credentials, and data access?
+    options:
+      - When you're ready to start building
+      - After the prototype is approved
+      - In the first meeting, as a complete list, with regular follow-up
+      - Only when something is blocked
+    answer: 2
+    explanation: Access often takes longer than the build. Asking for everything up front and following up keeps it from becoming the critical path.
+
+  - prompt: The customer asks for an unscoped feature midway through. How should the status update handle it?
+    options:
+      - Leave it out until it's decided
+      - Say yes to keep the customer happy
+      - Present it as a decision with options and their impact on the timeline
+      - Say no, since it wasn't scoped
+    answer: 2
+    explanation: Scope changes are the customer's call, but they need the trade-offs to make it. Options with consequences and a recommendation make the decision easy and put it on record.
+
+  - prompt: What is a decision log for?
+    options:
+      - Tracking your billable hours
+      - Recording what was decided, why, and who agreed, so it can be found later
+      - Listing bugs to fix
+      - Replacing the weekly update
+    answer: 1
+    explanation: Months later, someone will ask why the system works the way it does. A decision log answers that in a minute instead of starting an argument.

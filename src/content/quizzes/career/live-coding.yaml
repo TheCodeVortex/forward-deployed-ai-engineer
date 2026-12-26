@@ -1,0 +1,33 @@
+questions:
+  - prompt: What's the most common way to lose a live coding round you could have passed?
+    options:
+      - Using the standard library
+      - Silence; the interviewer can't see your thinking or help
+      - Asking about edge cases
+      - Writing tests
+    answer: 1
+    explanation: Restate the problem, say the plan, narrate briefly, and test out loud.
+  - prompt: Your code calls a model and parses its JSON. What matters most to the interviewer?
+    options:
+      - The exact model parameters
+      - How short the call is
+      - Validating the output, retrying the right errors, and keeping the call behind a function you can fake in tests
+      - Using the newest SDK feature
+    answer: 2
+    explanation: Around a model call, validation, retries and testability matter more than the call itself.
+  - prompt: Which errors should a retry loop retry?
+    options:
+      - Rate limits and overloads, with backoff; fail fast on bad requests
+      - Every error, forever
+      - Only bad requests
+      - None; retries hide problems
+    answer: 0
+    explanation: Retrying a malformed request wastes time; retrying a 429 or 529 with backoff usually works.
+  - prompt: You're stuck on an off-by-one error. What should you do?
+    options:
+      - Go quiet and think hard
+      - Start over in a different language
+      - Ask for the answer
+      - Say what you're checking, and work a small example by hand
+    answer: 3
+    explanation: Interviewers often help when they can see your thinking; a small example usually shows the bug.

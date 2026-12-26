@@ -1,0 +1,33 @@
+questions:
+  - prompt: Where are hallucinations most likely to appear?
+    options:
+      - In greetings and sign-offs
+      - In specifics such as numbers, names, ids, quotes, and URLs, and in questions the context can't answer
+      - Only in very short answers
+      - Only when the prompt contains a typo
+    answer: 1
+    explanation: Models generate likely text, not verified text. Specific details are easy to invent fluently, so check them against the source.
+  - prompt: A support bot quotes a refund policy. What is the most reliable way to catch invented quotes?
+    options:
+      - Ask the model to double-check its answer
+      - Ask the model how confident it is
+      - Check in code that every quoted passage appears in the source document
+      - Set a lower temperature
+    answer: 2
+    explanation: A deterministic check against the source costs nothing per answer and doesn't depend on the model judging itself.
+  - prompt: A model answers questions about this month's prices with last year's numbers. What is the right fix?
+    options:
+      - Fine-tune it every month
+      - Put current prices in the context, or fetch them with a tool
+      - Tell it to be more careful
+      - Use a larger model
+    answer: 1
+    explanation: The model only knows its training data up to its cutoff. Current facts come from your systems, not from model memory.
+  - prompt: Why check stop_reason before using a response's text?
+    options:
+      - It reports how confident the model was
+      - "A refused or truncated answer can look like a normal one; refusal, max_tokens, and model_context_window_exceeded mean the answer isn't complete"
+      - It's required for billing
+      - It tells you whether the answer is correct
+    answer: 1
+    explanation: Handle each stop reason explicitly, and enable server-side fallbacks so a declined request can be retried on another model.

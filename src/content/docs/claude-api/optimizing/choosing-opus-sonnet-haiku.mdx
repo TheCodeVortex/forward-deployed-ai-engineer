@@ -1,0 +1,755 @@
+---
+title: Choosing between Opus, Sonnet, and Haiku
+description: Pick the model and effort level for each part of a system by measuring quality, cost, and latency on your own tasks, and combine models only where it pays off.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 50
+prerequisites:
+  - llm-fundamentals/choosing-models/benchmarks-vs-your-own-data
+  - claude-api/optimizing/token-counting-and-cost
+objectives:
+  - Compare the model tiers on quality, cost, and latency
+  - Treat model and effort as two settings, and sweep both on your evals
+  - Find the cheapest setting that passes a quality bar agreed in advance
+  - Combine models in one system where it pays off, and know what it costs you
+tags: [claude-api, models, cost, evals]
+lastUpdated: 2026-12-25
+lastVerified: 2026-12-25
+sources:
+  - label: Models overview (Claude docs)
+    url: https://platform.claude.com/docs/en/about-claude/models/overview
+  - label: Choosing a model (Claude docs)
+    url: https://platform.claude.com/docs/en/about-claude/models/choosing-a-model
+  - label: Effort (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/effort
+  - label: Pricing (Claude docs)
+    url: https://platform.claude.com/docs/en/about-claude/pricing
+sidebar:
+  order: 5
+---
+
+import {
+  Callout,
+  Exercise,
+  KeyTakeaways,
+  Quiz,
+  TabItem,
+  Tabs,
+  Term,
+} from '~/components/mdx';
+
+"Can we use a cheaper model?" comes up in almost every project, usually once the
+first invoice arrives. Track 2 gave you the map of models in
+[The model landscape](/llm-fundamentals/choosing-models/the-model-landscape/) and a
+fair comparison in
+[Benchmarks vs. your own data](/llm-fundamentals/choosing-models/benchmarks-vs-your-own-data/).
+This lesson turns that into a routine for an API project: sweep model and effort
+together, pick the cheapest setting that passes a bar agreed in advance, and combine
+models only where the savings are worth the extra moving parts.
+
+## The three tiers and what they're for
+
+| Model | Input / output, $ per million tokens | Default effort | Typical jobs |
+| --- | --- | --- | --- |
+| Claude Opus 5.6 | $4 / $20 | `medium` | Agents, coding, analysis, hard extraction: where a mistake is expensive |
+| Claude Sonnet 5.6 | $2 / $10 | `medium` | Well-scoped coding, agent, and enterprise work at half the price |
+| Claude Haiku 5.5 | $0.10 / $0.50 for prompts up to 100K tokens, $0.50 / $2.50 above | `medium` | Classification, routing, short extraction, high volume, low latency |
+
+All three have a 1 million token context window, up to 128,000 output tokens, and
+the same core API: tools, structured outputs, caching, batches, vision. Claude
+Fable 5.2 sits above them for the hardest reasoning, at $8 / $40.
+
+Two details change the arithmetic:
+
+- **Haiku's price rises for long prompts.** Above 100,000 input tokens it costs five
+  times as much per token. It's still the cheapest, but a long-document workload
+  saves less than the headline price suggests.
+- **The price per token isn't the price per task.** Higher effort means more
+  thinking, and thinking is billed as output tokens. A model that needs more turns
+  or retries to finish the job can cost more per task even when its tokens are
+  cheaper.
+
+A sensible order for a new feature: build it on Opus 5.6 first, to learn what good
+output looks like and to label your eval set with it. Then move down, with
+measurements. Starting on the cheapest model mixes two questions, "does this work?"
+and "is this model good enough?", and you can't answer either.
+
+## Effort versus model choice
+
+<Term id="effort" /> and the model are two separate settings, and they trade
+against each other:
+
+- **The model sets the price per token** and the ceiling on quality.
+- **Effort sets how much the model thinks**, and with it the output tokens, the
+  latency, and how many tool calls it makes. It's set in `output_config`, as in
+  [Reasoning and thinking](/llm-fundamentals/how-llms-work/reasoning-and-extended-thinking/).
+
+So "Opus or Sonnet?" is really a question about nine or more settings: each model at
+`low`, `medium`, and `high`. A larger model at low effort sometimes matches a smaller
+one at high effort, for less than you'd expect. Measure the most capable model at
+lower effort before you build a system that mixes models: one model means one cache,
+one eval to maintain, and one thing to re-check when a new version comes out.
+
+Set effort explicitly on every request. The defaults differ between models and
+change between versions, so code that relies on them changes behavior when you
+change the model string.
+
+## Measuring on your own evals
+
+The sweep below runs every task at every model and effort level. It extends Track
+2's `bakeoff.py` in two ways: effort is part of the grid, and each task can be
+marked `critical`, for cases where a miss is unacceptable whatever the overall score.
+
+```python title="sweep.py"
+"""Run every task at every model and effort level, and record quality, latency, and cost.
+
+Usage: python sweep.py [runs]   (reads tasks.jsonl, writes results.jsonl)
+"""
+
+import asyncio
+import sys
+import time
+from pathlib import Path
+from statistics import mean, quantiles
+from typing import Literal
+
+import anthropic
+from anthropic.types import Usage
+from pydantic import BaseModel, ValidationError
+
+PRICES = {  # $ per million tokens: input, output
+    "claude-opus-5-6": (4.00, 20.00),
+    "claude-sonnet-5-6": (2.00, 10.00),
+    "claude-haiku-5-5": (0.10, 0.50),  # prompts up to 100K tokens
+}
+EFFORTS: list[Literal["low", "medium", "high"]] = ["low", "medium", "high"]
+CONCURRENCY = 5
+
+SYSTEM = """You triage support tickets for a project-management SaaS product.
+category: billing (charges, invoices, refunds, plans), bug (something is broken),
+how_to (questions about using the product), account (login, users, permissions).
+If a ticket mentions a charge or refund, the category is billing.
+priority: high if the customer can't work at all, otherwise normal."""
+
+
+class Triage(BaseModel):
+    category: Literal["billing", "bug", "how_to", "account"]
+    priority: Literal["high", "normal"]
+
+
+class Task(BaseModel):
+    id: str
+    ticket: str
+    category: str
+    priority: str
+    critical: bool  # a miss here is unacceptable, whatever the overall accuracy
+
+
+class Result(BaseModel):
+    model: str
+    effort: str
+    id: str
+    critical: bool
+    correct: bool
+    seconds: float
+    cost: float
+
+
+client = anthropic.AsyncAnthropic()
+limit = asyncio.Semaphore(CONCURRENCY)
+
+
+def cost(model: str, usage: Usage) -> float:
+    price_in, price_out = PRICES[model]
+    # Thinking tokens are billed as output, so higher effort shows up here.
+    return (usage.input_tokens * price_in + usage.output_tokens * price_out) / 1_000_000
+
+
+async def run(model: str, effort: Literal["low", "medium", "high"], task: Task) -> Result:
+    correct, spent = False, 0.0
+    async with limit:
+        start = time.perf_counter()
+        try:
+            response = await client.messages.parse(
+                model=model,
+                max_tokens=4000,
+                system=SYSTEM,
+                output_config={"effort": effort},
+                output_format=Triage,
+                messages=[{"role": "user", "content": task.ticket}],
+            )
+            spent = cost(model, response.usage)
+            answer = response.parsed_output if response.stop_reason == "end_turn" else None
+            correct = answer is not None and (answer.category, answer.priority) == (
+                task.category,
+                task.priority,
+            )
+        except ValidationError:  # the output didn't match the schema: count it as wrong
+            pass
+        seconds = time.perf_counter() - start
+    return Result(
+        model=model,
+        effort=effort,
+        id=task.id,
+        critical=task.critical,
+        correct=correct,
+        seconds=round(seconds, 2),
+        cost=spent,
+    )
+
+
+def p90(values: list[float]) -> float:
+    return quantiles(values, n=10)[-1] if len(values) > 1 else values[0]
+
+
+async def main() -> None:
+    runs = int(sys.argv[1]) if len(sys.argv) > 1 else 1
+    lines = Path("tasks.jsonl").read_text(encoding="utf-8").splitlines()
+    tasks = [Task.model_validate_json(line) for line in lines if line]
+    jobs = [run(m, e, t) for m in PRICES for e in EFFORTS for t in tasks * runs]
+    results = await asyncio.gather(*jobs)
+    Path("results.jsonl").write_text(
+        "".join(r.model_dump_json() + "\n" for r in results), encoding="utf-8"
+    )
+
+    print(f"{'model':<19}{'effort':<8}{'accuracy':>9}{'crit. misses':>13}{'p90 s':>7}{'$/1k':>8}")
+    for model in PRICES:
+        for effort in EFFORTS:
+            rows = [r for r in results if r.model == model and r.effort == effort]
+            misses = sum(not r.correct for r in rows if r.critical)
+            accuracy = mean(r.correct for r in rows)
+            p90_s = p90([r.seconds for r in rows])
+            per_1k = mean(r.cost for r in rows) * 1000
+            print(f"{model:<19}{effort:<8}{accuracy:>9.0%}{misses:>13}{p90_s:>7.1f}{per_1k:>8.2f}")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```
+
+Each line of `tasks.jsonl` holds one ticket, its labeled answer, and whether it's
+critical. Here, every ticket where the customer can't work is critical:
+
+```json title="tasks.jsonl"
+{"id": "t01", "ticket": "I was charged twice for March. Please refund one of them.", "category": "billing", "priority": "normal", "critical": false}
+{"id": "t02", "ticket": "The board view is blank for everyone on our team since this morning. We can't work.", "category": "bug", "priority": "high", "critical": true}
+{"id": "t03", "ticket": "How do I move a task to another project?", "category": "how_to", "priority": "normal", "critical": false}
+{"id": "t04", "ticket": "None of us can log in. SSO says 'invalid audience'. Whole company is blocked.", "category": "account", "priority": "high", "critical": true}
+{"id": "t05", "ticket": "Export to CSV drops the due-date column, and I was billed for the Pro plan I cancelled.", "category": "billing", "priority": "normal", "critical": false}
+{"id": "t06", "ticket": "Can I give a contractor access to one project only?", "category": "account", "priority": "normal", "critical": false}
+{"id": "t07", "ticket": "Attachments over 10 MB fail with 'upload error'. Smaller ones are fine.", "category": "bug", "priority": "normal", "critical": false}
+{"id": "t08", "ticket": "Our card was declined and now the workspace is read-only. Payroll tasks are due today!", "category": "billing", "priority": "high", "critical": true}
+{"id": "t09", "ticket": "Is there a keyboard shortcut for creating a subtask?", "category": "how_to", "priority": "normal", "critical": false}
+{"id": "t10", "ticket": "I left the company and need my personal account removed from their workspace.", "category": "account", "priority": "normal", "critical": false}
+{"id": "t11", "ticket": "Since the update, recurring tasks are created twice. Annoying but we can work around it.", "category": "bug", "priority": "normal", "critical": false}
+{"id": "t12", "ticket": "The app won't load at all on any browser, just a white page. Nobody here can do anything.", "category": "bug", "priority": "high", "critical": true}
+```
+
+```sh
+uv add anthropic pydantic
+uv run sweep.py 3   # three runs per task
+```
+
+Expect a table of this shape, with your measurements in place of the placeholders:
+
+```txt
+model              effort   accuracy crit. misses  p90 s    $/1k
+claude-opus-5-6    low           <%>          <n>    <s>     <$>
+claude-opus-5-6    medium        <%>          <n>    <s>     <$>
+...
+claude-haiku-5-5   high          <%>          <n>    <s>     <$>
+```
+
+Before you run it, agree the bar with the customer and write it down: for example,
+at least 90% accuracy, no critical misses, and a p90 latency under 6 seconds. A bar
+set after you've seen the results tends to move toward whichever setting you already
+liked.
+
+What a sweep costs: 12 tasks × 9 settings × 3 runs is 324 requests. On a short
+classification task that's usually a few dollars, most of it on Opus at high effort.
+For a larger set, run each setting once on a few tasks, then multiply the measured
+cost per 1,000 by the number of requests before you start the full run. You can halve
+the bill by running the quality part through the
+[Batch API](/claude-api/optimizing/batch-processing/), but batch timings aren't
+real latency: measure p90 separately, on a sample, with normal requests.
+
+<Callout type="note">
+  A sweep on 12 tasks is a smoke test. Whether one setting is really better than
+  another needs more tasks, and the task-by-task comparison and sign test from
+  [the Track 2 exercise](/llm-fundamentals/choosing-models/benchmarks-vs-your-own-data/#running-a-fair-bake-off).
+</Callout>
+
+## Routing and multi-model designs
+
+When different parts of the traffic need different models, there are four common
+designs, from simplest to most complex.
+
+**1. One model per feature.** Ticket triage on Haiku, the support chat on Sonnet,
+contract review on Opus. Each feature has its own eval and its own setting. This
+covers most projects, and it's where to start.
+
+**2. A cascade: cheapest first, escalate on a check.** Send every request to the
+cheap model, check the result in code, and send it to the next model only if the
+check fails. It works when a reliable check exists: the arithmetic on an invoice, a
+schema, tests that pass, a value found in a database.
+
+<Tabs syncKey="lang">
+  <TabItem label="Python">
+
+  ```python title="cascade.py"
+  """Extract invoices with the cheapest model first, escalating only when a check in code fails.
+
+  Usage: python cascade.py invoices/
+  """
+
+  import sys
+  from dataclasses import dataclass
+  from pathlib import Path
+  from typing import Literal
+
+  import anthropic
+  from anthropic.types import Usage
+  from pydantic import BaseModel, ValidationError
+
+  Effort = Literal["low", "medium", "high"]
+
+  # Cheapest first. Each step is a model and an effort level you've measured on this task.
+  LADDER: list[tuple[str, Effort]] = [
+      ("claude-haiku-5-5", "low"),
+      ("claude-sonnet-5-6", "medium"),
+      ("claude-opus-5-6", "high"),
+  ]
+  PRICES = {  # $ per million tokens: input, output
+      "claude-opus-5-6": (4.00, 20.00),
+      "claude-sonnet-5-6": (2.00, 10.00),
+      "claude-haiku-5-5": (0.10, 0.50),
+  }
+  TOLERANCE = 0.02
+
+
+  class LineItem(BaseModel):
+      description: str
+      quantity: float
+      unit_price: float
+      amount: float
+
+
+  class Invoice(BaseModel):
+      vendor: str
+      invoice_number: str
+      currency: Literal["GBP", "EUR", "USD"]
+      line_items: list[LineItem]
+      subtotal: float
+      tax: float
+      total: float
+
+
+  PROMPT = """Extract the fields of this invoice. Copy numbers exactly as printed; don't
+  correct them, because a separate check compares them.
+
+  <invoice>
+  {text}
+  </invoice>"""
+
+
+  def check(invoice: Invoice) -> list[str]:
+      """The arithmetic must add up. This, not the model's opinion, decides escalation."""
+      problems = []
+      for item in invoice.line_items:
+          if abs(item.quantity * item.unit_price - item.amount) > TOLERANCE:
+              problems.append(f"line '{item.description}' doesn't multiply out")
+      if abs(sum(item.amount for item in invoice.line_items) - invoice.subtotal) > TOLERANCE:
+          problems.append("lines don't add up to the subtotal")
+      if abs(invoice.subtotal + invoice.tax - invoice.total) > TOLERANCE:
+          problems.append("subtotal + tax != total")
+      return problems
+
+
+  @dataclass
+  class Outcome:
+      invoice: Invoice | None = None
+      model: str | None = None  # the step that produced an invoice that passed
+      cost: float = 0.0  # every attempt counts, including the ones that failed
+
+
+  def cost(model: str, usage: Usage) -> float:
+      price_in, price_out = PRICES[model]
+      return (usage.input_tokens * price_in + usage.output_tokens * price_out) / 1_000_000
+
+
+  def extract(client: anthropic.Anthropic, text: str) -> Outcome:
+      outcome = Outcome()
+      for model, effort in LADDER:
+          try:
+              response = client.messages.parse(
+                  model=model,
+                  max_tokens=8000,
+                  output_config={"effort": effort},
+                  output_format=Invoice,
+                  messages=[{"role": "user", "content": PROMPT.format(text=text)}],
+              )
+          except ValidationError:
+              continue  # didn't match the schema: try the next model
+          outcome.cost += cost(model, response.usage)
+          invoice = response.parsed_output
+          if response.stop_reason == "end_turn" and invoice and not check(invoice):
+              outcome.invoice, outcome.model = invoice, model
+              break
+      return outcome
+
+
+  def main() -> None:
+      client = anthropic.Anthropic()
+      total, by_model = 0.0, {model: 0 for model, _ in LADDER}
+      for path in sorted(Path(sys.argv[1]).glob("*.txt")):
+          outcome = extract(client, path.read_text(encoding="utf-8"))
+          total += outcome.cost
+          if outcome.model:
+              by_model[outcome.model] += 1
+              print(f"{path.name}: ok from {outcome.model} (${outcome.cost:.4f})")
+          else:
+              print(f"{path.name}: needs review, every step failed (${outcome.cost:.4f})")
+      print(f"answered by: {by_model}; total ${total:.4f}")
+
+
+  if __name__ == "__main__":
+      main()
+  ```
+
+  </TabItem>
+  <TabItem label="TypeScript">
+
+  ```ts title="cascade.ts"
+  // Extract invoices with the cheapest model first, escalating only when a check in code fails.
+  // Usage: npx tsx cascade.ts invoices/
+  import Anthropic, { AnthropicError } from "@anthropic-ai/sdk";
+  import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
+  import type { Usage } from "@anthropic-ai/sdk/resources/messages";
+  import { readdir, readFile } from "node:fs/promises";
+  import { join } from "node:path";
+  import { z } from "zod";
+
+  type Effort = "low" | "medium" | "high";
+
+  // Cheapest first. Each step is a model and an effort level you've measured on this task.
+  const LADDER: [string, Effort][] = [
+    ["claude-haiku-5-5", "low"],
+    ["claude-sonnet-5-6", "medium"],
+    ["claude-opus-5-6", "high"],
+  ];
+  const PRICES: Record<string, [number, number]> = {
+    // $ per million tokens: input, output
+    "claude-opus-5-6": [4.0, 20.0],
+    "claude-sonnet-5-6": [2.0, 10.0],
+    "claude-haiku-5-5": [0.1, 0.5],
+  };
+  const TOLERANCE = 0.02;
+
+  const Invoice = z.object({
+    vendor: z.string(),
+    invoice_number: z.string(),
+    currency: z.enum(["GBP", "EUR", "USD"]),
+    line_items: z.array(
+      z.object({
+        description: z.string(),
+        quantity: z.number(),
+        unit_price: z.number(),
+        amount: z.number(),
+      }),
+    ),
+    subtotal: z.number(),
+    tax: z.number(),
+    total: z.number(),
+  });
+  type Invoice = z.infer<typeof Invoice>;
+
+  const prompt = (text: string) =>
+    "Extract the fields of this invoice. Copy numbers exactly as printed; don't\n" +
+    "correct them, because a separate check compares them.\n\n" +
+    `<invoice>\n${text}\n</invoice>`;
+
+  // The arithmetic must add up. This, not the model's opinion, decides escalation.
+  function check(invoice: Invoice): string[] {
+    const problems: string[] = [];
+    for (const item of invoice.line_items) {
+      if (Math.abs(item.quantity * item.unit_price - item.amount) > TOLERANCE) {
+        problems.push(`line '${item.description}' doesn't multiply out`);
+      }
+    }
+    const lines = invoice.line_items.reduce((sum, item) => sum + item.amount, 0);
+    if (Math.abs(lines - invoice.subtotal) > TOLERANCE) {
+      problems.push("lines don't add up to the subtotal");
+    }
+    if (Math.abs(invoice.subtotal + invoice.tax - invoice.total) > TOLERANCE) {
+      problems.push("subtotal + tax != total");
+    }
+    return problems;
+  }
+
+  function cost(model: string, usage: Usage): number {
+    const [priceIn, priceOut] = PRICES[model]!;
+    return (
+      (usage.input_tokens * priceIn + usage.output_tokens * priceOut) / 1_000_000
+    );
+  }
+
+  interface Outcome {
+    invoice: Invoice | null;
+    model: string | null; // the step that produced an invoice that passed
+    cost: number; // every attempt counts, including the ones that failed
+  }
+
+  const client = new Anthropic();
+
+  async function extract(text: string): Promise<Outcome> {
+    const outcome: Outcome = { invoice: null, model: null, cost: 0 };
+    for (const [model, effort] of LADDER) {
+      try {
+        const response = await client.messages.parse({
+          model,
+          max_tokens: 8000,
+          output_config: { effort, format: zodOutputFormat(Invoice) },
+          messages: [{ role: "user", content: prompt(text) }],
+        });
+        outcome.cost += cost(model, response.usage);
+        const invoice = response.parsed_output;
+        if (
+          response.stop_reason === "end_turn" &&
+          invoice &&
+          check(invoice).length === 0
+        ) {
+          return { ...outcome, invoice, model };
+        }
+      } catch (err) {
+        // parse() throws AnthropicError when the output doesn't match the schema.
+        // Anything else, such as an API error, is a real failure: let it surface.
+        const invalidOutput =
+          err instanceof AnthropicError && !(err instanceof Anthropic.APIError);
+        if (!invalidOutput) throw err;
+      }
+    }
+    return outcome;
+  }
+
+  const folder = process.argv[2] ?? "invoices";
+  let total = 0;
+  const files = (await readdir(folder)).filter((f) => f.endsWith(".txt")).sort();
+  for (const name of files) {
+    const outcome = await extract(await readFile(join(folder, name), "utf-8"));
+    total += outcome.cost;
+    const status = outcome.model
+      ? `ok from ${outcome.model}`
+      : "needs review, every step failed";
+    console.log(`${name}: ${status} ($${outcome.cost.toFixed(4)})`);
+  }
+  console.log(`total $${total.toFixed(4)}`);
+  ```
+
+  </TabItem>
+</Tabs>
+
+Put some invoices as text files in an `invoices` folder, such as the ones from
+[Structured outputs](/claude-api/tool-use/structured-outputs/), and run
+`uv run cascade.py invoices/`.
+
+The check decides, not the model. Asking the cheap model how confident it is gives
+you a number that doesn't track accuracy well; arithmetic that doesn't add up does.
+And failed attempts are paid for. If step `n` costs `cn` per request and passes a
+fraction `pn` of the requests that reach it, the expected cost per request is:
+
+```txt
+c1 + (1 - p1) × c2 + (1 - p1) × (1 - p2) × c3
+```
+
+If Haiku passes 90% of invoices, the cascade costs a fraction of sending everything
+to Opus, though a few times more than Haiku alone: the 10% that escalate pay for
+every step they pass through. If Haiku passes 30%, most requests pay for two or three
+attempts, and sending that traffic straight to Sonnet is cheaper and faster. The
+`answered by` line in the output tells you which case you're in. Escalated requests
+also take longer, so check the p90 latency of the whole cascade, not of each step.
+
+**3. A router.** A rule or a cheap model looks at each request and picks the model
+to send it to. It adds a request, its latency, and its own mistakes: a hard request
+routed to the small model gets a weak answer, and there's no check to catch it.
+Prefer plain rules (the feature, the customer's plan, the input length) when they
+separate the traffic well enough.
+
+**4. An orchestrator with workers.** A capable model plans a task and cheaper models
+do the many small steps, such as summarizing each of 200 documents. Track 6 covers
+this for agents.
+
+Whichever design you choose, know what mixing models costs:
+
+- **Caches are per model.** A conversation that moves to another model starts its
+  cache from scratch.
+- **Thinking blocks are tied to the model that wrote them.** On a switch
+  mid-conversation, the new model drops the blocks it can't read. Switch models
+  between conversations or tasks, not in the middle of one.
+- **Every model in the system needs its own eval**, and a re-check whenever any of
+  them gets a new version.
+
+A cascade is different from a fallback for refusals, where the API retries a
+declined request on another model. That's covered in
+[Errors and rate limits](/claude-api/api-essentials/errors-and-rate-limits/#successful-responses-you-cant-use).
+
+<Callout type="in-the-field">
+  Log the model and effort level with every request, tagged by feature, as in
+  [Token counting and cost](/claude-api/optimizing/token-counting-and-cost/), and
+  read them from configuration rather than code. Then moving a feature to a cheaper
+  setting is a config change backed by a sweep, and moving it back after a bad week
+  takes minutes.
+</Callout>
+
+<Callout type="interview-angle">
+  Asked to cut the cost of a feature that runs a million times a month, start with
+  the free levers (caching, shorter inputs, shorter outputs), then measure: sweep
+  model and effort on a labeled set, against a bar agreed with the customer, ranked
+  by cost per correct answer. Mention cascades only with the check that drives them,
+  and say what they cost in latency and maintenance.
+</Callout>
+
+<Exercise title="Find the cheapest model that passes your evals" minutes={50}>
+  Use a set of at least 30 labeled tasks: your set from the Track 2 exercise, or a
+  new one. Mark the tasks where a miss is unacceptable as `critical`, and write down
+  a bar before you run anything: a minimum accuracy, a maximum number of critical
+  misses, and a maximum p90 latency.
+
+  1. Run `sweep.py` on your set, with three runs per task.
+  2. Write `pick.py`, which reads `results.jsonl` and lists each setting as pass or
+     fail with the reason.
+  3. Rank the passing settings by cost per correct answer, and report the cheapest
+     and its saving over the most expensive passing setting.
+  4. Warn when the set is too small to tell whether the cheapest setting really
+     clears the bar.
+
+  <div slot="hint">
+    Cost per correct answer is the total cost of a setting's requests divided by how
+    many it got right. For step 4, compute a confidence interval for the accuracy:
+    the Wilson interval works well for small samples. If its lower end is below your
+    minimum accuracy, the setting might only have passed by luck.
+  </div>
+
+  <div slot="solution">
+
+  ```python title="pick.py"
+  """Find the cheapest model and effort level that passes the quality bar (exercise solution).
+
+  Usage: python pick.py [results.jsonl]   (the output of sweep.py)
+  """
+
+  import json
+  import sys
+  from collections import defaultdict
+  from math import sqrt
+  from pathlib import Path
+  from statistics import quantiles
+
+  # The bar, agreed with the customer before looking at any results.
+  MIN_ACCURACY = 0.90
+  MAX_CRITICAL_MISSES = 0
+  MAX_P90_SECONDS = 6.0
+
+
+  def wilson_lower(correct: int, n: int, z: float = 1.96) -> float:
+      """Lower end of the 95% confidence interval for an accuracy measured on n tasks."""
+      if n == 0:
+          return 0.0
+      p = correct / n
+      centre = p + z * z / (2 * n)
+      margin = z * sqrt(p * (1 - p) / n + z * z / (4 * n * n))
+      return (centre - margin) / (1 + z * z / n)
+
+
+  def main(path: Path) -> None:
+      groups: dict[tuple[str, str], list[dict]] = defaultdict(list)
+      for line in path.read_text(encoding="utf-8").splitlines():
+          if line:
+              row = json.loads(line)
+              groups[row["model"], row["effort"]].append(row)
+
+      passing = []
+      for (model, effort), rows in groups.items():
+          right = sum(r["correct"] for r in rows)
+          accuracy = right / len(rows)
+          misses = sum(not r["correct"] for r in rows if r["critical"])
+          secs = [r["seconds"] for r in rows]
+          p90 = quantiles(secs, n=10)[-1] if len(secs) > 1 else secs[0]
+          spent = sum(r["cost"] for r in rows)
+          # A wrong answer has to be redone or fixed by a person, so compare the cost of
+          # a correct answer, not of a request.
+          per_correct = spent / right if right else float("inf")
+          reasons = []
+          if accuracy < MIN_ACCURACY:
+              reasons.append(f"accuracy {accuracy:.0%}")
+          if misses > MAX_CRITICAL_MISSES:
+              reasons.append(f"{misses} critical miss(es)")
+          if p90 > MAX_P90_SECONDS:
+              reasons.append(f"p90 {p90:.1f}s")
+          label = f"{model} @ {effort}"
+          if reasons:
+              print(f"fail  {label:<32} {', '.join(reasons)}")
+              continue
+          sure = wilson_lower(right, len(rows)) >= MIN_ACCURACY
+          passing.append((per_correct, label, sure, len(rows)))
+          print(f"pass  {label:<32} {accuracy:.0%}, ${per_correct * 1000:.2f} per 1k correct")
+
+      if not passing:
+          print("\nNothing passes. Improve the prompt, or relax the bar with the customer.")
+          return
+      passing.sort()
+      per_correct, label, sure, n = passing[0]
+      print(f"\ncheapest passing: {label} at ${per_correct * 1000:.2f} per 1,000 correct answers")
+      if len(passing) > 1:
+          top_cost, top_label, _, _ = passing[-1]
+          print(f"that's {1 - per_correct / top_cost:.0%} less than {top_label}")
+      if not sure:
+          print(
+              f"warning: on {n} results, an accuracy this close to the bar could be luck. "
+              "Add tasks before you switch."
+          )
+
+
+  if __name__ == "__main__":
+      main(Path(sys.argv[1] if len(sys.argv) > 1 else "results.jsonl"))
+  ```
+
+  Expect output of this shape:
+
+  ```txt
+  pass  claude-opus-5-6 @ low            98%, $<cost> per 1k correct
+  fail  claude-opus-5-6 @ high           p90 8.4s
+  pass  claude-sonnet-5-6 @ low          95%, $<cost> per 1k correct
+  fail  claude-haiku-5-5 @ low           accuracy 70%, 1 critical miss(es)
+  ...
+
+  cheapest passing: claude-sonnet-5-6 @ low at $<cost> per 1,000 correct answers
+  that's <n>% less than claude-opus-5-6 @ medium
+  warning: on 90 results, an accuracy this close to the bar could be luck. Add tasks before you switch.
+  ```
+
+  Read the failures before you trust the ranking. High effort can fail the latency
+  bar while passing on quality, which is worth knowing for batch work with no
+  latency bar. A setting that misses only critical tasks is a prompt problem as
+  often as a model problem: read those tasks, fix the instruction they reveal, and
+  run the sweep again. The warning is common on 30 tasks: 94% measured on 90
+  results has a lower bound around 88%, below a 90% bar. Either add tasks, or agree
+  with the customer to switch with monitoring and a quick way back.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Opus 5.6, Sonnet 5.6, and Haiku 5.5 share a context window and an API; they differ
+  in price, speed, and quality on your task. Haiku's price rises above 100K-token
+  prompts.
+- Model and effort are two settings. Sweep both, and set effort explicitly.
+- Agree the bar before you measure, include critical cases, and rank passing
+  settings by cost per correct answer.
+- One model per feature covers most projects. A cascade pays off only with a
+  reliable check in code and a cheap step that passes most requests.
+- Mixing models loses cache reuse and thinking blocks at each switch, and every
+  model needs its own eval.
+</KeyTakeaways>

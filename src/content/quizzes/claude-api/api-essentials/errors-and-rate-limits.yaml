@@ -1,0 +1,45 @@
+questions:
+  - prompt: Your code wraps every API call in a loop that retries 3 times. The SDK uses its default of 2 retries. How many requests can one call send during an outage?
+    options:
+      - '3'
+      - '5'
+      - '9'
+      - '6'
+    answer: 2
+    explanation: Each of your 3 attempts makes up to 3 SDK attempts (1 plus 2 retries), so 9 requests, all landing while the API is struggling. Raise max_retries instead of adding a loop.
+
+  - prompt: Which error should you NOT retry?
+    options:
+      - 529 overloaded
+      - 429 rate limited
+      - 400 invalid request
+      - A connection timeout
+    answer: 2
+    explanation: A 400 means the request itself is wrong. Sending it again gets the same error. Fix the request instead.
+
+  - prompt: A bulk job classifying 20,000 tickets gets a flood of 429 errors. What's the best first fix?
+    options:
+      - Retry each request more times
+      - Cap how many requests run at once, for example with a semaphore
+      - Switch to a bigger model
+      - Remove the system prompt
+    answer: 1
+    explanation: The job is going over the per-minute limits. Limiting concurrency keeps it below them. For work that can wait, the Batches API is another option.
+
+  - prompt: A call returns 200 OK with stop_reason "max_tokens" on a JSON extraction task. What should your code do?
+    options:
+      - Parse the JSON anyway
+      - Treat it as incomplete. Raise max_tokens or shorten the task, and don't pass it on as complete
+      - Retry with the same parameters
+      - Nothing, since 200 means success
+    answer: 1
+    explanation: The output was cut off mid-answer, so the JSON is almost certainly broken. A 200 status doesn't mean the answer is usable.
+
+  - prompt: What's the single most useful thing to log for getting help with a failed request?
+    options:
+      - The full prompt
+      - The request ID
+      - Your API key
+      - The SDK version only
+    answer: 1
+    explanation: The request ID identifies the exact request on Anthropic's side. Log it, with the model, stop reason, tokens, and latency. Never log keys.

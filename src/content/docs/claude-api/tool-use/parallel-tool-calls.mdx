@@ -1,0 +1,517 @@
+---
+title: Parallel tool calls
+description: Handle responses with several tool calls, run independent calls concurrently with timeouts, return all the results together, and know when to turn parallel calls off.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 35
+prerequisites:
+  - claude-api/tool-use/the-tool-use-loop
+  - foundations/production-python/async-python
+objectives:
+  - Recognize when Claude requests several tools at once
+  - Run independent tool calls concurrently, each with a timeout
+  - Return all results in one message so parallel calls keep working
+  - Decide when to turn parallel calls off
+tags: [claude-api, tool-use, latency]
+lastUpdated: 2026-12-25
+lastVerified: 2026-12-25
+sources:
+  - label: Parallel tool use (Claude docs)
+    url: https://platform.claude.com/docs/en/agents-and-tools/tool-use/parallel-tool-use
+  - label: Handle tool calls (Claude docs)
+    url: https://platform.claude.com/docs/en/agents-and-tools/tool-use/handle-tool-calls
+sidebar:
+  order: 3
+---
+
+import {
+  Callout,
+  Exercise,
+  KeyTakeaways,
+  Quiz,
+  TabItem,
+  Tabs,
+} from '~/components/mdx';
+
+Ask an assistant about three parcels and it needs three lookups. Claude doesn't have to
+ask for them one round trip at a time: by default it can put several `tool_use` blocks in
+a single response. If your loop runs them one after another, the user waits for the sum
+of the three. Run them concurrently and they wait for the slowest one. In a support
+assistant that's often the difference between two seconds and six.
+
+## Several tool calls in one response
+
+A parallel response looks like any other tool response, with more than one `tool_use`
+block:
+
+```json
+{
+  "stop_reason": "tool_use",
+  "content": [
+    { "type": "thinking", "thinking": "", "signature": "..." },
+    { "type": "tool_use", "id": "toolu_01", "name": "shipments_track",
+      "input": { "tracking_number": "NW482913377GB" } },
+    { "type": "tool_use", "id": "toolu_02", "name": "shipments_track",
+      "input": { "tracking_number": "NW482913385GB" } },
+    { "type": "tool_use", "id": "toolu_03", "name": "shipments_track",
+      "input": { "tracking_number": "NW482913390GB" } }
+  ]
+}
+```
+
+The loop from the previous lesson already handles this, because it collects every
+`tool_use` block. What it doesn't do is run them at the same time.
+
+## Running calls concurrently
+
+The API doesn't say how to run the calls; that's your decision. Independent, read-only
+lookups are safe to run together. In Python, use the async client and `asyncio.gather`;
+in TypeScript, `Promise.all`. Give each call its own timeout, so one slow system doesn't
+hold up the answer.
+
+<Tabs syncKey="lang">
+  <TabItem label="Python">
+
+  ```python title="parallel.py"
+  """Run several tool calls from one response concurrently, with a timeout on each.
+
+  Needs tools.py (the TOOLS list from "Defining tools") in the same folder.
+  """
+
+  import asyncio
+  import json
+  import time
+  from collections.abc import Awaitable, Callable
+  from typing import Any
+
+  import anthropic
+  from anthropic.types import MessageParam, ToolResultBlockParam, ToolUseBlock
+
+  from tools import TOOLS
+
+  MODEL = "claude-opus-5-6"
+  TOOL_TIMEOUT_S = 5
+  SYSTEM = (
+      "You help customers of a UK parcel company. Use the tools to answer. Whenever you need "
+      "several independent lookups, call all the tools you need at once, not one at a time."
+  )
+
+
+  async def shipments_track(tracking_number: str) -> dict[str, Any]:
+      await asyncio.sleep(1.0)  # stands in for a slow carrier API
+      day = 24 + int(tracking_number[-3]) % 3
+      return {"status": "in_transit", "estimated_delivery": f"2026-12-{day}"}
+
+
+  async def kb_search(query: str, region: str) -> list[dict[str, str]]:
+      await asyncio.sleep(0.3)
+      return [{"title": "Delivery times", "url": f"https://help.example.com/{region}/times"}]
+
+
+  HANDLERS: dict[str, Callable[..., Awaitable[Any]]] = {
+      "shipments_track": shipments_track,
+      "kb_search": kb_search,
+  }
+
+
+  async def run_tool(call: ToolUseBlock) -> ToolResultBlockParam:
+      try:
+          async with asyncio.timeout(TOOL_TIMEOUT_S):
+              result = await HANDLERS[call.name](**call.input)
+      except TimeoutError:
+          return {
+              "type": "tool_result",
+              "tool_use_id": call.id,
+              "is_error": True,
+              "content": f"{call.name} timed out after {TOOL_TIMEOUT_S}s. Try again once.",
+          }
+      except Exception as exc:
+          return {
+              "type": "tool_result",
+              "tool_use_id": call.id,
+              "is_error": True,
+              "content": str(exc),
+          }
+      return {"type": "tool_result", "tool_use_id": call.id, "content": json.dumps(result)}
+
+
+  async def answer(client: anthropic.AsyncAnthropic, question: str) -> str:
+      messages: list[MessageParam] = [{"role": "user", "content": question}]
+      for _ in range(10):
+          response = await client.messages.create(
+              model=MODEL, max_tokens=16000, system=SYSTEM, tools=TOOLS, messages=messages
+          )
+          messages.append({"role": "assistant", "content": response.content})
+          if response.stop_reason != "tool_use":
+              break
+          calls = [block for block in response.content if block.type == "tool_use"]
+          started = time.perf_counter()
+          # gather keeps the results in the same order as the calls.
+          results = await asyncio.gather(*(run_tool(call) for call in calls))
+          print(f"  ran {len(calls)} tool calls in {time.perf_counter() - started:.1f}s")
+          # All results go back together, in one user message.
+          messages.append({"role": "user", "content": list(results)})
+      else:
+          raise RuntimeError("No answer after 10 model calls")
+      if response.stop_reason != "end_turn":
+          raise RuntimeError(f"Stopped early: {response.stop_reason}")
+      return "".join(block.text for block in response.content if block.type == "text")
+
+
+  if __name__ == "__main__":
+      question = (
+          "I'm expecting three parcels: NW482913377GB, NW482913385GB and NW482913390GB. "
+          "Which ones will arrive by the 25th?"
+      )
+      print(asyncio.run(answer(anthropic.AsyncAnthropic(), question)))
+  ```
+
+  `asyncio.timeout` needs Python 3.11 or later. If your tools are synchronous functions,
+  run them with `asyncio.to_thread(handler, **call.input)` inside the same pattern.
+
+  </TabItem>
+  <TabItem label="TypeScript">
+
+  ```ts title="parallel.ts"
+  // Run several tool calls from one response concurrently, with a timeout on each.
+  import Anthropic from "@anthropic-ai/sdk";
+  import { setTimeout as sleep } from "node:timers/promises";
+  import { tools } from "./tools.js";
+
+  const TOOL_TIMEOUT_MS = 5000;
+
+  type Handler = (input: Record<string, unknown>, signal: AbortSignal) => Promise<unknown>;
+
+  const handlers: Record<string, Handler> = {
+    shipments_track: async (input, signal) => {
+      await sleep(1000, undefined, { signal }); // stands in for a slow carrier API
+      const trackingNumber = String(input.tracking_number);
+      const day = 24 + (Number(trackingNumber.at(-3)) % 3);
+      return { status: "in_transit", estimated_delivery: `2026-12-${day}` };
+    },
+  };
+
+  async function runTool(call: Anthropic.ToolUseBlock): Promise<Anthropic.ToolResultBlockParam> {
+    const handler = handlers[call.name];
+    try {
+      if (!handler) throw new Error(`Unknown tool ${call.name}.`);
+      const signal = AbortSignal.timeout(TOOL_TIMEOUT_MS);
+      const result = await handler(call.input as Record<string, unknown>, signal);
+      return { type: "tool_result", tool_use_id: call.id, content: JSON.stringify(result) };
+    } catch (err) {
+      const content =
+        err instanceof Error && err.name === "TimeoutError"
+          ? `${call.name} timed out after ${TOOL_TIMEOUT_MS / 1000}s. Try again once.`
+          : String(err);
+      return { type: "tool_result", tool_use_id: call.id, is_error: true, content };
+    }
+  }
+
+  const client = new Anthropic();
+  const messages: Anthropic.MessageParam[] = [
+    {
+      role: "user",
+      content:
+        "I'm expecting three parcels: NW482913377GB, NW482913385GB and NW482913390GB. " +
+        "Which ones will arrive by the 25th?",
+    },
+  ];
+
+  for (let turn = 0; turn < 10; turn++) {
+    const response = await client.messages.create({
+      model: "claude-opus-5-6",
+      max_tokens: 16000,
+      system:
+        "You help customers of a UK parcel company. Use the tools to answer. Whenever you " +
+        "need several independent lookups, call all the tools you need at once.",
+      tools,
+      messages,
+    });
+    messages.push({ role: "assistant", content: response.content });
+    if (response.stop_reason !== "tool_use") {
+      for (const block of response.content) if (block.type === "text") console.log(block.text);
+      break;
+    }
+    const calls = response.content.filter((block) => block.type === "tool_use");
+    const started = performance.now();
+    const results = await Promise.all(calls.map(runTool)); // same order as the calls
+    console.log(`  ran ${calls.length} tool calls in ${((performance.now() - started) / 1000).toFixed(1)}s`);
+    messages.push({ role: "user", content: results }); // all results in one message
+  }
+  ```
+
+  Pass the `AbortSignal` on to `fetch` and database clients inside your tools, so a
+  timeout actually cancels the work instead of just ignoring its result.
+
+  </TabItem>
+</Tabs>
+
+With three calls that each take about a second, the tool step takes about a second
+instead of three:
+
+```txt
+  ran 3 tool calls in 1.0s
+```
+
+## Returning results together
+
+All the results go back in **one** user message, in any order, matched by
+`tool_use_id`. This matters more than it looks: if you send each result in its own user
+message, the history shows Claude a pattern of one call at a time, and it makes fewer
+parallel calls from then on.
+
+```jsonc
+// Wrong: one message per result teaches Claude to stop calling in parallel
+{ "role": "user", "content": [ { "type": "tool_result", "tool_use_id": "toolu_01", ... } ] },
+{ "role": "user", "content": [ { "type": "tool_result", "tool_use_id": "toolu_02", ... } ] }
+
+// Right: every result in a single user message
+{ "role": "user", "content": [
+  { "type": "tool_result", "tool_use_id": "toolu_01", ... },
+  { "type": "tool_result", "tool_use_id": "toolu_02", ... }
+] }
+```
+
+If you run some calls in order and stop early, say because a write failed, still return
+a result for every call: `is_error: true` with "Not executed: the previous call
+failed."
+
+## Encouraging parallel calls
+
+Current models make parallel calls on their own when a task obviously needs several
+independent lookups. When they don't, add a line to the system prompt. The docs suggest:
+
+```txt
+For maximum efficiency, whenever you need to perform multiple independent operations,
+invoke all relevant tools simultaneously rather than sequentially.
+```
+
+Phrasing in the user turn helps too: "Check the order, the payment and the warehouse"
+invites three calls more clearly than three questions spread over a paragraph.
+
+## When to turn parallel calls off
+
+Sometimes one call at a time is the right design:
+
+- **The calls depend on each other**, such as "find the customer, then their orders".
+  Claude usually sequences these correctly on its own, because it needs the first
+  result to write the second call.
+- **The tools have side effects** that must happen in order, such as reserving stock and
+  then charging a card.
+- **The backend can't take the load**, such as a legacy system that allows one
+  connection, or a strict rate limit.
+
+To allow at most one tool call per response, set `disable_parallel_tool_use` inside
+`tool_choice` (it isn't a top-level parameter):
+
+```python
+response = client.messages.create(
+    model="claude-opus-5-6",
+    max_tokens=16000,
+    tools=TOOLS,
+    tool_choice={"type": "auto", "disable_parallel_tool_use": True},
+    messages=messages,
+)
+```
+
+Often a better fix is to keep parallel calls on and limit concurrency in your own code,
+for example with an `asyncio.Semaphore` around the calls to the fragile backend. The
+model stays fast, and your system gets the protection it needs.
+
+<Callout type="in-the-field">
+  When a customer says the assistant is slow, time each step before changing anything.
+  A common finding: the model was fast, but the loop ran five lookups one after another,
+  each waiting a second on an internal API. Running them concurrently is usually the
+  quickest latency win, and it needs no prompt or model changes.
+</Callout>
+
+<Callout type="interview-angle">
+  "How would you cut the latency of a tool-using assistant?" Measure first: model time
+  versus tool time. Then the usual levers: run independent tool calls concurrently,
+  return smaller tool results, cache the stable prompt prefix, stream the answer, and
+  only then consider a faster model or lower effort, checking quality on your evals at
+  each step.
+</Callout>
+
+<Exercise title="Parallel lookups across three systems" minutes={35}>
+  Support agents at an online shop keep asking "why hasn't this order shipped?" The
+  answer is spread across three systems, each with its own API:
+
+  - The order system: order date, status, and items.
+  - The payment provider: captured, held for fraud review, or failed.
+  - The warehouse: waiting, picking, packed, or dispatched.
+
+  Build an assistant that answers the question for a given order number. Define the
+  three tools, run their calls concurrently with a 3-second timeout each, and print how
+  long the tool step takes compared with calling the three systems one after another.
+  Simulate the systems with `asyncio.sleep` delays of 0.4, 0.9, and 0.6 seconds.
+
+  <div slot="hint">
+    The three tools take the same input, so build them with a small helper that takes a
+    name and a description. Spend your effort on the descriptions: each should say what
+    the system knows and which other tool to use for what it doesn't.
+  </div>
+
+  <div slot="solution">
+
+  ```python title="three_systems.py"
+  """Answer "why hasn't my order shipped?" from three systems at once (exercise solution)."""
+
+  import asyncio
+  import json
+  import time
+  from collections.abc import Awaitable, Callable
+  from typing import Any
+
+  import anthropic
+  from anthropic.types import MessageParam, ToolParam, ToolResultBlockParam, ToolUseBlock
+
+  MODEL = "claude-opus-5-6"
+  TOOL_TIMEOUT_S = 3
+  ORDER_NUMBER = {
+      "type": "string",
+      "pattern": "^SO-[0-9]{6}$",
+      "description": "The order number, such as SO-104871.",
+  }
+
+
+  def tool(name: str, description: str) -> ToolParam:
+      return {
+          "name": name,
+          "description": description,
+          "input_schema": {
+              "type": "object",
+              "properties": {"order_number": ORDER_NUMBER},
+              "required": ["order_number"],
+              "additionalProperties": False,
+          },
+          "strict": True,
+      }
+
+
+  TOOLS = [
+      tool(
+          "orders_get",
+          "Get an order from the shop's order system: date, items, total, and order status. "
+          "Use it first for any question about an order. It doesn't know about payment checks "
+          "or the warehouse; use payments_get and warehouse_get_status for those.",
+      ),
+      tool(
+          "payments_get",
+          "Get the payment record for an order from the payment provider: whether the payment "
+          "was captured, is held for a fraud review, or failed, with the reason. Use it when an "
+          "order is stuck before shipping. A held payment stops the warehouse from picking.",
+      ),
+      tool(
+          "warehouse_get_status",
+          "Get the warehouse status of an order: waiting, picking, packed, or dispatched, and "
+          "any stock problem. Use it when an order is paid but hasn't shipped. It only covers "
+          "the main warehouse; marketplace items ship from sellers and aren't in it.",
+      ),
+  ]
+
+  SYSTEM = (
+      "You help the support team at an online homeware shop explain order delays. Whenever "
+      "you need information from several systems, call all the tools you need at once. "
+      "Explain the cause of the delay in two sentences, then the next step for the agent."
+  )
+
+
+  async def orders_get(order_number: str) -> dict[str, Any]:
+      await asyncio.sleep(0.4)
+      return {"order_number": order_number, "date": "2026-12-19", "status": "paid", "total": 37.0}
+
+
+  async def payments_get(order_number: str) -> dict[str, Any]:
+      await asyncio.sleep(0.9)
+      return {"status": "held", "reason": "fraud_review", "since": "2026-12-19T18:02:00Z"}
+
+
+  async def warehouse_get_status(order_number: str) -> dict[str, Any]:
+      await asyncio.sleep(0.6)
+      return {"status": "waiting", "note": "Not released: payment not captured"}
+
+
+  HANDLERS: dict[str, Callable[..., Awaitable[Any]]] = {
+      "orders_get": orders_get,
+      "payments_get": payments_get,
+      "warehouse_get_status": warehouse_get_status,
+  }
+
+
+  async def run_tool(call: ToolUseBlock) -> ToolResultBlockParam:
+      try:
+          async with asyncio.timeout(TOOL_TIMEOUT_S):
+              result = await HANDLERS[call.name](**call.input)
+      except TimeoutError:
+          content = f"{call.name} didn't respond in {TOOL_TIMEOUT_S}s. Say that system is slow."
+          return {"type": "tool_result", "tool_use_id": call.id, "is_error": True, "content": content}
+      return {"type": "tool_result", "tool_use_id": call.id, "content": json.dumps(result)}
+
+
+  async def answer(client: anthropic.AsyncAnthropic, question: str) -> str:
+      messages: list[MessageParam] = [{"role": "user", "content": question}]
+      for _ in range(6):
+          response = await client.messages.create(
+              model=MODEL, max_tokens=16000, system=SYSTEM, tools=TOOLS, messages=messages
+          )
+          messages.append({"role": "assistant", "content": response.content})
+          if response.stop_reason != "tool_use":
+              break
+          calls = [block for block in response.content if block.type == "tool_use"]
+          started = time.perf_counter()
+          results = await asyncio.gather(*(run_tool(call) for call in calls))
+          print(f"  {[c.name for c in calls]} in {time.perf_counter() - started:.1f}s")
+          messages.append({"role": "user", "content": list(results)})
+      else:
+          raise RuntimeError("No answer after 6 model calls")
+      if response.stop_reason != "end_turn":
+          raise RuntimeError(f"Stopped early: {response.stop_reason}")
+      return "".join(block.text for block in response.content if block.type == "text")
+
+
+  async def main() -> None:
+      # Sequential baseline, for comparison: the three systems one after another.
+      started = time.perf_counter()
+      for handler in HANDLERS.values():
+          await handler("SO-104871")
+      print(f"sequential: {time.perf_counter() - started:.1f}s")
+
+      question = (
+          "Customer asks why SO-104871 hasn't shipped. Check the order, the payment and the "
+          "warehouse."
+      )
+      print(await answer(anthropic.AsyncAnthropic(), question))
+
+
+  if __name__ == "__main__":
+      asyncio.run(main())
+  ```
+
+  Run against the simulated systems, the sequential baseline takes about 1.9 seconds
+  (0.4 + 0.9 + 0.6) and the concurrent tool step about 0.9, the slowest system alone:
+
+  ```txt
+  sequential: 1.9s
+    ['orders_get', 'payments_get', 'warehouse_get_status'] in 0.9s
+  ```
+
+  The descriptions do two jobs here. They tell Claude what each system covers, and they
+  explain how the systems relate ("a held payment stops the warehouse from picking"),
+  which is exactly what Claude needs to explain the delay.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Claude can request several tools in one response. Collect every `tool_use` block.
+- Run independent, read-only calls concurrently (`asyncio.gather`, `Promise.all`), each
+  with its own timeout.
+- Return every result in a single user message. Splitting them makes Claude call tools
+  one at a time.
+- Turn parallel calls off with `disable_parallel_tool_use` inside `tool_choice`, or,
+  often better, limit concurrency in your own code.
+</KeyTakeaways>

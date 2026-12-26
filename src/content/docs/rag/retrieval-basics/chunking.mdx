@@ -1,0 +1,488 @@
+---
+title: Chunking
+description: Split documents into chunks that retrieve well. Size, overlap, document structure, headings as context, and metadata, measured on a labeled question set.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 45
+prerequisites:
+  - rag/retrieval-basics/when-to-use-rag
+  - foundations/production-python/project-setup-and-tooling
+objectives:
+  - Choose chunk size and overlap for a document type
+  - Chunk by document structure, not just length
+  - Attach metadata that improves retrieval
+  - Measure a chunking change instead of guessing
+tags: [rag, chunking, python]
+lastUpdated: 2026-12-26
+lastVerified: 2026-12-26
+sources:
+  - label: Contextual Retrieval (Anthropic engineering blog)
+    url: https://www.anthropic.com/engineering/contextual-retrieval
+  - label: FastEmbed (GitHub)
+    url: https://github.com/qdrant/fastembed
+  - label: BAAI/bge-small-en-v1.5 model card
+    url: https://huggingface.co/BAAI/bge-small-en-v1.5
+sidebar:
+  order: 2
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz, Term } from '~/components/mdx';
+
+Retrieval doesn't search documents. It searches <Term id="chunking">chunks</Term>:
+the pieces you cut documents into before you index them. Each chunk gets one
+embedding, competes with every other chunk for a place in the top five, and is all
+the model sees of its document. Cut a sentence in half and neither half retrieves.
+Cut a section away from its heading and "The guarantee lasts five years" no longer
+says what it's the guarantee for.
+
+This lesson builds the chunker for the track's project and measures five ways of
+chunking the same help centre on the same 67 questions. The differences are large,
+and not always where you'd expect.
+
+## Setup
+
+Download [fde-rag.zip](/downloads/fde-rag.zip) if you haven't, then:
+
+```sh
+cd fde-rag
+uv sync
+```
+
+The project needs Python 3.14 or later (uv downloads it if needed) and pins its
+dependencies in `uv.lock`. This lesson uses `fastembed` and `numpy`, and needs no
+database yet.
+
+Each help-centre document is a Markdown file with a short front matter block. Its
+`audience` field says who may see it, which matters in
+[Vector databases with pgvector](/rag/retrieval-basics/vector-databases-with-pgvector/):
+
+```md title="corpus/cookware.md (start)"
+---
+title: Cast iron and stainless steel cookware
+audience: public
+updated: 2026-07-12
+---
+
+# Cast iron and stainless steel cookware
+
+## Cast iron
+
+### Before first use
+
+Our cast iron pans arrive pre-seasoned, so they're ready to cook with. Rinse with hot
+water, dry straight away over a low heat, and wipe a thin layer of oil inside.
+```
+
+`corpus.py` loads them:
+
+```python title="corpus.py"
+"""Load the help-centre documents: Markdown files with a small front matter block."""
+
+from dataclasses import dataclass
+from datetime import date
+from pathlib import Path
+
+
+@dataclass(frozen=True)
+class Document:
+    slug: str  # the file name without .md, used as the document's ID
+    title: str
+    audience: str  # "public" or "staff"
+    updated: date
+    body: str  # the Markdown after the front matter
+
+
+def parse(path: Path) -> Document:
+    text = path.read_text("utf-8")
+    _, header, body = text.split("---\n", 2)  # front matter sits between two --- lines
+    meta = dict(line.split(": ", 1) for line in header.strip().splitlines())
+    return Document(
+        slug=path.stem,
+        title=meta["title"],
+        audience=meta["audience"],
+        updated=date.fromisoformat(meta["updated"]),
+        body=body.strip(),
+    )
+
+
+def load_corpus(folder: str | Path = "corpus") -> list[Document]:
+    return [parse(p) for p in sorted(Path(folder).glob("*.md"))]
+
+
+def normalize(text: str) -> str:
+    """Collapse whitespace, so a sentence matches across line breaks."""
+    return " ".join(text.split())
+```
+
+## Fixed-size and structural chunking
+
+There are three families of chunker:
+
+| Strategy | How it splits | Good for | Weakness |
+| --- | --- | --- | --- |
+| Fixed size | Every _n_ words or tokens, with some overlap | Text with no structure: transcripts, OCR output, chat logs | Cuts sentences and sections at arbitrary points |
+| Structural | At the document's own boundaries: headings, sections, list items, pages | Help centres, manuals, policies, contracts, code | Needs parseable structure; sections can be very long or very short |
+| Semantic | Where the topic changes, found by comparing embeddings of neighbouring sentences | Long unstructured prose | Costs an embedding per sentence, and is harder to debug |
+
+Here are the first two, written for Markdown. `fixed_size` counts words (a word is
+roughly 1.3 tokens in English). `by_heading` makes one chunk per section, splits
+long sections between paragraphs, and records the heading path each chunk sits
+under:
+
+```python title="chunking.py"
+"""Split documents into chunks: by size, or by the document's own headings."""
+
+import re
+from dataclasses import dataclass
+
+from corpus import Document
+
+HEADING = re.compile(r"^(#{1,6}) (.+)$")
+
+
+@dataclass(frozen=True)
+class Chunk:
+    id: str  # "<document slug>:<position>", stable while the document doesn't change
+    doc: str
+    title: str
+    headings: tuple[str, ...]  # the section path, such as ("Cast iron", "Guarantee")
+    text: str
+    audience: str
+
+    def with_context(self) -> str:
+        """The text to embed and search: the chunk, led by where it sits in the document."""
+        path = " > ".join((self.title, *self.headings))
+        return f"{path}\n\n{self.text}"
+
+
+def fixed_size(doc: Document, words: int = 120, overlap: int = 20) -> list[Chunk]:
+    """Every `words` words, with `overlap` words repeated from the previous chunk."""
+    tokens = doc.body.split()
+    step = words - overlap
+    pieces = [" ".join(tokens[i : i + words]) for i in range(0, len(tokens), step)]
+    return [
+        Chunk(f"{doc.slug}:{n}", doc.slug, doc.title, (), text, doc.audience)
+        for n, text in enumerate(pieces)
+        if text
+    ]
+
+
+def by_heading(doc: Document, max_words: int = 200) -> list[Chunk]:
+    """One chunk per section. A section longer than max_words is split between paragraphs."""
+    sections: list[tuple[tuple[str, ...], list[str]]] = []
+    path: list[str] = []
+    for line in doc.body.splitlines():
+        match = HEADING.match(line)
+        if match:
+            level = len(match[1])
+            if level == 1:  # the document title, which every chunk carries anyway
+                continue
+            path = [*path[: level - 2], match[2]]  # ## is the top level inside a document
+            sections.append((tuple(path), []))
+        elif sections:
+            sections[-1][1].append(line)
+
+    chunks: list[Chunk] = []
+    for headings, lines in sections:
+        paragraphs = [p.strip() for p in "\n".join(lines).split("\n\n") if p.strip()]
+        current: list[str] = []
+        for paragraph in paragraphs:
+            if current and len(" ".join(current + [paragraph]).split()) > max_words:
+                chunks.append(_chunk(doc, len(chunks), headings, current))
+                current = []
+            current.append(paragraph)
+        if current:
+            chunks.append(_chunk(doc, len(chunks), headings, current))
+    return chunks
+
+
+def _chunk(doc: Document, n: int, headings: tuple[str, ...], paragraphs: list[str]) -> Chunk:
+    return Chunk(
+        f"{doc.slug}:{n}", doc.slug, doc.title, headings, "\n\n".join(paragraphs), doc.audience
+    )
+```
+
+Look at what each does to one document:
+
+```python title="show_chunks.py"
+"""Print the chunks of one document, split by size and by heading.
+
+Usage: uv run show_chunks.py cookware
+"""
+
+import sys
+from pathlib import Path
+
+from chunking import by_heading, fixed_size
+from corpus import parse
+
+doc = parse(Path("corpus") / f"{sys.argv[1]}.md")
+for name, chunks in (("fixed size", fixed_size(doc, 60, 10)), ("by heading", by_heading(doc))):
+    print(f"--- {name}: {len(chunks)} chunks")
+    for c in chunks:
+        print(f"[{c.id}] {' > '.join(c.headings) or '(no headings)'}: {c.text[:70]!r}")
+```
+
+```sh
+uv run show_chunks.py cookware
+```
+
+```txt
+--- fixed size: 6 chunks
+[cookware:0] (no headings): '# Cast iron and stainless steel cookware ## Cast iron ### Before first'
+[cookware:1] (no headings): 'with hot water and a brush. A little washing-up liquid is fine. Never '
+[cookware:2] (no headings): 'safe in the oven up to 260°C, and work on gas, electric, ceramic, and '
+[cookware:3] (no headings): "worn seasoning aren't defects: they can always be fixed by re-seasonin"
+[cookware:4] (no headings): 'handles are oven safe up to 220°C. Pans with soft-touch handles are ov'
+[cookware:5] (no headings): 'covered.'
+--- by heading: 7 chunks
+[cookware:0] Cast iron > Before first use: "Our cast iron pans arrive pre-seasoned, so they're ready to cook with."
+[cookware:1] Cast iron > Cleaning: 'Wash by hand with hot water and a brush. A little washing-up liquid is'
+[cookware:2] Cast iron > Oven and hob use: 'Cast iron pans are safe in the oven up to 260°C, and work on gas, elec'
+[cookware:3] Cast iron > Guarantee: 'The guarantee lasts for the lifetime of the pan and covers cracks and '
+[cookware:4] Stainless steel > Cleaning: 'Stainless steel pans are dishwasher safe, but washing by hand keeps th'
+[cookware:5] Stainless steel > Oven and hob use: 'Stainless steel pans with steel handles are oven safe up to 220°C. Pan'
+[cookware:6] Stainless steel > Guarantee: 'The guarantee lasts five years from delivery and covers manufacturing '
+```
+
+The fixed-size chunks start mid-sentence, mix cast iron and stainless steel, and end
+with a chunk that says only "covered." The structural chunks line up with what a
+customer asks about. But look at `cookware:6` on its own: "The guarantee lasts five
+years from delivery". Nothing in that text says stainless steel. Only its headings
+do.
+
+## Overlap and context
+
+Two fixes address chunks that lose their meaning when cut out:
+
+- **Overlap** repeats the last few words of each chunk at the start of the next, so a
+  sentence cut at a boundary survives whole in one of them. It's the standard fix for
+  fixed-size chunking. Structural chunks rarely need it, because they don't cut
+  sentences.
+- **Context** puts where the chunk sits in front of the text you embed. `with_context()`
+  returns `Cast iron and stainless steel cookware > Stainless steel > Guarantee`,
+  a blank line, and then the chunk. The model reads the chunk text alone; the search
+  index gets both.
+
+[Contextual retrieval](/rag/better-retrieval/contextual-retrieval/) takes the second
+idea further, with a model writing a context for each chunk. Headings are the free
+version, and documents with good headings get most of the benefit.
+
+Size is the other choice. Smaller chunks are more precise: each one is about one
+thing, so its embedding is too. Larger chunks carry more context but blur several
+topics into one vector, and each costs more tokens when it's sent to the model.
+Embedding models also have an input limit (512 tokens for `bge-small-en-v1.5`, the
+model this track uses), and text past the limit is silently ignored. Keep every
+chunk under it.
+
+## Measure it
+
+Opinions about chunk size are cheap. `chunk_report.py` chunks the whole help centre
+five ways, embeds the chunks in memory, and runs the 67 labeled questions against
+each. A question counts as found at rank _k_ when the chunk at that rank contains
+the question's evidence sentence. "Intact" is the share of evidence sentences that
+survive whole inside one chunk.
+
+```python title="chunk_report.py"
+"""Chunk the help centre several ways, and measure what each way does to retrieval.
+
+Usage: uv run chunk_report.py
+"""
+
+from collections.abc import Callable
+
+from chunking import Chunk, by_heading, fixed_size
+from corpus import Document, load_corpus, normalize
+from evaluate import load_questions, mrr, recall_at, run
+from memory_index import MemoryIndex
+
+Strategy = tuple[Callable[[Document], list[Chunk]], Callable[[Chunk], str]]
+STRATEGIES: dict[str, Strategy] = {
+    "fixed, 120 words, no overlap": (lambda d: fixed_size(d, 120, 0), Chunk.with_context),
+    "fixed, 120 words, overlap 20": (lambda d: fixed_size(d, 120, 20), Chunk.with_context),
+    "fixed, 300 words, overlap 50": (lambda d: fixed_size(d, 300, 50), Chunk.with_context),
+    "by heading, text only": (by_heading, lambda c: c.text),
+    "by heading, with headings": (by_heading, Chunk.with_context),
+}
+
+
+def main() -> None:
+    docs = load_corpus()
+    questions = load_questions()
+    print(f"{'strategy':<30}{'chunks':>7}{'words':>7}{'intact':>8}{'R@1':>6}{'R@5':>6}{'MRR':>6}")
+    for name, (split, text) in STRATEGIES.items():
+        chunks = [c for d in docs for c in split(d)]
+        # Is each evidence sentence whole inside one chunk, or cut across two?
+        intact = sum(
+            any(normalize(q["evidence"]) in normalize(c.text) for c in chunks) for q in questions
+        )
+        results = run(None, MemoryIndex(chunks, text).retriever, questions)
+        words = sum(len(c.text.split()) for c in chunks) / len(chunks)
+        print(
+            f"{name:<30}{len(chunks):>7}{words:>7.0f}{intact / len(questions):>8.0%}"
+            f"{recall_at(results, 1):>6.0%}{recall_at(results, 5):>6.0%}{mrr(results):>6.2f}"
+        )
+
+
+if __name__ == "__main__":
+    main()
+```
+
+It uses two files from later lessons, both in the download: `memory_index.py`, from
+[Embeddings](/rag/retrieval-basics/embeddings/), and `evaluate.py`, explained in
+[Retrieval metrics](/rag/evaluating-rag/retrieval-metrics/).
+
+```sh
+uv run chunk_report.py
+```
+
+The first run downloads the embedding model (about 70 MB). Measured on a laptop
+CPU, with these files:
+
+```txt wrap=false
+strategy                       chunks  words  intact   R@1   R@5   MRR
+fixed, 120 words, no overlap       43     89     90%   75%   84%  0.78
+fixed, 120 words, overlap 20       46     95    100%   70%   93%  0.80
+fixed, 300 words, overlap 50       25    158    100%   76%   96%  0.84
+by heading, text only              90     38    100%   64%   94%  0.75
+by heading, with headings          90     38    100%   81%   99%  0.88
+```
+
+R@1 is the share of questions whose answer is in the first result, R@5 in the first
+five, and MRR (mean reciprocal rank) scores 1 for rank 1, 0.5 for rank 2, and so
+on. What the numbers say:
+
+- **Overlap fixed real failures.** Without it, 10% of the evidence sentences were cut
+  in two, and R@5 was 84%. With 20 words of overlap, none were, and R@5 rose to 93%.
+- **Structure alone wasn't enough.** Chunking by heading without the headings had
+  the worst first result of all, 64%. The chunks were precise but didn't say what
+  they were about: "The guarantee lasts five years" matches every guarantee question
+  equally.
+- **Structure with headings won.** The same 90 chunks with their heading path
+  embedded reached 81% at rank 1 and 99% in the top five. That's the chunker the
+  rest of the track uses.
+- **Bigger fixed chunks did better than smaller ones** here, because each one
+  carried more of its section's context. Per chunk sent to the model, they also cost
+  four times as many tokens.
+
+With 67 questions, one question is 1.5 points. Treat a difference of two or three
+points as noise, and a difference of fifteen as real.
+[Retrieval metrics](/rag/evaluating-rag/retrieval-metrics/) shows how to tell.
+
+## Metadata and filtering
+
+Store what you know about each chunk next to it, not only in it:
+
+| Field | Used for |
+| --- | --- |
+| `doc`, `title`, `headings` | Showing and citing the source, grouping results by document |
+| `audience` | Access control: never return staff documents to customers |
+| `updated` | Preferring recent versions, finding stale content |
+| Product, region, language | Filtering before search when the question names one |
+
+Filtering runs before or alongside similarity, in the database, so a customer search
+can't return a staff-only chunk however similar it is. The next two lessons store
+these fields in Postgres and filter on `audience` in SQL. Metadata that helps the
+match itself, such as the headings, also goes into the embedded text.
+
+<Callout type="in-the-field">
+  Look at the customer's documents before choosing a chunker. Export ten of them,
+  print their chunks the way `show_chunks.py` does, and read them. Help centres and
+  manuals usually have headings you can use. PDFs exported from Word often lose them,
+  which makes recovering the structure (from font sizes, numbering, or the source
+  files) the most valuable work on the project.
+</Callout>
+
+<Callout type="interview-angle">
+  "What chunk size do you use?" has no single answer. Say that it depends on the
+  documents, that you'd chunk by structure where it exists and attach the heading
+  path, keep chunks under the embedding model's input limit, and then compare two
+  or three options on a labeled question set, checking how many answers get cut
+  across chunk boundaries.
+</Callout>
+
+<Exercise title="Chunk the help centre by paragraph" minutes={20}>
+  Add a third family to the report: one chunk per paragraph. Run it with and without
+  the heading path and compare it with chunking by heading.
+
+  1. Write `by_paragraph(doc)`, returning one `Chunk` per paragraph with the headings
+     of the section it's in.
+  2. Add both variants to `chunk_report.STRATEGIES` and run the report.
+  3. Explain the result: why is it so close to chunking by heading?
+
+  <div slot="hint">
+    Reuse `by_heading`: it already knows each section's headings. Split each of its
+    chunks on blank lines. Give each paragraph chunk a unique ID within its document.
+  </div>
+
+  <div slot="solution">
+
+  ```python title="chunk_paragraphs.py"
+  """Exercise solution: add one-paragraph chunks, with and without headings, to the chunk report.
+
+  Usage: uv run chunk_paragraphs.py
+  """
+
+  import chunk_report
+  from chunking import Chunk, by_heading
+  from corpus import Document
+
+
+  def by_paragraph(doc: Document) -> list[Chunk]:
+      """One chunk per paragraph, keeping the section headings each paragraph sits under."""
+      return [
+          Chunk(f"{doc.slug}:{n}", doc.slug, doc.title, section.headings, paragraph, doc.audience)
+          for n, (section, paragraph) in enumerate(
+              (s, p) for s in by_heading(doc) for p in s.text.split("\n\n")
+          )
+      ]
+
+
+  chunk_report.STRATEGIES["by paragraph, text only"] = (by_paragraph, lambda c: c.text)
+  chunk_report.STRATEGIES["by paragraph, with headings"] = (by_paragraph, Chunk.with_context)
+
+  if __name__ == "__main__":
+      chunk_report.main()
+  ```
+
+  ```sh
+  uv run chunk_paragraphs.py
+  ```
+
+  Measured, the last two rows are new:
+
+  ```txt wrap=false
+  strategy                       chunks  words  intact   R@1   R@5   MRR
+  fixed, 120 words, no overlap       43     89     90%   75%   84%  0.78
+  fixed, 120 words, overlap 20       46     95    100%   70%   93%  0.80
+  fixed, 300 words, overlap 50       25    158    100%   76%   96%  0.84
+  by heading, text only              90     38    100%   64%   94%  0.75
+  by heading, with headings          90     38    100%   81%   99%  0.88
+  by paragraph, text only            93     37    100%   64%   90%  0.74
+  by paragraph, with headings        93     37    100%   82%   97%  0.88
+  ```
+
+  Almost every section in this help centre is a single paragraph, so the two
+  strategies make nearly the same chunks: 93 against 90. The heading path again
+  matters far more than where the cut falls. On documents with long sections, such
+  as policies with many paragraphs per heading, paragraph chunks would be smaller and
+  more precise, and the comparison would come out differently. That's the reason to
+  run it on the customer's documents rather than trust this result.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Retrieval searches chunks, and a chunk is all the model sees of its document, so
+  chunking decides what can be found.
+- Chunk by the document's structure where it has one, and put the heading path in
+  the embedded text. Here that took R@1 from 64% to 81% with the same chunks.
+- Use overlap with fixed-size chunks, so sentences cut at a boundary survive whole.
+- Keep chunks under the embedding model's input limit, and store metadata such as
+  audience and date next to each chunk for filtering.
+- Compare chunkers on labeled questions, and check how many answers get cut across
+  chunk boundaries.
+</KeyTakeaways>

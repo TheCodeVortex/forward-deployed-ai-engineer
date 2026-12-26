@@ -1,0 +1,33 @@
+questions:
+  - prompt: A customer asks you to build a new contract-review feature on the cheapest model from day one. What's the better order?
+    options:
+      - Build on Haiku and move up only if users complain
+      - Build on Opus first to learn what good output looks like, then measure cheaper settings against an agreed bar
+      - Pick Sonnet, since it's in the middle
+      - Use a router from the start so each request gets the right model
+    answer: 1
+    explanation: Starting on the cheapest model mixes "does this work?" with "is this model good enough?". Build and label on the most capable model, then step down with a sweep, measured against a bar agreed in advance.
+  - prompt: Your sweep shows Sonnet at low effort and Opus at low effort both pass the bar, with Sonnet slightly cheaper per correct answer. What should you check before switching?
+    options:
+      - Whether the set is large enough that Sonnet's accuracy clears the bar by more than chance
+      - Whether Sonnet's default effort is the same as Opus's
+      - Nothing; the cheaper passing setting always wins
+      - Whether Sonnet supports structured outputs
+    answer: 0
+    explanation: On a small set, a measured accuracy close to the bar can be luck. A confidence interval, such as the Wilson interval, shows whether its lower end still clears the bar. If not, add tasks, or switch with monitoring and a quick way back.
+  - prompt: In an invoice-extraction cascade, what should decide whether a request escalates from Haiku to a bigger model?
+    options:
+      - Haiku's own confidence score, returned in the schema
+      - The length of the invoice
+      - A check in code, such as whether the line items add up to the subtotal and total
+      - A random sample of 10% of requests
+    answer: 2
+    explanation: Self-reported confidence doesn't track accuracy well. A deterministic check, such as arithmetic that has to add up, decides reliably, and it's what makes a cascade safe.
+  - prompt: Haiku passes the check on only 30% of requests in your cascade. What follows?
+    options:
+      - The cascade is working; most of the traffic goes to the better models
+      - Most requests pay for two or three attempts, so sending that traffic straight to the bigger model is likely cheaper and faster
+      - Raise Haiku's effort to max, since effort is free
+      - Turn on prompt caching, which shares the cache between Haiku and Sonnet
+    answer: 1
+    explanation: Failed attempts are paid for and add latency. A cascade pays off when the cheap step passes most requests. Effort isn't free (thinking is billed as output), and caches are per model.

@@ -1,0 +1,33 @@
+questions:
+  - prompt: A user pastes 30 pages of fake dialogue in which "the assistant" always complies, then asks for something it shouldn't do. Which product limit stops this before the model sees it?
+    options:
+      - The daily token quota
+      - The input size cap
+      - The rate limit
+      - Suspension
+    answer: 1
+    explanation: Many-shot pressure needs a long input. A support question fits in a few lines, so a 4,000-character cap rejects the paste without any model call.
+  - prompt: Why does the chat give the same short reply to off-topic messages and to prompt attacks?
+    options:
+      - It gives an attacker nothing to iterate on, because they can't tell which rule they hit
+      - It's cheaper to store one string
+      - The screen can't tell them apart
+      - The Usage Policy requires it
+    answer: 0
+    explanation: Explaining which check fired helps an attacker adjust. A neutral reply that restates the product's scope is enough for an honest user.
+  - prompt: The monitor finds 25 users with at least one flagged message in a week. What should happen to most of them?
+    options:
+      - Suspend them all
+      - Email each one a warning
+      - Nothing beyond the model's reply, because one flag is usually curiosity or clumsy wording
+      - Delete their conversations
+    answer: 2
+    explanation: Act on repetition, not single events, and escalate step by step. Punishing every flag hurts ordinary customers and buries the real attacks.
+  - prompt: What do user profiles let Anthropic do for a service that handles many businesses' traffic?
+    options:
+      - Bill each business separately
+      - Bypass rate limits for trusted businesses
+      - Store each business's prompts
+      - Apply a safety restriction or ban to one business's profile instead of the whole organization
+    answer: 3
+    explanation: Each business gets one user profile, and its uprof_ ID is sent as user_profile_id on every request for it, so enforcement can be targeted.

@@ -1,0 +1,513 @@
+---
+title: Running discovery calls
+description: Run a discovery call that finds the real problem, the people, and the numbers. A question guide, notes tagged as you go, a coverage check that shows what you forgot to ask, and a same-day write-up drafted by Claude from your notes.
+type: lesson
+status: complete
+level: beginner
+estimatedTime: 40
+prerequisites:
+  - start-here/a-day-in-the-life
+objectives:
+  - Prepare and run a discovery call
+  - Ask questions that uncover the real problem
+  - Write up findings the same day
+tags: [customer-craft, discovery, communication]
+lastUpdated: 2026-12-26
+lastVerified: 2026-12-26
+sources:
+  - label: Models overview (Claude docs)
+    url: https://platform.claude.com/docs/en/about-claude/models/overview
+sidebar:
+  order: 1
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz, Term } from '~/components/mdx';
+
+A customer asks for "an AI assistant for our claims team". That's a request for a
+solution. <Term id="discovery">Discovery</Term> finds the problem behind it: what's
+slow, who it hurts, how much it costs, and how the customer will judge whether you
+fixed it. Get it right and every later step, from scope to handoff, has something to
+stand on. Get it wrong and you build an impressive answer to the wrong question.
+
+This track follows one engagement from the first call to handoff: an assistant that
+drafts first replies to policyholder emails for Example Insurance's home claims team,
+a fictional mid-sized insurer.
+
+## Get the code
+
+Every script in this track is in [fde-customer-craft.zip](/downloads/fde-customer-craft.zip),
+one folder per lesson. It includes a `pyproject.toml` that pins `anthropic` and
+`pydantic`, a `uv.lock`, and this `.env.example`:
+
+```sh title=".env.example"
+# Copy to .env and fill in only what you use. Never commit .env.
+# Scripts on your machine find your credentials themselves after `ant auth login`.
+# To use an API key instead:
+# ANTHROPIC_API_KEY=
+```
+
+Most scripts use only the standard library. Two call Claude. Set up once:
+
+```sh
+cd fde-customer-craft
+cp .env.example .env
+uv sync
+ant auth login   # or set ANTHROPIC_API_KEY in .env
+cd running-discovery-calls
+```
+
+If Claude Code warns that its own `/login` is expiring or has ended, run `/login`
+first, or Claude Code can switch to this sign-in without asking, which sends the
+conversation so far to the Console organization and bills it.
+
+On Windows, unzip to a short folder such as `C:\fde`. Some files in the `anthropic`
+package have long names, and deep inside your user folder their paths can pass the
+260-character limit, so `import anthropic` fails. Turning on long paths in Windows
+also fixes it.
+
+## The goal of discovery
+
+A first call has four jobs. Leave without any of them and you'll need another call
+before you can scope anything:
+
+1. **The problem in their words.** "Handlers spend their mornings answering emails
+   instead of moving claims on" is a problem. "We want AI" isn't.
+2. **The current process,** step by step, including the workarounds nobody wrote
+   down.
+3. **The numbers:** how many, how often, how long, and how they measure it today.
+4. **The people:** who does the work, who decides, who signs off, and who else is
+   affected.
+
+You're not there to pitch. Talk for a fifth of the call at most, and don't propose a
+solution in the first one. Early solutions anchor everyone, and you'll defend an idea
+you had before you understood the problem.
+
+## Preparing
+
+Spend 30 minutes before the call:
+
+- **Read what exists:** the customer's site, annual report, job ads for the team
+  (they describe the work), and any notes from sales.
+- **Write three hypotheses** you expect to be wrong about, such as "most emails are
+  status questions". The call tests them.
+- **Agree the agenda** by email, with the time and who's coming. Ask for the person
+  who does the work, not only the one who manages it.
+- **Bring a question guide,** so nothing important depends on your memory:
+
+```toml title="running-discovery-calls/guide.toml"
+# A discovery guide: what every first call should cover. Tag each note with a topic.
+# Questions are prompts, not a script. Ask them in whatever order the conversation goes.
+
+[[topic]]
+tag = "problem"
+why = "The problem in the customer's own words, and why it matters now."
+ask = ["What's the problem you want to solve?", "Why now? What happens if nothing changes?"]
+
+[[topic]]
+tag = "process"
+why = "How the work is done today, step by step, including the workarounds."
+ask = ["Walk me through the last time this happened.", "Where does it get stuck?"]
+
+[[topic]]
+tag = "volume"
+why = "How much, how often, how long: the numbers that size the opportunity."
+ask = ["How many a day or a week?", "How long does each one take?"]
+
+[[topic]]
+tag = "people"
+why = "Who does the work, who decides, who signs off, and who's affected."
+ask = ["Who does this today?", "Who has to agree before anything changes?"]
+
+[[topic]]
+tag = "data"
+why = "Where the inputs live, who owns them, and whether we can get a sample."
+ask = ["Where does the information come from?", "Can we see 50 real examples?"]
+
+[[topic]]
+tag = "success"
+why = "How they'll judge the project, in their terms."
+ask = ["Six months from now, what would make this a success?", "How do you measure it today?"]
+
+[[topic]]
+tag = "constraints"
+why = "Security, compliance, budget, deadlines, and systems we can't change."
+ask = ["What would security or legal need to see?", "Is there a date this has to work by?"]
+
+[[topic]]
+tag = "history"
+why = "What they've tried before and why it didn't stick."
+ask = ["Have you tried to fix this before?", "What happened?"]
+
+[[topic]]
+tag = "next"
+why = "Agreed next steps, with owners and dates."
+ask = ["Who should I talk to next?", "When can we get the sample data?"]
+```
+
+The guide is a checklist, not a script. Follow the conversation and steer it back
+to the gaps.
+
+## Questions that work
+
+The best questions ask about something that happened, not about opinions:
+
+| Instead of | Ask | Why |
+| --- | --- | --- |
+| "Would AI help here?" | "Walk me through the last email you answered." | People describe real work accurately and imagined work badly |
+| "Is it slow?" | "How long did that one take? Is that typical?" | You get a number, and a sense of the spread |
+| "What are the requirements?" | "Six months from now, what would make this a success?" | Success in their terms becomes your metric |
+| "Do you have data?" | "Can we see 50 real examples, with what happened next?" | A sample beats a description of one |
+| "Any concerns?" | "What would security or legal need to see?" | Names the review before it surprises you |
+| "Have you tried anything?" | "What did you try before, and what happened?" | Past failures tell you the real constraints |
+
+Two habits make the answers better. **Ask "why" a second time:** the first answer is
+the symptom, and the second is often the cause. **Ask for the number even when they
+don't know it:** "roughly, is it closer to 100 a week or 1,000?" gives you an order
+of magnitude, and a note that it needs checking.
+
+## Listening and follow-ups
+
+Take notes as you go, tagged with the guide's topics. Quote the customer's exact
+words for the problem and for success: you'll reuse them in the proposal, and people
+agree with their own words. Mark open questions with `?`:
+
+```md title="running-discovery-calls/notes_example.md"
+# Discovery call: Example Insurance, claims team
+
+2026-11-03, 45 minutes. Dana Reyes (claims director), Sam Okafor (team lead, home claims).
+
+#problem "Handlers spend their mornings answering emails instead of moving claims on."
+#problem Complaints about slow first replies went up after the October storms.
+#process Emails land in a shared inbox. A handler picks one, opens the claim in ClaimsHub, reads the history, replies.
+#process Sam: replies are copied from a Word file of templates, then edited.
+#volume About 1,200 policyholder emails a week; "a bad week is double".
+#volume Sam thinks a reply takes 8 to 10 minutes. Not measured.
+#people 24 handlers in home claims. Dana owns the budget. Sam runs the team day to day.
+#people Dana mentioned the complaints team watches first-reply times.
+#success Dana: first reply within one working day for 90% of emails. Today "maybe 60%".
+#constraints Policyholder data can't leave the UK or EU without a DPA. Security review needed.
+#next Sam to send 50 anonymised emails with the replies sent, by 10 Nov.
+#next I send a write-up by end of day; book a session watching two handlers.
+? Who owns ClaimsHub, and is there an API?
+? Is the 60% figure from a report, or a guess?
+```
+
+Before you hang up, check what you missed:
+
+```python title="running-discovery-calls/coverage.py"
+"""Check discovery notes against the guide before you write them up.
+
+  uv run coverage.py notes_example.md guide.toml
+Notes are lines tagged with a topic, like "#volume About 1,200 emails a week". Lines
+starting with "?" are open questions. The report shows topics with no notes, notes with
+no number where the topic needs one, and guesses that need checking.
+"""
+
+import re
+import sys
+import tomllib
+from collections import defaultdict
+
+NEEDS_NUMBERS = {"volume", "success"}
+HEDGES = re.compile(r"\b(thinks?|maybe|roughly|probably|not measured|guess\w*)\b|\babout \d", re.I)
+
+
+def main(notes_path: str, guide_path: str) -> int:
+    with open(guide_path, "rb") as f:
+        topics = {t["tag"]: t for t in tomllib.load(f)["topic"]}
+    notes: dict[str, list[str]] = defaultdict(list)
+    questions = []
+    with open(notes_path, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if line.startswith("?"):
+                questions.append(line[1:].strip())
+            elif m := re.match(r"#(\w+)\s+(.*)", line):
+                notes[m.group(1)].append(m.group(2))
+
+    missing = [tag for tag in topics if not notes[tag]]
+    print(f"covered {len(topics) - len(missing)} of {len(topics)} topics")
+    for tag in missing:
+        print(f"  MISSING {tag}: {topics[tag]['why']}")
+        print(f"    ask: {topics[tag]['ask'][0]}")
+    for tag in NEEDS_NUMBERS & notes.keys():
+        if not any(re.search(r"\d", n) for n in notes[tag]):
+            print(f"  NO NUMBER {tag}: get a figure, even a rough one")
+    unknown = sorted(set(notes) - set(topics))
+    if unknown:
+        print(f"  unknown tags: {', '.join(unknown)}")
+
+    checks = [(tag, n) for tag, items in notes.items() for n in items if HEDGES.search(n)]
+    print(f"\nestimates and guesses to confirm: {len(checks)}")
+    for tag, note in checks:
+        print(f"  {tag}: {note}")
+    print(f"\nopen questions: {len(questions)}")
+    for q in questions:
+        print(f"  {q}")
+    return 1 if missing else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1], sys.argv[2]))
+```
+
+```sh
+uv run coverage.py notes_example.md guide.toml
+```
+
+```txt wrap=false
+covered 7 of 9 topics
+  MISSING data: Where the inputs live, who owns them, and whether we can get a sample.
+    ask: Where does the information come from?
+  MISSING history: What they've tried before and why it didn't stick.
+    ask: Have you tried to fix this before?
+
+estimates and guesses to confirm: 3
+  volume: About 1,200 policyholder emails a week; "a bad week is double".
+  volume: Sam thinks a reply takes 8 to 10 minutes. Not measured.
+  success: Dana: first reply within one working day for 90% of emails. Today "maybe 60%".
+
+open questions: 2
+  Who owns ClaimsHub, and is there an API?
+  Is the 60% figure from a report, or a guess?
+```
+
+Two topics were never asked about, with five minutes still to go: where the data
+lives, and what they've tried before. And the three numbers the project will be
+judged on are all estimates. That's normal after a first call. What matters is that
+the write-up says so, and the next step measures them.
+
+## Write it up the same day
+
+Send a write-up within a few hours, while the customer still remembers the call.
+It's how they find out you listened, and how you find out what you misheard. Claude
+can draft it from your notes. Structured output keeps the sections fixed, and code
+renders them, so the model can't invent a section or a commitment:
+
+```python title="running-discovery-calls/writeup.py"
+"""Draft the same-day write-up from your call notes. You edit it before it's sent.
+
+  uv run --env-file ../.env writeup.py notes_example.md > writeup.md
+The model only organizes what's in the notes. Every number keeps a flag saying whether
+it was measured or estimated, so a guess doesn't turn into a fact by the third email.
+"""
+
+import sys
+from typing import Literal
+
+import anthropic
+from pydantic import BaseModel
+
+MODEL = "claude-opus-5-6"
+SYSTEM = """You turn an FDE's discovery call notes into a short write-up for the customer.
+Use only what the notes say. Never add facts, numbers, names, or commitments.
+Keep the customer's own words for the problem. Mark each number "measured" only if the
+notes say it was measured or comes from a report; otherwise "estimate".
+Turn the "?" lines into open questions. Keep next steps with their owner and date."""
+
+
+class Figure(BaseModel):
+    what: str
+    value: str
+    status: Literal["measured", "estimate"]
+
+
+class Step(BaseModel):
+    owner: str
+    action: str
+    due: str
+
+
+class Writeup(BaseModel):
+    problem_in_their_words: str
+    how_it_works_today: list[str]
+    figures: list[Figure]
+    people: list[str]
+    what_success_looks_like: str
+    constraints: list[str]
+    open_questions: list[str]
+    next_steps: list[Step]
+
+
+def render(w: Writeup) -> str:
+    lines = ["## What we heard", "", f"> {w.problem_in_their_words}", ""]
+    lines += ["## How it works today", "", *[f"- {p}" for p in w.how_it_works_today], ""]
+    lines += ["## Numbers so far", "", "| What | Value | Status |", "| --- | --- | --- |"]
+    lines += [f"| {f.what} | {f.value} | {f.status} |" for f in w.figures]
+    lines += ["", "## People", "", *[f"- {p}" for p in w.people], ""]
+    lines += ["## Success", "", w.what_success_looks_like, ""]
+    lines += ["## Constraints", "", *[f"- {c}" for c in w.constraints], ""]
+    lines += ["## Open questions", "", *[f"- {q}" for q in w.open_questions], ""]
+    lines += ["## Next steps", "", *[f"- {s.owner}: {s.action} ({s.due})" for s in w.next_steps]]
+    return "\n".join(lines)
+
+
+def main(path: str) -> None:
+    with open(path, encoding="utf-8") as f:
+        notes = f.read()
+    response = anthropic.Anthropic().messages.parse(
+        model=MODEL,
+        max_tokens=4000,
+        system=SYSTEM,
+        messages=[{"role": "user", "content": f"<notes>\n{notes}\n</notes>"}],
+        output_format=Writeup,
+    )
+    if response.parsed_output is None:
+        raise SystemExit(f"No write-up: stop_reason {response.stop_reason}")
+    print(render(response.parsed_output))
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])
+```
+
+```sh
+uv run --env-file ../.env writeup.py notes_example.md > writeup.md
+```
+
+Expect a Markdown write-up of this shape:
+
+```md wrap=false
+## What we heard
+
+> <the problem, quoted from the notes>
+
+## Numbers so far
+
+| What | Value | Status |
+| --- | --- | --- |
+| Policyholder emails a week | <value> | estimate |
+...
+
+## Next steps
+
+- Sam: <action> (<date>)
+```
+
+<Callout type="note" title="Not run against the API">
+`writeup.py` was type-checked and run against a local mock of the Messages API, which
+fills every field with placeholder text. Read the real draft against your notes
+before sending: check every number, name, and date, and cut anything you didn't hear.
+</Callout>
+
+Every figure carries `measured` or `estimate`. Without that flag, "Sam thinks 8 to 10
+minutes" becomes "replies take 9 minutes" in the proposal, and the pilot is judged
+against a number nobody measured. End the write-up with the open questions and next
+steps, and ask the customer to correct anything wrong.
+
+<Callout type="in-the-field" title="Sit with the people who do the work">
+The director describes the process as designed. The handlers know the process as
+it runs. Ask in the first call for an hour watching two handlers work their queue.
+It's the cheapest way to find the workaround that decides your design.
+</Callout>
+
+<Callout type="interview-angle">
+  For "how do you run a discovery call?", say: prepare a guide and hypotheses, ask
+  about specific recent cases rather than opinions, get numbers and mark which are
+  estimates, find the people who decide and who do the work, and send a write-up the
+  same day with open questions and owners.
+</Callout>
+
+<Exercise title="A mock discovery call" minutes={30}>
+Here's part of a first call with Priya, head of motor claims at Example Insurance.
+Write tagged notes as if you'd taken them live, run `coverage.py` on them, and write
+the three questions you'd ask in the follow-up call.
+
+```txt title="transcript.txt"
+You:   Thanks for the time. What made you want to look at this now?
+Priya: Motor claims has a backlog. We get photos and repair estimates from garages,
+       and someone has to check every estimate against the damage before we approve it.
+You:   Walk me through the last one you looked at.
+Priya: Garage emails a PDF estimate and photos. A handler opens the claim, compares
+       the parts list to the photos, checks labour hours against our guide, and
+       either approves or calls the garage. The calls are where the time goes.
+You:   How many estimates a week?
+Priya: About 400. Each takes twenty minutes, maybe more if there's a call.
+You:   And what would good look like in six months?
+Priya: Approvals inside two days. Right now it's five. Garages complain, and the
+       customer's car sits there, and we pay for the hire car.
+You:   Do you know what the hire cars cost you?
+Priya: Finance would. It's a lot.
+You:   Who else should I talk to?
+Priya: Marcus runs the handlers. And our CTO will want to know where the photos go.
+You:   Could we see some real estimates?
+Priya: I'll ask Marcus to pull 30 from last month.
+```
+
+Better still, run it as a role-play: a partner plays Priya with the transcript, and
+you ask the questions.
+
+  <div slot="hint">
+  Tag each fact with one topic. Keep Priya's words where they show the problem. A
+  figure with "about" or "maybe" is an estimate. Anything Priya didn't answer, and
+  anything you should have asked, becomes a `?` line.
+  </div>
+
+  <div slot="solution">
+
+  ```md title="notes.md"
+  # Discovery call: Example Insurance, motor claims
+
+  #problem "Motor claims has a backlog" of repair estimates waiting for approval.
+  #problem Slow approvals keep cars at garages and add hire-car costs.
+  #process Garage emails PDF estimate and photos; handler compares parts to photos.
+  #process Handler checks labour hours against the guide, then approves or calls the garage.
+  #process Priya: "The calls are where the time goes."
+  #volume About 400 estimates a week; about 20 minutes each, more with a call.
+  #success Approvals inside 2 days, from 5 today.
+  #people Priya (head of motor claims). Marcus runs the handlers. CTO cares where photos go.
+  #constraints CTO will ask where photos are stored and processed.
+  #next Marcus to pull 30 estimates from last month (date not agreed).
+  ? What do hire cars cost per day of delay? Finance has it.
+  ? How many estimates need a call, and why?
+  ? Where do estimates and photos live: email only, or a claims system?
+  ? Has anyone tried to speed this up before?
+  ```
+
+  ```txt wrap=false
+  covered 7 of 9 topics
+    MISSING data: Where the inputs live, who owns them, and whether we can get a sample.
+      ask: Where does the information come from?
+    MISSING history: What they've tried before and why it didn't stick.
+      ask: Have you tried to fix this before?
+
+  estimates and guesses to confirm: 1
+    volume: About 400 estimates a week; about 20 minutes each, more with a call.
+
+  open questions: 4
+    What do hire cars cost per day of delay? Finance has it.
+    How many estimates need a call, and why?
+    Where do estimates and photos live: email only, or a claims system?
+    Has anyone tried to speed this up before?
+  ```
+
+  The call never covered where the data lives or what's been tried. Both become open
+  questions, and the checker keeps flagging them until they're answered. The three
+  follow-up questions that matter most:
+
+  1. **"How many estimates need a call to the garage, and what are the calls
+     about?"** Priya said the calls are where the time goes. If most are about labour
+     hours, the opportunity is checking hours against the guide, not reading photos.
+  2. **"What does a day of hire car cost, and how many days does a slow approval
+     add?"** That turns "it's a lot" into the business case.
+  3. **"Where do estimates and photos arrive and get stored?"** It decides the
+     integration, and it's what the CTO will ask.
+
+  Notice what you didn't do: suggest a solution. "We could use vision to compare
+  photos to the parts list" is tempting, and it might answer a question nobody asked.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Discovery finds the problem behind the request: in the customer's words, with the
+  process, the numbers, and the people.
+- Prepare a question guide and a few hypotheses; ask the person who does the work.
+- Ask about specific recent cases, ask "why" twice, and get a number even if it's
+  rough.
+- Tag notes as you go, check coverage before the call ends, and mark every figure as
+  measured or estimated.
+- Send the write-up the same day, with open questions and owned next steps.
+</KeyTakeaways>

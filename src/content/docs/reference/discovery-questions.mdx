@@ -1,0 +1,120 @@
+---
+title: Discovery questions
+description: Questions for a first customer call on an AI project, grouped by topic, with the red flags to listen for and a template for writing up what you learn.
+type: reference
+sidebar:
+  label: Discovery questions
+  order: 6
+---
+
+import { Callout } from '~/components/mdx';
+
+A bank of questions for discovery calls on AI projects. Don't read them out in
+order. Pick the eight to twelve that matter most for this customer, start broad, and
+follow the answers. The goal is to understand the problem well enough to scope it,
+not to finish the list.
+
+<Callout type="tip" title="Listen more than you talk">
+  In a good discovery call, the customer talks for most of the time. Ask open questions
+  ("walk me through…", "what happens when…") and follow up on anything surprising
+  with "tell me more about that."
+</Callout>
+
+## The problem
+
+- What prompted this project now? What changed?
+- Walk me through the last time this problem came up. What happened?
+- Who feels this problem most? How do they describe it?
+- What does it cost today: time, money, errors, or customers lost?
+- What have you already tried? What happened?
+- If this worked perfectly, what would be different in six months?
+
+## The people and the workflow
+
+- Who does this work today? How many people, and in which roles?
+- Can you show me how a typical case is handled, step by step?
+- Which cases are the hard ones? How often do they come up?
+- Where does work wait, get handed off, or get redone?
+- Which tools and systems do people switch between?
+- Who would use the new system day to day? Who would review its output?
+
+## Data and systems
+
+- Where does the information for this work live today?
+- Can we get a sample of real cases, such as 50 to 100, to look at this week?
+- How much data is there, how fast does it change, and how messy is it?
+- Which systems would we need to read from? Which would we need to write to?
+- What APIs, exports, or access methods exist for those systems?
+- Who can give us access, and how long does that usually take?
+
+## Success and measurement
+
+- How do you judge whether this work is done well today?
+- Which numbers would tell you the project worked?
+- What's the current baseline for those numbers?
+- What level would be good enough to roll out more widely?
+- Who decides whether the pilot succeeded?
+
+## Constraints and risk
+
+- What data is sensitive here: personal, financial, health, or confidential?
+- What security and legal reviews will this need? Who runs them?
+- Are there rules about where data can be stored or processed?
+- What's the cost of a wrong answer? Who catches it?
+- Which actions must always stay with a person?
+- Are there deadlines, budget limits, or events this has to fit around?
+
+## People and decisions
+
+- Who is sponsoring this project, and what do they need from it?
+- Who else needs to agree before it goes ahead, or before it goes live?
+- Who might be worried about it? Why?
+- Who on your side will own the system after we hand it over?
+- How do you prefer to get updates, and how often?
+
+## Red flags to listen for
+
+| What you hear                                        | What it may mean                                       | What to do                                                          |
+| ---------------------------------------------------- | ------------------------------------------------------ | ------------------------------------------------------------------- |
+| "We want to use AI for something"                    | No defined problem yet                                 | Go back to the problem questions before discussing solutions        |
+| "The data's all there, it's just messy"              | Access or quality will take longer than the build      | Ask for a real sample this week, and plan time to clean it           |
+| "Everyone will love it"                              | Users haven't been asked                               | Ask to talk to two or three future users directly                   |
+| "It needs to be 100% accurate"                       | No plan for errors, or a task unfit for automation     | Discuss review steps, and what accuracy the current process achieves |
+| "Security will be fine, we'll do that later"         | A late review that can stop the project                | Ask who runs the review and start it now                            |
+| No one can say who decides                           | The project may stall at approval                      | Find the sponsor and agree on the decision process early            |
+| "Can you also make it do…" before scope is agreed    | Scope creep                                            | Write it down as a later phase. Keep the pilot small                |
+
+## After the call
+
+Write up the call the same day, while it's fresh, and send the customer a short summary
+so they can correct anything you misheard.
+
+```md title="discovery-notes.md"
+# Discovery: [customer], [date]
+
+**Attendees:** [names and roles]
+
+## Problem
+[one paragraph, in the customer's words where possible]
+
+## Current workflow
+[numbered steps, with where time is lost]
+
+## Data and systems
+[sources, access status, sample requested?]
+
+## Success metrics
+[metric, baseline, target, and who decides]
+
+## Constraints and risks
+[sensitive data, reviews, deadlines]
+
+## Open questions
+- [question] (owner, due date)
+
+## Proposed next step
+[for example: review 100 sample cases by Friday, then scope]
+```
+
+The [Customer-facing craft](/customer-craft/) track covers discovery in depth, with
+practice exercises.

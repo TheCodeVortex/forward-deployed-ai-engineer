@@ -1,0 +1,464 @@
+---
+title: "RAG knowledge assistant"
+description: "Build a question-answering assistant over a real document set, with hybrid retrieval, citations, and an eval suite. Three milestones, each with a check script that says when it's done, and a write-up that reports what the numbers can and can't show."
+type: capstone
+status: complete
+level: intermediate
+estimatedTime: 1500
+prerequisites:
+  - capstones/overview-and-rubric
+  - rag/evaluating-rag/answer-quality
+objectives:
+  - "Build a complete RAG system on real documents"
+  - "Measure retrieval and answer quality"
+  - "Document decisions and trade-offs"
+tags: [capstones, rag, evals]
+lastUpdated: 2026-12-26
+sidebar:
+  order: 2
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz } from '~/components/mdx';
+
+Build an assistant that answers questions over a few hundred real documents, cites
+the passages it used, says "I don't know" when the documents don't cover a question,
+and comes with numbers that show how well it does all three. It's the project
+customers ask for most, and the one where a measured result stands out most.
+
+Plan on 20 to 30 hours. You'll reuse the Retrieval and RAG track's code, so finish
+that track first, or at least [Answer quality](/rag/evaluating-rag/answer-quality/).
+
+## Spec and dataset
+
+**The user.** Pick one and write it down: "a developer new to Python looking things up
+while they code" is a user; "anyone" is not. Every later choice, from the questions
+you write to what counts as a good answer, follows from this.
+
+**The documents.** At least 200, in text you're allowed to use. Good choices:
+
+- **The Python documentation**, the suggested default. The
+  [download page](https://docs.python.org/3/download.html) offers a plain-text
+  archive with one file per page, and the documentation is licensed under the PSF
+  License Version 2 ([History and License](https://docs.python.org/3/license.html)).
+- Your own team's public docs, or an open-source project's docs whose license allows
+  it.
+- Not a customer's or employer's private documents, unless they've agreed in writing.
+  A portfolio project has to be shown.
+
+**What it must do.**
+
+- Answer from the documents only, and cite every passage the answer relies on.
+- Decline when the documents don't answer the question, instead of guessing.
+- Run from a clean clone with a README in ten minutes or less.
+
+**What you hand in.** The repository, an eval set, results files for each run, a
+decisions file, a one-page write-up, and a demo of five minutes or less, as described
+in [Overview and rubric](/capstones/overview-and-rubric/).
+
+### Starting code
+
+Two downloads:
+
+- [fde-rag.zip](/downloads/fde-rag.zip), from the Retrieval and RAG track: indexing
+  into Postgres with pgvector, vector, keyword and hybrid search, reranking,
+  contextual chunks, answering with citations, and grading. It's written for
+  Markdown files with a small front-matter block (`corpus.py`), so change that one
+  loader for your documents.
+- [fde-capstones.zip](/downloads/fde-capstones.zip), folder
+  `rag-knowledge-assistant`: the two checks on this page, and sample files that show
+  their formats. It needs only the standard library.
+
+```sh
+cd fde-capstones/rag-knowledge-assistant
+uv run simulate_results.py
+```
+
+```txt wrap=false
+wrote sample_docs.txt, sample_eval.jsonl, baseline.jsonl, improved.jsonl (simulated)
+```
+
+<Callout type="note" title="Simulated data">
+The sample files are made up by `simulate_results.py` from a fixed seed. They show
+the formats and give the exercise something to read; they say nothing about any real
+system. Your own files replace all four.
+</Callout>
+
+## Milestone 1: baseline retrieval
+
+Index the documents, get plain vector search working, and write the eval set. This
+milestone is about measuring, not about being good.
+
+**The eval set.** One JSON object per line: an id, the question, its kind, and the
+documents that answer it.
+
+```json title="sample_eval.jsonl (first line)"
+{"id": "Q001", "question": "Sample factual question 1", "kind": "factual", "sources": ["doc-059"]}
+```
+
+Four kinds, so the results can show where the system is weak:
+
+- **factual**: one fact from one document.
+- **how-to**: steps, usually from one document.
+- **multi-part**: needs two or more documents.
+- **unanswerable**: the documents don't answer it; `sources` is empty.
+
+Write the questions from the user's point of view, in their words, before you look
+at what retrieval returns. Draft some with a model if you like
+(`draft_questions.py` in fde-rag.zip does this), but read and fix every one; see
+[Building eval sets](/evals/eval-foundations/building-eval-sets/).
+
+`check_eval_set.py` checks the set is usable: no duplicates, every source exists, at
+least 50 questions, at least 10% unanswerable, and no single document behind more
+than 15% of the questions.
+
+```python title="rag-knowledge-assistant/check_eval_set.py"
+"""Check an eval set for the RAG capstone before you measure anything with it.
+
+  uv run check_eval_set.py sample_eval.jsonl sample_docs.txt
+One question per line: {"id", "question", "kind", "sources"}. kind is factual,
+how-to, multi-part, or unanswerable; sources are document ids from the docs list
+(empty for unanswerable). Exits 1 if the set isn't ready for milestone 1.
+"""
+
+import json
+import sys
+from collections import Counter
+
+KINDS = {"factual", "how-to", "multi-part", "unanswerable"}
+MIN_QUESTIONS = 50
+MIN_UNANSWERABLE = 0.10
+
+
+def main(eval_path: str, docs_path: str) -> int:
+    with open(docs_path, encoding="utf-8") as f:
+        docs = {line.strip() for line in f if line.strip()}
+    with open(eval_path, encoding="utf-8") as f:
+        items = [json.loads(line) for line in f if line.strip()]
+    problems = []
+    seen_ids, seen_questions = set(), set()
+    for q in items:
+        where = q.get("id", "?")
+        if where in seen_ids:
+            problems.append(f"{where}: duplicate id")
+        seen_ids.add(where)
+        text = q["question"].strip().lower()
+        if text in seen_questions:
+            problems.append(f"{where}: duplicate question")
+        seen_questions.add(text)
+        if q["kind"] not in KINDS:
+            problems.append(f"{where}: unknown kind {q['kind']!r}")
+        if q["kind"] == "unanswerable" and q["sources"]:
+            problems.append(f"{where}: unanswerable but has sources")
+        if q["kind"] != "unanswerable" and not q["sources"]:
+            problems.append(f"{where}: no sources")
+        if q["kind"] == "multi-part" and len(q["sources"]) < 2:
+            problems.append(f"{where}: multi-part needs at least two sources")
+        problems += [
+            f"{where}: source {s} isn't in the docs list" for s in q["sources"] if s not in docs
+        ]
+
+    kinds = Counter(q["kind"] for q in items)
+    used = {s for q in items for s in q["sources"]}
+    print(f"{len(items)} questions over {len(docs)} documents; {len(used)} documents are a source")
+    print("  " + ", ".join(f"{k} {kinds[k]}" for k in sorted(KINDS)))
+    if len(items) < MIN_QUESTIONS:
+        problems.append(f"only {len(items)} questions; milestone 1 needs {MIN_QUESTIONS}")
+    if kinds["unanswerable"] < MIN_UNANSWERABLE * len(items):
+        problems.append(f"under {MIN_UNANSWERABLE:.0%} unanswerable questions")
+    top = Counter(s for q in items for s in q["sources"]).most_common(1)
+    if top and top[0][1] > 0.15 * len(items):
+        problems.append(f"{top[0][0]} is a source for {top[0][1]} questions; spread them out")
+    for line in problems:
+        print(f"  - {line}")
+    print(f"{len(problems)} problems" if problems else "ready")
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1], sys.argv[2]))
+```
+
+`docs.txt` lists your document ids, one per line. On the samples:
+
+```sh
+uv run check_eval_set.py sample_eval.jsonl sample_docs.txt
+```
+
+```txt wrap=false
+60 questions over 240 documents; 63 documents are a source
+  factual 30, how-to 15, multi-part 9, unanswerable 6
+ready
+```
+
+**The results file.** Write a small script that runs every question through your
+system and writes one line per question: the retrieved document ids in rank order
+(at least the top 10), the ids the answer cites, whether it declined, and the
+grade.
+
+```json title="improved.jsonl (first line)"
+{"id": "Q001", "retrieved": ["doc-059", "doc-025", "doc-217", "doc-101", "doc-137", "doc-084", "doc-110", "doc-229", "doc-214", "doc-129"], "cited": ["doc-059"], "abstained": false, "verdict": "pass"}
+```
+
+`check_results.py` turns one or two results files into the numbers for your
+write-up:
+
+```python title="rag-knowledge-assistant/check_results.py"
+"""Score a RAG run against the eval set, and check the capstone's milestones.
+
+  uv run check_results.py sample_eval.jsonl baseline.jsonl improved.jsonl
+Each results line: {"id", "retrieved", "cited", "abstained", "verdict"}: retrieved
+document ids in rank order, the ids the answer cites, whether it declined to answer,
+and the grader's "pass" or "fail". Give one run, or a baseline and an improved run.
+"""
+
+import json
+import math
+import sys
+from collections import defaultdict
+
+K = 5
+
+
+def wilson(hits: int, n: int, z: float = 1.96) -> tuple[float, float]:
+    p = hits / n
+    centre = (p + z * z / (2 * n)) / (1 + z * z / n)
+    half = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / (1 + z * z / n)
+    return centre - half, centre + half
+
+
+def load(path: str) -> dict[str, dict]:
+    with open(path, encoding="utf-8") as f:
+        return {r["id"]: r for r in (json.loads(line) for line in f if line.strip())}
+
+
+def score(questions: dict[str, dict], results: dict[str, dict]) -> dict[str, float]:
+    missing = set(questions) - set(results)
+    if missing:
+        raise SystemExit(f"no results for {len(missing)} questions, such as {sorted(missing)[0]}")
+    answerable = [q for q in questions.values() if q["kind"] != "unanswerable"]
+    hits, rr, cited, cited_right, passed = 0, 0.0, 0, 0, 0
+    by_kind: dict[str, list[bool]] = defaultdict(list)
+    for q in answerable:
+        r, wanted = results[q["id"]], set(q["sources"])
+        ranks = [i for i, d in enumerate(r["retrieved"], start=1) if d in wanted]
+        hit = bool(ranks) and ranks[0] <= K
+        hits += hit
+        by_kind[q["kind"]].append(hit)
+        rr += 1 / ranks[0] if ranks else 0.0
+        cited += len(r["cited"])
+        cited_right += len(set(r["cited"]) & wanted)
+        passed += r["verdict"] == "pass" and not r["abstained"]
+    unanswerable = [q for q in questions.values() if q["kind"] == "unanswerable"]
+    declined = sum(results[q["id"]]["abstained"] for q in unanswerable)
+    wrongly = sum(results[q["id"]]["abstained"] for q in answerable)
+    low, high = wilson(passed, len(answerable))
+    out = {
+        f"hit@{K}": hits / len(answerable),
+        "MRR": rr / len(answerable),
+        "citation precision": cited_right / cited if cited else 0.0,
+        "answers passed": passed / len(answerable),
+        "answers passed, low": low,
+        "answers passed, high": high,
+        "declined when it should": declined / len(unanswerable) if unanswerable else 1.0,
+        "declined when it shouldn't": wrongly / len(answerable),
+    }
+    out |= {f"hit@{K}, {kind}": sum(v) / len(v) for kind, v in sorted(by_kind.items())}
+    return out
+
+
+def main(eval_path: str, runs: list[str]) -> int:
+    questions = load(eval_path)
+    scores = [score(questions, load(p)) for p in runs]
+    print(f"{len(questions)} questions\n")
+    print(f"{'metric':<28}" + "".join(f"{p:>16}" for p in runs))
+    for name in scores[0]:
+        style = ">16.2f" if name == "MRR" else ">16.1%"
+        print(f"{name:<28}" + "".join(format(s[name], style) for s in scores))
+
+    last = scores[-1]
+    checks = [
+        ("citation precision at least 90%", last["citation precision"] >= 0.90),
+        (
+            "declines at least 80% of unanswerable questions",
+            last["declined when it should"] >= 0.80,
+        ),
+        ("answer pass rate's low end at least 70%", last["answers passed, low"] >= 0.70),
+    ]
+    if len(scores) == 2:
+        gain = last[f"hit@{K}"] - scores[0][f"hit@{K}"]
+        checks.insert(0, (f"hit@{K} up 10 points or more ({gain * 100:+.0f})", gain >= 0.10))
+    print()
+    for label, ok in checks:
+        print(f"{'pass' if ok else 'FAIL'}  {label}")
+    return 0 if all(ok for _, ok in checks) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1], sys.argv[2:]))
+```
+
+**Done when** `check_eval_set.py` prints `ready` for your own set, and you have
+`baseline.jsonl` from plain vector search, with the baseline numbers written down
+in your decisions file.
+
+## Milestone 2: better retrieval and citations
+
+Now improve it, one change at a time, and measure each change against the baseline.
+The candidates, all in fde-rag.zip:
+
+- [Hybrid search](/rag/better-retrieval/hybrid-search/) (`hybrid.py`) for
+  exact terms such as function names and error messages. In technical docs this is
+  often the biggest single gain.
+- [Reranking](/rag/better-retrieval/reranking/) (`rerank.py`) when the right
+  passage is retrieved but ranked too low.
+- [Contextual chunks](/rag/better-retrieval/contextual-retrieval/)
+  (`contextualize.py`) when chunks don't make sense on their own.
+- [Query rewriting](/rag/better-retrieval/query-rewriting/) for multi-part
+  questions.
+
+Then make the answers cite: answer only from the retrieved passages, and cite the
+passages used (`answer.py` shows how). Record each change in the decisions file with
+its before and after numbers, including the ones that didn't help.
+
+```sh
+uv run check_results.py my_eval.jsonl baseline.jsonl improved.jsonl
+```
+
+**Done when** hit@5 is up 10 points or more on the baseline, and citation precision
+is at least 90%: at least nine in ten cited passages are among the ones that answer
+the question.
+
+## Milestone 3: evals and a demo
+
+Grade every answer, check the grader, and show the result.
+
+- **Grade the answers.** Use code where you can, such as "declined" or "cited a
+  source", and a model judge for whether the answer is right and supported, as in
+  `grade_answers.py` and [LLM as judge](/evals/eval-foundations/llm-as-judge/).
+- **Check the judge.** Grade 30 answers yourself without looking at the judge's
+  verdicts, then compare. Keep the judge only if it agrees with you on at least 24
+  of 30 (80%); otherwise change its instructions and check again on new answers.
+- **Report intervals.** `check_results.py` prints the pass rate's 95% interval.
+  Report the range, not only the middle.
+- **Record the demo.** Five minutes: the user and their problem, three questions
+  (one it answers, one multi-part, one it should decline), then the numbers.
+
+**Done when** `check_results.py` prints `pass` on all four lines, the judge agrees
+with you on at least 24 of 30, and the write-up and demo are done.
+
+<Callout type="tip" title="When a check won't pass">
+Write down what you tried and the numbers, and finish anyway. A write-up that says
+"declines 4 of 6 unanswerable questions; I'd need more of them to know the real rate"
+is stronger than one that hides the miss. The rubric rewards honest measurement.
+</Callout>
+
+## Rubric and stretch goals
+
+The capstone is scored with the [shared rubric](/capstones/overview-and-rubric/).
+For this project, "solid" looks like:
+
+| Criterion | Solid here means |
+| --- | --- |
+| Problem | A named user, and goals as numbers: hit@5, citation precision, pass rate |
+| System | Runs from a clean clone in ten minutes; clear errors when the database or documents are missing |
+| Evaluation | 50+ questions over four kinds, a baseline, a judge checked on 30 answers, intervals |
+| Decisions | Each retrieval change with before and after numbers, including what didn't help |
+| Safety | Answers only from the documents, declines otherwise; no credentials in the repo |
+| Communication | One page a non-engineer can follow, and a five-minute demo |
+
+Stretch goals, each worth a section in the write-up:
+
+- **Permissions.** Give some documents an audience and make sure a user never sees
+  passages they can't read; `check_permissions.py` in fde-rag.zip is a start.
+- **Cost per answer.** Log tokens per question and report the average cost, with the
+  prices and the date you checked them.
+- **Latency.** Report the 90th-percentile time per answer, and what it's spent on.
+- **Fresh documents.** Re-index changed documents without rebuilding everything
+  (`reindex.py`).
+
+<Callout type="in-the-field" title="The decline rate is what customers remember">
+A wrong answer stated with confidence does more damage than ten "I don't know"s.
+Customers forgive an assistant that sends them to a person; they stop using one that
+made something up. Measure declines from the first milestone.
+</Callout>
+
+<Callout type="interview-angle">
+  For "how did you know your RAG system was good?", say: an eval set of 60 questions
+  in four kinds, written before tuning; hit@5 and citation precision for retrieval; a
+  model judge I checked against my own grades on 30 answers; pass rate with its
+  interval; and the kind it's still weak on, with what I'd try next.
+</Callout>
+
+<Exercise title="Read the improved run" minutes={20}>
+Compare the two sample runs. Which checks fail on the improved run, and what would
+you work on first, second and third? Say which problems are in the system and which
+are in the measurement.
+
+```sh
+uv run check_results.py sample_eval.jsonl baseline.jsonl improved.jsonl
+```
+
+```txt wrap=false
+60 questions
+
+metric                        baseline.jsonl  improved.jsonl
+hit@5                                  61.1%           92.6%
+MRR                                     0.36            0.46
+citation precision                     52.4%           83.3%
+answers passed                         55.6%           81.5%
+answers passed, low                    42.4%           69.2%
+answers passed, high                   68.0%           89.6%
+declined when it should                33.3%           66.7%
+declined when it shouldn't              1.9%            1.9%
+hit@5, factual                         73.3%          100.0%
+hit@5, how-to                          53.3%           93.3%
+hit@5, multi-part                      33.3%           66.7%
+
+pass  hit@5 up 10 points or more (+31)
+FAIL  citation precision at least 90%
+FAIL  declines at least 80% of unanswerable questions
+FAIL  answer pass rate's low end at least 70%
+```
+
+  <div slot="hint">
+
+  Count before you conclude. How many unanswerable questions are there, and what
+  does 66.7% mean in questions? How many more passing answers would lift the pass
+  rate's low end over 70%?
+
+  </div>
+
+  <div slot="solution">
+
+  Retrieval improved a lot: hit@5 is up 31 points and passes. Three checks fail.
+
+  1. **Declines (measurement first).** There are only 6 unanswerable questions, and
+     66.7% is 4 of 6. The 95% interval for 4 of 6 runs from about 30% to 90%, so this
+     run can't tell you whether the system declines well or badly. Write more
+     unanswerable questions before changing anything: with 30, 24 declines would give a
+     range of about 63% to 90%. Then read the two it answered.
+  2. **Citation precision (system, cheap).** 83.3% is 50 of 60 citations; ten cite a
+     passage that doesn't answer the question. Ask for citations only to passages the
+     answer quotes or relies on, and check again. It's a prompt change, so it's the
+     cheapest fix.
+  3. **Pass rate (close).** 44 of 54 answers pass, a low end of 69.2%. One more
+     passing answer, 45 of 54, lifts it to 71.3%. Read the 10 failures before
+     changing anything: here they're spread over factual (4), how-to (4) and
+     multi-part (2). Multi-part is also where retrieval is weakest, at hit@5 of 6 in
+     9, so query rewriting is the retrieval change to try next.
+
+  Write all of this in the decisions file, with the numbers, even if the next run
+  fixes it.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Choose a user and 200+ documents you may show; the Python docs are a good default.
+- Milestone 1 is measuring: an eval set of 50+ questions in four kinds, and a baseline.
+- Change one thing at a time, and record every change with before and after numbers.
+- Check the judge against your own grades before trusting it, and report intervals.
+- Small counts hide the truth: six unanswerable questions can't measure a decline rate.
+</KeyTakeaways>

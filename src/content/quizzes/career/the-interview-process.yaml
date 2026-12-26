@@ -1,0 +1,33 @@
+questions:
+  - prompt: What's the only reliable source for a given company's interview loop?
+    options:
+      - Online forums
+      - A friend who interviewed there years ago
+      - This wiki
+      - The company; ask the recruiter which stages there are and what each tests
+    answer: 3
+    explanation: Loops differ by company and change often. Asking is normal and shapes your preparation.
+  - prompt: In a customer role-play round, what do the strongest candidates usually do?
+    options:
+      - Ask more than they tell, summarize what they heard, and agree a next step
+      - Present a solution in the first minute
+      - Agree with everything the customer says
+      - Ask for the hidden facts directly
+    answer: 0
+    explanation: Interviewers playing customers hold facts back for good questions. Listening wins these rounds.
+  - prompt: The interviewer asks "do you have any questions for us?". What's best?
+    options:
+      - '"No, you covered everything"'
+      - Ask about the salary band
+      - Two or three questions specific to their role, about how the work is done and measured
+      - Ask what the company does
+    answer: 2
+    explanation: Good questions show how you think about the work, and the answers help you compare offers.
+  - prompt: Why does the four-week plan use week 4 for mock interviews?
+    options:
+      - Because practice gets boring
+      - Because practicing each stage alone isn't the same as a full loop with someone else
+      - To rest before the real interviews
+      - Because mocks are only useful at the end
+    answer: 1
+    explanation: Mocks show what's still weak under real conditions. Rate yourself again afterwards.

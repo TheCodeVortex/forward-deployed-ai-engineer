@@ -1,0 +1,446 @@
+---
+title: Deployment options
+description: Where AI services run, and how they reach Claude. Containers, serverless, and VMs, a hardened container image, Claude through AWS, Google Cloud, and Microsoft Foundry, and deploying into a customer's own environment.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 50
+prerequisites:
+  - production/shipping/architecture-patterns
+  - foundations/data-and-infrastructure/docker-basics
+  - foundations/data-and-infrastructure/cloud-basics
+objectives:
+  - Compare deployment targets for an AI service
+  - Access Claude through cloud platforms when customers require it
+  - Plan deployment inside a customer's environment
+tags: [production, deployment, docker, bedrock, google-cloud, foundry, data-residency]
+lastUpdated: 2026-12-26
+lastVerified: 2026-12-26
+sources:
+  - label: Claude on Amazon Bedrock, bedrock-runtime (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/claude-on-amazon-bedrock-legacy
+  - label: Claude in Amazon Bedrock, bedrock-mantle (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/claude-in-amazon-bedrock
+  - label: Claude Platform on AWS (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/claude-platform-on-aws
+  - label: Claude Models on Google Cloud, Google managed (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/claude-models-on-google-cloud/google-managed
+  - label: Claude Models on Google Cloud, Anthropic managed (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/claude-models-on-google-cloud/anthropic-managed
+  - label: Claude in Microsoft Foundry (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/claude-in-microsoft-foundry
+  - label: Data residency (Claude docs)
+    url: https://platform.claude.com/docs/en/manage-claude/data-residency
+  - label: Using uv in Docker (uv docs)
+    url: https://docs.astral.sh/uv/guides/integration/docker/
+  - label: Compose file reference, services (Docker docs)
+    url: https://docs.docker.com/reference/compose-file/services/
+sidebar:
+  order: 2
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz, Term } from '~/components/mdx';
+
+An LLM feature doesn't need GPUs or model servers. The model runs behind an API, so
+your service is ordinary: a web process and some workers that make HTTPS calls. The
+deployment questions are the usual ones (where it runs, who can reach it, where the
+secrets live) plus one that's specific to AI work: which endpoint serves the model,
+and where the customer's data goes when it does. This lesson packages the returns
+service from [Architecture patterns](/production/shipping/architecture-patterns/)
+into a hardened container. It then points the same code at each cloud platform and
+plans a deployment for a customer that won't let data leave its own cloud account.
+
+## Serverless, containers, and VMs
+
+| Target | Good for | Watch out for |
+| --- | --- | --- |
+| Serverless functions | Spiky, short requests; webhooks; light APIs | Request time limits, cold starts, and streaming support vary by platform |
+| Containers (Cloud Run, ECS, Kubernetes) | Most services: an API plus workers from one image | Someone has to own the cluster, or use a managed runner |
+| VMs | Customer environments with no container platform; long-lived workers | Patching and configuration drift are yours |
+
+Two properties of LLM work decide between them:
+
+- **Calls are long.** An agent run or a long streamed answer can take minutes. A
+  serverless platform with a short request limit cuts it off, so check the limit, and
+  whether the platform can stream a response, before you choose it.
+- **Workers are long-running.** A worker loops forever claiming jobs. That fits a
+  container or a VM better than a function triggered per request.
+
+Containers are the default answer: one image runs locally, in CI, in your cloud, and
+in the customer's.
+
+## A container you can hand to a security team
+
+```dockerfile title="deployment-options/Dockerfile"
+# The returns service and its worker in one image. Build from the fde-production folder:
+#   docker build -f deployment-options/Dockerfile -t returns-service .
+FROM python:3.14-slim
+COPY --from=ghcr.io/astral-sh/uv:0.14.0 /uv /bin/uv
+
+WORKDIR /app
+# Dependencies first, so code changes don't reinstall them
+COPY pyproject.toml uv.lock ./
+RUN uv sync --locked --no-dev --no-install-project
+COPY architecture-patterns/ ./
+
+# No root, and the only writable place is the data volume
+RUN useradd --create-home --uid 1000 app && mkdir /data && chown app /data
+USER app
+ENV PATH="/app/.venv/bin:$PATH" JOBS_DB=/data/jobs.db PYTHONUNBUFFERED=1
+
+EXPOSE 8080
+HEALTHCHECK --interval=10s --timeout=3s \
+  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz')"
+CMD ["uvicorn", "service:app", "--host", "0.0.0.0", "--port", "8080"]
+```
+
+- **The lockfile is the install.** `uv sync --locked` fails if `uv.lock` doesn't
+  match `pyproject.toml`, so the image has exactly the dependencies you tested.
+  Copying the lockfile before the code means a code change doesn't reinstall them.
+- **Not root.** The process runs as user 1000, which most security reviews ask for.
+- **A health check** that hits `/healthz`, so the orchestrator restarts a stuck API.
+
+The compose file runs the API and two workers on one shared queue:
+
+```yaml title="deployment-options/compose.yaml"
+# The API and two workers sharing one queue. From this folder: docker compose up --build
+services:
+  api:
+    build: { context: .., dockerfile: deployment-options/Dockerfile }
+    ports: ["127.0.0.1:8080:8080"]
+    env_file: [{ path: ../.env, required: false }]
+    volumes: [data:/data]
+    read_only: true
+    tmpfs: [/tmp]
+  worker:
+    build: { context: .., dockerfile: deployment-options/Dockerfile }
+    command: ["python", "worker.py"]
+    healthcheck: { disable: true }  # workers serve no HTTP
+    env_file: [{ path: ../.env, required: false }]
+    volumes: [data:/data]
+    read_only: true
+    tmpfs: [/tmp]
+    deploy: { replicas: 2 }
+volumes:
+  data:
+```
+
+`read_only: true` makes the whole container file system read-only, except the data
+volume and `/tmp`. If the process is ever compromised, it can't write code to disk.
+The workers turn the health check off, because they serve no HTTP.
+
+Containers can't use the sign-in from `ant auth login`, so set `ANTHROPIC_API_KEY` in
+`../.env` first. Then, from the `deployment-options` folder:
+
+```sh
+docker compose up --build -d
+docker compose ps
+for i in 1 2 3 4 5 6 7 8 9 10; do
+  curl -s -X POST localhost:8080/documents -H "content-type: application/json" \
+    -H "Idempotency-Key: form-$i" -d "{\"text\": \"Order SO-10$i. Returning a kettle.\"}"
+done
+curl -s localhost:8080/healthz
+docker compose down
+```
+
+Against a local mock of the Messages API, the API container became healthy, and the
+ten jobs finished between the two workers, three on one and seven on the other:
+
+```json
+{"ok":true,"jobs":{"done":10}}
+```
+
+Inside the API container, `id` printed `uid=1000(app)`, and `touch /app/x` failed with
+`Read-only file system`. With a real key, the jobs run the same way, but the
+extractions come from Claude.
+
+## Claude through cloud platforms
+
+Many enterprise customers want to buy Claude through the cloud they already use,
+under contracts, billing, and access controls they have already approved. The
+Messages API shape is the same on each platform. The client, the authentication,
+and sometimes the model ID differ:
+
+| Platform | Operated by | Python client | Model ID for Sonnet 5.6 |
+| --- | --- | --- | --- |
+| Claude API | Anthropic | `anthropic.Anthropic` | `claude-sonnet-5-6` |
+| Claude Platform on AWS | Anthropic, billed and authorized through AWS | `anthropic.AnthropicAWS` | `claude-sonnet-5-6` |
+| Amazon Bedrock | AWS | `AnthropicBedrock` (`bedrock-runtime`) | `global.anthropic.claude-sonnet-5-6` |
+| Google Cloud, Google managed | Google (Vertex AI) | `AnthropicVertex` | `claude-sonnet-5-6` |
+| Google Cloud, Anthropic managed | Anthropic, billed through Google Cloud | `anthropic.AnthropicGoogleCloud` | `claude-sonnet-5-6` |
+| Microsoft Foundry | Microsoft, or Anthropic for some models | `anthropic.AnthropicFoundry` | the deployment name |
+
+Keep the choice in one module, so the rest of the code doesn't change when a customer
+asks for another platform:
+
+```python title="deployment-options/clients.py"
+"""One place that decides where Claude requests go, so the rest of the code doesn't care.
+
+Set CLAUDE_PLATFORM to anthropic (the default), aws, bedrock, vertex, or foundry. Calls
+through a cloud platform need its SDK extra: `uv add "anthropic[bedrock]"`,
+`"anthropic[aws]"`, or `"anthropic[vertex]"`. Model IDs differ only on Bedrock.
+"""
+
+import os
+
+import anthropic
+from anthropic.lib.bedrock import AnthropicBedrock
+from anthropic.lib.vertex import AnthropicVertex
+
+type Client = (
+    anthropic.Anthropic
+    | anthropic.AnthropicAWS
+    | AnthropicBedrock
+    | AnthropicVertex
+    | anthropic.AnthropicFoundry
+)
+
+# Bedrock serves Opus 5.6 and Sonnet 5.6 on its bedrock-runtime endpoint, through an
+# inference profile: a routing prefix, a period, and the model. "global" routes to any
+# region; "us" and "eu" keep requests in that geography, for 10% more. Not every model
+# has every prefix (Claude on Amazon Bedrock docs, checked 2026-12-26).
+BEDROCK_PREFIXES = {
+    "claude-opus-5-6": {"global", "us"},
+    "claude-sonnet-5-6": {"global", "us"},
+    "claude-haiku-5-5": {"global", "us", "eu", "jp", "au"},
+}
+
+
+def platform() -> str:
+    return os.environ.get("CLAUDE_PLATFORM", "anthropic")
+
+
+def model_id(model: str) -> str:
+    """The ID to send for `model` on the current platform."""
+    if platform() != "bedrock":
+        return model
+    prefix = os.environ.get("BEDROCK_PREFIX", "global")
+    if prefix not in BEDROCK_PREFIXES.get(model, set()):
+        raise SystemExit(f"{model} has no {prefix!r} inference profile on Bedrock")
+    return f"{prefix}.anthropic.{model}"
+
+
+def make_client() -> Client:
+    match platform():
+        case "anthropic":  # ANTHROPIC_API_KEY, or the profile from `ant auth login`
+            return anthropic.Anthropic()
+        case "aws":  # Claude Platform on AWS: AWS credentials, ANTHROPIC_AWS_WORKSPACE_ID
+            return anthropic.AnthropicAWS(aws_region=os.environ["AWS_REGION"])
+        case "bedrock":  # Amazon Bedrock (bedrock-runtime), with the AWS credential chain
+            return AnthropicBedrock(aws_region=os.environ["AWS_REGION"])
+        case "vertex":  # Google Cloud (Google managed): region "global", "us", "eu", or one
+            return AnthropicVertex(
+                project_id=os.environ["GOOGLE_CLOUD_PROJECT"],
+                region=os.environ.get("GOOGLE_CLOUD_REGION", "global"),
+            )
+        case "foundry":  # Microsoft Foundry: the deployment name is the model you send
+            return anthropic.AnthropicFoundry(
+                api_key=os.environ["ANTHROPIC_FOUNDRY_API_KEY"],
+                resource=os.environ["ANTHROPIC_FOUNDRY_RESOURCE"],
+            )
+        case other:
+            raise SystemExit(f"unknown CLAUDE_PLATFORM {other!r}")
+```
+
+Bedrock has two endpoints. The newer one, `bedrock-mantle` (`AnthropicBedrockMantle`),
+serves the Messages API on AWS-managed infrastructure. As of December 2026, it doesn't
+serve Opus 5.6 or Sonnet 5.6, which are on `bedrock-runtime` only. That's why
+`clients.py` uses `AnthropicBedrock`. Check the model tables on both pages before you
+pick a model for a Bedrock customer.
+
+`where.py` prints where a configuration would send requests, without sending any:
+
+```python title="deployment-options/where.py"
+"""Print where this configuration would send requests, without sending any.
+
+CLAUDE_PLATFORM=bedrock AWS_REGION=eu-central-1 uv run where.py
+"""
+
+from clients import make_client, model_id, platform
+
+client = make_client()
+print(f"platform: {platform()}")
+print(f"endpoint: {client.base_url}")
+print(f"model:    {model_id('claude-sonnet-5-6')}")
+```
+
+```sh
+CLAUDE_PLATFORM=bedrock AWS_REGION=eu-central-1 uv run where.py
+```
+
+It printed:
+
+```txt
+platform: bedrock
+endpoint: https://bedrock-runtime.eu-central-1.amazonaws.com
+model:    global.anthropic.claude-sonnet-5-6
+```
+
+The other platforms printed these endpoints. The region, project, and resource names
+come from the environment:
+
+```txt
+anthropic  https://api.anthropic.com
+aws        https://aws-external-anthropic.us-west-2.api.aws
+vertex     https://aiplatform.eu.rep.googleapis.com/v1/        (GOOGLE_CLOUD_REGION=eu)
+foundry    https://example-resource.services.ai.azure.com/anthropic/
+```
+
+Features arrive on each platform at a different pace. Before you promise a customer
+a feature, such as a beta, a server tool, or Managed Agents, check its availability
+section in the Claude docs for their platform.
+
+## Networking and data residency
+
+Customers ask two questions about data. Where is it processed, and how long is it
+kept? Answer them per platform, for the exact model you'll use.
+
+**Where inference runs.**
+
+- **Claude API:** global by default. Set `inference_geo: "us"` per request, or a
+  workspace default, for <Term id="data-residency">US-only inference</Term>, at 1.1
+  times the price on 4.6 and later models. `response.usage.inference_geo` reports
+  where a request ran.
+- **Amazon Bedrock:** the model ID's prefix sets the routing. `global.` can run in
+  any region. `us.` and `eu.` stay in that geography, for 10% more. In December 2026,
+  Opus 5.6 and Sonnet 5.6 had only `global` and `us` profiles. For EU-only processing
+  on Bedrock, you'd use Haiku 5.5 or a 5.5 model, which `clients.py` refuses to
+  confuse:
+
+  ```sh
+  CLAUDE_PLATFORM=bedrock AWS_REGION=eu-central-1 BEDROCK_PREFIX=eu uv run where.py
+  ```
+
+  ```txt
+  platform: bedrock
+  endpoint: https://bedrock-runtime.eu-central-1.amazonaws.com
+  claude-sonnet-5-6 has no 'eu' inference profile on Bedrock
+  ```
+
+- **Google Cloud (Google managed):** the `eu` and `us` multi-region endpoints keep
+  requests in that geography, for 10% more. Single-region endpoints serve only
+  Sonnet 4.6 and earlier.
+- **Microsoft Foundry:** Global Standard deployments, or US Data Zone Standard for
+  models hosted on Azure.
+
+**How long it's kept.** API inputs and outputs are deleted within 30 days by default,
+with exceptions such as Usage Policy enforcement. Claude Opus 5.6 requires 30-day
+retention unless the organization qualifies for zero data retention. On Bedrock, it
+runs only in a data retention mode unless AWS or Anthropic has confirmed otherwise.
+[Handling PII](/security/data-and-compliance/handling-pii/) covers the retention
+terms, and [Enterprise requirements](/security/data-and-compliance/enterprise-requirements/)
+covers how to answer a security questionnaire about them.
+
+**Network.** The service needs outbound HTTPS to one host: `api.anthropic.com`, or the
+platform endpoint. Ask the customer's network team to allowlist that host and nothing
+else, and to route it through their proxy if they require one. Some platforms keep
+the traffic on the cloud provider's private network: Claude Platform on AWS supports
+[AWS PrivateLink](https://platform.claude.com/docs/en/build-with-claude/claude-platform-on-aws#connect-through-aws-privatelink)
+from the customer's VPC. Private connectivity is often what gets a deployment
+approved, so check what the customer's platform offers before the security review.
+
+## Deploying into a customer's environment
+
+Some customers won't send data to your cloud. They want the service in their own
+account, calling Claude through their own platform contract. Plan for it from the
+first call:
+
+1. **Ship an image, not a repository.** Deliver the container image, the compose file
+   or Helm chart, and the runbook. Pin the image by digest, so what they run is what
+   you tested.
+2. **Configuration from the environment only.** Platform, region, model IDs, and
+   limits come from environment variables or their secret manager, never from the
+   image. `clients.py` is the pattern.
+3. **Their keys, their identities.** Use their cloud's workload identity (an IAM role,
+   or a Google service account) instead of long-lived keys where the platform allows
+   it. Never put a key in the image.
+4. **No phoning home.** Traces, logs, and metrics go to their observability stack.
+   Ask before you send anything to your own.
+5. **Upgrades are releases.** Version every image and give them release notes. They
+   will want to promote an upgrade through their own staging environment first.
+
+<Callout type="in-the-field">
+  Ask about the platform in the first technical call, not after the pilot. "We buy
+  everything through our AWS account" changes the client, the model IDs, the models
+  you can use in the EU, and the features you can promise. Finding that out after
+  you've built on a beta that their platform doesn't offer yet costs weeks.
+</Callout>
+
+<Callout type="interview-angle">
+  For "how would you deploy this for a bank?", start with what they'll require: data
+  stays in a region, no internet egress except the model endpoint, their identity
+  provider, and their logs. Then map those to the build: a container in their
+  account, Claude through the platform they buy from with a regional endpoint for a
+  model that supports it, workload identity, and an egress allowlist. Saying "check
+  which models that region serves" shows you've done it before.
+</Callout>
+
+<Exercise title="A deployment plan for a regulated customer" minutes={35}>
+  A UK insurer will pilot the claims assistant. Their requirements: processing stays
+  in the EU, no data leaves their cloud account except to the model, and they're
+  standardizing on Google Cloud. They'd like Anthropic to run the model service.
+
+  1. Which platform and client fit, and which settings do you need?
+  2. Add a `google` case to `make_client()` for it, and check the endpoint with
+     `where.py`.
+  3. The customer later asks whether the same plan would work on Bedrock with Sonnet
+     5.6. What do you answer?
+
+  <div slot="hint">
+    Google Cloud has two ways to buy Claude: Google managed (Vertex AI) and Anthropic
+    managed. Read the client settings table on the Anthropic-managed page. For step 3,
+    look at which prefixes Sonnet 5.6 takes on Bedrock.
+  </div>
+
+  <div slot="solution">
+
+  Claude Models on Google Cloud (Anthropic managed) fits "Google Cloud, run by
+  Anthropic". Its client is `AnthropicGoogleCloud`, which reads the project and
+  workspace from `ANTHROPIC_GOOGLE_CLOUD_PROJECT` and `ANTHROPIC_GOOGLE_CLOUD_WORKSPACE_ID`
+  and authenticates with Google credentials:
+
+  ```python title="clients.py (the new case)"
+          case "google":  # Google Cloud (Anthropic managed), with Google credentials and
+              # ANTHROPIC_GOOGLE_CLOUD_PROJECT and ANTHROPIC_GOOGLE_CLOUD_WORKSPACE_ID
+              return anthropic.AnthropicGoogleCloud()
+  ```
+
+  ```sh
+  CLAUDE_PLATFORM=google ANTHROPIC_GOOGLE_CLOUD_PROJECT=example-project \
+    ANTHROPIC_GOOGLE_CLOUD_WORKSPACE_ID=wrkspc_01Example uv run where.py
+  ```
+
+  ```txt
+  platform: google
+  endpoint: https://claude.googleapis.com/v1/projects/example-project/locations/global/workspaces/wrkspc_01Example/invoke/
+  model:    claude-sonnet-5-6
+  ```
+
+  Add `anthropic.AnthropicGoogleCloud` to the `Client` type too. The docs say to leave
+  the location at `global`, because it doesn't set where inference runs. So this
+  platform alone doesn't answer "processing stays in the EU". Check its data
+  residency options for the model you need, and compare them with Google managed
+  (Vertex AI), whose `eu` multi-region endpoint keeps processing in the EU. Write
+  down the answer you get, with its source and date, for the security review.
+
+  On Bedrock, Sonnet 5.6 has `global` and `us` profiles only, so an EU-only
+  deployment would need a model with an `eu` profile, such as Sonnet 5.5 or Haiku
+  5.5. Run your evals on that model before you agree to it.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- LLM services are ordinary services: containers for the API and the workers, chosen
+  with long calls and long-running workers in mind.
+- Build images from the lockfile, run as a non-root user with a read-only file
+  system, and add a health check.
+- The Messages API is the same on every platform. The client, authentication, and on
+  Bedrock the model ID differ, so keep that choice in one module.
+- Data residency depends on the platform and the exact model. Check which regions and
+  prefixes the model supports, and the retention terms, before you promise anything.
+- In a customer's environment, ship a pinned image, take all configuration from the
+  environment, use their identities, and send telemetry only to their stack.
+</KeyTakeaways>

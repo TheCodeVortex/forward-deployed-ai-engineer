@@ -1,0 +1,296 @@
+# Glossary terms. Each `id` is the anchor on /reference/glossary/ and the value for
+# <Term id="…">. Keep `short` to one or two sentences: it's what the tooltip shows
+# (max 220 characters). `long` is optional plain text for the glossary page.
+# Every id in `related` must exist: the glossary page fails the build otherwise.
+
+# The role and the work
+
+- id: fde
+  term: Forward Deployed Engineer (FDE)
+  short: An engineer who works directly with a customer to scope, build, and ship software in their environment, owning both the code and the relationship.
+  long: The title was made well known by Palantir. AI companies now use it for engineers who take LLM systems from idea to production inside customer organizations.
+  related: [poc, pilot, discovery]
+
+- id: discovery
+  term: Discovery
+  short: The first phase of an engagement, spent finding out what problem is worth solving, who has it, how it's handled today, and what data and systems are involved.
+  related: [scoping, success-metric]
+
+- id: scoping
+  term: Scoping
+  short: Agreeing what will be built, what's out of scope, what the assumptions are, and how success will be measured, before the build starts.
+  related: [discovery, success-metric]
+
+- id: success-metric
+  term: Success metric
+  short: A measurable target, agreed with the customer before building, that defines whether the project worked. For example, "70% of drafts sent with light edits".
+  related: [scoping, eval]
+
+- id: poc
+  term: Proof of concept (PoC)
+  short: A small, time-boxed build that shows a customer an idea can work on their data before they commit to a full project.
+  related: [fde, pilot]
+
+- id: pilot
+  term: Pilot
+  short: A limited release to real users, with measurement, that tests whether a system delivers value before a full rollout.
+  related: [poc, success-metric]
+
+- id: handoff
+  term: Handoff
+  short: The end of an engagement, when the customer's team takes ownership of the system, with documentation, runbooks, and training.
+  related: [fde]
+
+# Models and how they work
+
+- id: llm
+  term: Large language model (LLM)
+  short: A neural network trained on large amounts of text to predict the next token, which lets it generate and transform language.
+  related: [token, context-window]
+
+- id: token
+  term: Token
+  short: The unit a language model reads and writes, usually a word piece. Pricing, limits, and context windows are all measured in tokens.
+  related: [llm, context-window]
+
+- id: context-window
+  term: Context window
+  short: The maximum number of tokens a model can consider in one request, counting both your input and its output.
+  related: [token, long-context]
+
+- id: long-context
+  term: Long context
+  short: Putting large amounts of text, such as whole documents or long histories, directly into a request instead of retrieving pieces of it.
+  related: [context-window, rag]
+
+- id: hallucination
+  term: Hallucination
+  short: When a model states something false or unsupported as if it were true, such as a made-up citation, fact, or API.
+  related: [grounding]
+
+- id: grounding
+  term: Grounding
+  short: Tying a model's answer to supplied sources, such as retrieved documents or tool results, so claims can be checked against them.
+  related: [rag, citation, hallucination]
+
+- id: thinking
+  term: Thinking
+  short: Reasoning a model does before writing its answer. On current Claude models it adapts to the problem, is billed as output tokens, and can be returned as a summary.
+  related: [effort]
+
+- id: effort
+  term: Effort
+  short: A request setting (low to max) that controls how much work the model puts into a response, including how long it thinks, and so how many tokens it spends.
+  related: [thinking, token]
+
+- id: knowledge-cutoff
+  term: Knowledge cutoff
+  short: The date after which a model's training data ends. Anything later, like new APIs or prices, it doesn't know unless you provide it.
+  related: [grounding]
+
+- id: multimodal
+  term: Multimodal
+  short: Able to take more than one kind of input, such as text plus images or PDFs, in the same request.
+  related: [llm]
+
+- id: fine-tuning
+  term: Fine-tuning
+  short: Further training a model on your own examples. Slower and costlier to iterate on than prompting, retrieval, or tools, so it's rarely the first step.
+  related: [llm, rag]
+
+# The Claude API
+
+- id: messages-api
+  term: Messages API
+  short: The Claude API endpoint, POST /v1/messages, that takes a conversation and returns the next message. Tools, structured outputs, and streaming are all features of it.
+  related: [content-block, stop-reason]
+
+- id: content-block
+  term: Content block
+  short: One typed piece of a message's content, such as text, thinking, tool_use, or tool_result. A response's content is a list of them.
+  related: [messages-api]
+
+- id: stop-reason
+  term: Stop reason
+  short: The field in a response that says why the model stopped, such as end_turn, max_tokens, tool_use, or refusal. Check it before using the output.
+  related: [messages-api, refusal]
+
+- id: system-prompt
+  term: System prompt
+  short: Operator instructions sent in the request's system parameter, separate from the conversation, that set role, context, rules, and output format.
+  related: [messages-api, prompt-injection]
+
+- id: refusal
+  term: Refusal
+  short: A response where the model declines the request, signaled by stop_reason "refusal". Its content isn't an answer.
+  related: [stop-reason]
+
+- id: rate-limit
+  term: Rate limit
+  short: A cap on requests or tokens per minute for an organization and model. Going over it returns a 429 error.
+  related: [messages-api]
+
+- id: sse
+  term: Server-sent events (SSE)
+  short: A standard way for a server to push a stream of text events over one long-lived HTTP response. The Claude API uses it for streaming.
+  long: Each event has a type line and a data line. Unlike WebSockets, SSE only flows from server to client, which is all a streaming model response needs.
+  related: [ttft]
+
+- id: ttft
+  term: Time to first token (TTFT)
+  short: How long a user waits before the first piece of a model's answer appears. Streaming is the biggest lever on it.
+  related: [sse]
+
+- id: prompt-caching
+  term: Prompt caching
+  short: Reusing the processed form of a request's unchanged beginning across requests, which makes repeated context much cheaper and faster.
+  related: [system-prompt, token]
+
+- id: batch-processing
+  term: Batch processing
+  short: Sending many requests as one asynchronous job that completes later, at a lower price than individual requests.
+  related: [rate-limit]
+
+- id: structured-outputs
+  term: Structured outputs
+  short: Constraining a response to match a JSON schema, so code can parse it reliably.
+  related: [tool-use]
+
+# Tools and agents
+
+- id: tool-use
+  term: Tool use
+  short: Letting a model request calls to functions you define. Your code runs them and sends the results back for the model to use.
+  related: [agent, mcp]
+
+- id: agent
+  term: Agent
+  short: A system where the model decides which tools to call, and in what order, across several steps to reach a goal.
+  related: [tool-use, agent-loop, workflow]
+
+- id: agent-loop
+  term: Agent loop
+  short: 'The cycle an agent repeats: the model decides on an action, your code runs it, and the result goes back to the model, until the task is done or a limit is hit.'
+  related: [agent, tool-use]
+
+- id: workflow
+  term: Workflow
+  short: A system where your code fixes the sequence of model calls and steps. More predictable than an agent, and often the better choice.
+  related: [agent]
+
+- id: mcp
+  term: Model Context Protocol (MCP)
+  short: An open protocol for connecting models to tools and data through servers, so one integration works across many applications.
+  related: [tool-use, agent]
+
+- id: human-in-the-loop
+  term: Human-in-the-loop
+  short: A design where a person reviews or approves certain model outputs or actions before they take effect.
+  related: [agent, guardrail]
+
+- id: guardrail
+  term: Guardrail
+  short: A check or limit around a model, such as input filtering, output validation, or permission rules, that keeps it within safe behavior.
+  related: [human-in-the-loop, prompt-injection]
+
+# Retrieval
+
+- id: rag
+  term: Retrieval-augmented generation (RAG)
+  short: Retrieving relevant documents at request time and putting them in the prompt, so the model answers from your data instead of only its training.
+  related: [embedding, chunking, grounding]
+
+- id: embedding
+  term: Embedding
+  short: A list of numbers that represents the meaning of a piece of text, so similar texts end up close together and can be found by similarity search.
+  related: [vector-database, rag]
+
+- id: vector-database
+  term: Vector database
+  short: A database that stores embeddings and finds the nearest ones to a query quickly. Postgres with pgvector is a common choice.
+  related: [embedding, hybrid-search]
+
+- id: chunking
+  term: Chunking
+  short: Splitting documents into smaller passages before indexing, so retrieval can return just the relevant part.
+  related: [rag, embedding]
+
+- id: hybrid-search
+  term: Hybrid search
+  short: Combining keyword search, which matches exact terms, with vector search, which matches meaning, to retrieve better results than either alone.
+  related: [vector-database, reranking]
+
+- id: reranking
+  term: Reranking
+  short: Re-scoring an initial set of retrieved results with a more accurate model, and keeping only the best few.
+  related: [hybrid-search, rag]
+
+- id: citation
+  term: Citation
+  short: A pointer from part of an answer to the source passage that supports it, so readers and graders can check the claim.
+  related: [grounding, rag]
+
+# Quality and evals
+
+- id: eval
+  term: Eval
+  short: A repeatable test of an AI system's output quality on a set of cases, graded by code, a model, or people. The AI equivalent of a test suite.
+  related: [eval-set, llm-as-judge, regression-test]
+
+- id: eval-set
+  term: Eval set
+  short: The collection of inputs, and often expected outputs or grading criteria, that an eval runs on. Best built from real usage.
+  related: [eval]
+
+- id: llm-as-judge
+  term: LLM-as-judge
+  short: Using a model with a rubric to grade another model's outputs. Useful when code can't grade, but it must be checked against human ratings.
+  related: [eval, rubric]
+
+- id: rubric
+  term: Rubric
+  short: Written criteria that define what a good output looks like, used by human graders or an LLM judge.
+  related: [llm-as-judge]
+
+- id: regression-test
+  term: Regression test
+  short: Rerunning evals after a change to a prompt, model, or code to catch quality that got worse.
+  related: [eval]
+
+- id: red-teaming
+  term: Red-teaming
+  short: Deliberately attacking a system with adversarial inputs to find unsafe or unwanted behavior before users do.
+  related: [prompt-injection, jailbreak]
+
+# Security and compliance
+
+- id: prompt-injection
+  term: Prompt injection
+  short: An attack where text in the model's input, from a user, document, web page, or tool result, tries to override the operator's instructions.
+  long: 'Direct injection comes from the user. Indirect injection hides in content the system processes, such as an email or web page. Defenses are layered: separate trusted and untrusted text, limit what outputs can trigger, and test with attacks.'
+  related: [jailbreak, guardrail, system-prompt]
+
+- id: jailbreak
+  term: Jailbreak
+  short: An attempt to get a model to ignore its safety training or the operator's rules, usually through crafted prompts.
+  related: [prompt-injection, red-teaming]
+
+- id: pii
+  term: Personally identifiable information (PII)
+  short: Data that identifies a person, such as a name, email, address, or account number. It needs minimizing, protection, and limited retention.
+  related: [data-residency]
+
+- id: data-residency
+  term: Data residency
+  short: A requirement that data is stored or processed in a specific country or region, common in regulated industries and the public sector.
+  related: [pii, soc-2]
+
+- id: soc-2
+  term: SOC 2
+  short: An audit standard for how a service provider protects customer data. Enterprise customers often require a vendor's SOC 2 report.
+  related: [data-residency]
+
+- id: least-privilege
+  term: Least privilege
+  short: Giving a person, service, or tool only the access it needs for its task, and nothing more.
+  related: [guardrail]

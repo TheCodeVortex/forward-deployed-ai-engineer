@@ -1,0 +1,33 @@
+questions:
+  - prompt: Why does the Dockerfile run the service as a non-root user on a read-only filesystem?
+    options:
+      - It makes the image smaller
+      - A compromised process can't write into the image or act as root, which is what a security review checks first
+      - Python runs faster without root
+      - Docker Compose requires it
+    answer: 1
+    explanation: The hardening limits what an attacker can do after getting in. A health check, a locked dependency install, and no secrets in the image are on the same checklist.
+  - prompt: A customer in Frankfurt wants Claude Sonnet 5.6 through Amazon Bedrock with inference kept in the EU. What does clients.py tell them?
+    options:
+      - Use the eu inference profile, eu.anthropic.claude-sonnet-5-6
+      - Use the bedrock-mantle endpoint in eu-central-1
+      - Any region works, because Bedrock always runs inference where the endpoint is
+      - Claude Sonnet 5.6 has no eu inference profile on Bedrock, only global and us, so it stops with an error
+    answer: 3
+    explanation: The endpoint region is not where inference runs. Check which inference profiles the model has before promising a residency guarantee, and fail loudly when the one asked for doesn't exist.
+  - prompt: What should change when the same service moves from the Claude API to a customer's Google Cloud project?
+    options:
+      - Environment variables that pick the client and its project, with the rest of the code unchanged
+      - The prompts, because each platform needs its own prompt format
+      - The queue and the worker, because Google Cloud needs a different job format
+      - Nothing, because every platform reads ANTHROPIC_API_KEY
+    answer: 0
+    explanation: One function builds the client from the environment, so the platform is configuration. Model IDs and features can still differ by platform, which is why the page checks availability first.
+  - prompt: The customer's network team asks what the service needs to reach. What do you tell them?
+    options:
+      - Unrestricted outbound internet access
+      - A list of every Anthropic IP address, refreshed daily
+      - Outbound HTTPS to one host, the API or the platform endpoint, through their proxy if they use one
+      - An inbound port open to Anthropic's servers
+    answer: 2
+    explanation: The service only calls out, to one endpoint. Naming that host, and private connectivity where the platform offers it, is what lets the network team approve it.

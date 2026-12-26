@@ -1,0 +1,354 @@
+---
+title: Limits and failure modes
+description: Where models go wrong, including hallucination, outdated knowledge, and overconfidence, and how to design around each.
+type: lesson
+status: complete
+level: beginner
+estimatedTime: 40
+prerequisites:
+  - llm-fundamentals/how-llms-work/sampling-and-temperature
+objectives:
+  - Name the common failure modes of LLMs and why each happens
+  - Spot them in real outputs
+  - Choose a mitigation for each, in the prompt, in code, or in the process
+  - Measure how often each failure happens on a real task
+tags: [llm-fundamentals, hallucination, reliability, evals]
+lastUpdated: 2026-12-25
+lastVerified: 2026-12-25
+sources:
+  - label: Reduce hallucinations
+    url: https://platform.claude.com/docs/en/test-and-evaluate/strengthen-guardrails/reduce-hallucinations
+  - label: Refusals and fallback
+    url: https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback
+  - label: Models overview (training cutoffs)
+    url: https://platform.claude.com/docs/en/about-claude/models/overview
+  - label: Citations
+    url: https://platform.claude.com/docs/en/build-with-claude/citations
+sidebar:
+  order: 5
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz, Term } from '~/components/mdx';
+
+Every model fails sometimes. A demo hides that; a deployment can't. Customers will
+judge your system by its worst answers, so you need to know the ways models go
+wrong, recognize each one when you see it, and have a mitigation ready. This lesson
+is that catalog.
+
+## Hallucination
+
+A <Term id="hallucination" /> is a confident statement that isn't true: an invented
+policy clause, an order number that doesn't exist, a library function with a
+plausible name. It happens because a model generates likely text, not verified
+text. When it doesn't know, the most likely continuation can still be a fluent,
+specific answer.
+
+Hallucinations cluster in predictable places:
+
+- **Specifics**: numbers, dates, names, ids, quotes, and URLs.
+- **Questions the model can't answer from what it has**, such as a customer's
+  internal policy it has never seen.
+- **Long answers**, where one invented detail hides among correct ones.
+
+The fix is <Term id="grounding" />: give the model the source material, tell it to
+answer only from that material, and let it say "I don't know." Then check the output
+in code. For example, if the model quotes a document, you can confirm that every
+quote is actually in it:
+
+```python title="check_quotes.py"
+"""Flag quotes in a model's answer that don't appear in the source document."""
+
+import re
+
+QUOTE = re.compile(r"[\"“]([^\"”]+)[\"”]")
+
+
+def normalize(text: str) -> str:
+    return " ".join(text.split()).casefold()
+
+
+def unsupported_quotes(answer: str, source: str) -> list[str]:
+    """Return every quoted passage in the answer that isn't in the source, word for word."""
+    haystack = normalize(source)
+    return [q for q in QUOTE.findall(answer) if normalize(q) not in haystack]
+
+
+if __name__ == "__main__":
+    policy = """Refunds are available within 30 days of purchase for annual plans.
+    Monthly plans can be cancelled at any time, and are not refunded
+    for the current billing period."""
+
+    answer = (
+        'Yes. The policy says "Refunds are available within 30 days of purchase for '
+        'annual plans" and "monthly plans are refunded pro rata."'
+    )
+
+    for quote in unsupported_quotes(answer, policy):
+        print(f"Not in the source: {quote!r}")
+```
+
+```sh
+uv run check_quotes.py
+```
+
+```text
+Not in the source: 'monthly plans are refunded pro rata.'
+```
+
+The first quote is real. The second is invented, and it would have told a customer
+they're owed a refund. A check like this costs nothing to run on every answer. With
+the [Citations](https://platform.claude.com/docs/en/build-with-claude/citations)
+feature, the API returns references to the exact passages the answer is based on,
+which makes this kind of check simpler still. [Track 5](/rag/) builds on both.
+
+## Outdated knowledge
+
+A model knows what was in its training data, up to its
+<Term id="knowledge-cutoff">knowledge cutoff</Term>, and nothing after. It won't
+know this month's prices, last week's release, or a policy that changed yesterday.
+Worse, it won't always know that it doesn't know, and may answer with old facts as
+if they were current.
+
+- **Put current facts in the context.** Prices, product details, and policies come
+  from your systems, not from the model's memory.
+- **Give it today's date** when dates matter, for example "Today is 2026-12-25."
+- **Use tools** for anything live, such as order status or stock levels.
+  [Track 6](/agents/) covers tools.
+
+Each model's training cutoff is listed in the models overview linked in the sources.
+
+## Overconfidence
+
+Models often sound equally sure whether they're right or wrong. Asking the model
+"how confident are you?" doesn't fix this: its stated confidence is itself generated
+text.
+
+- **Allow "I don't know"** explicitly, and give it a structured form, such as a
+  `needs_review` field, that your code acts on.
+- **Measure agreement** across repeated runs, as in
+  [Sampling and variability](/llm-fundamentals/how-llms-work/sampling-and-temperature/).
+  Disagreement is a far better signal than self-reported confidence.
+- **Route by stakes.** A wrong FAQ answer is cheap; a wrong refund decision is not.
+  Put <Term id="human-in-the-loop" /> review where mistakes are expensive.
+
+## Instruction drift
+
+The model follows most of your instructions, but not all, and not always: it adds
+a greeting you told it to skip, answers in English to a French ticket, or slips out
+of the required format on long inputs. Drift grows with longer prompts, many
+competing rules, and long conversations.
+
+- **Make rules explicit and few.** Contradictory or buried rules are the usual cause.
+- **Constrain the format in the API**, not just the prompt: with
+  <Term id="structured-outputs" />, the answer always matches your schema.
+- **Check rules in code** where you can: language detection, length, required
+  fields, forbidden phrases.
+
+## Refusals and truncation
+
+Two failures show up in the response metadata rather than the text:
+
+- **Refusals.** The model may decline a request, and safety classifiers can decline
+  some requests on their own, including benign ones that look like something
+  harmful. The response has `stop_reason: "refusal"`. With server-side fallbacks
+  enabled, a declined request can be retried automatically on another model.
+- **Truncation.** The answer was cut off: `stop_reason` is `max_tokens` when it hit
+  your limit, or `model_context_window_exceeded` when the context window filled up.
+
+The text of a refused or truncated response can look like an ordinary answer, so
+check `stop_reason` before you use it:
+
+```python title="safe_reply.py"
+"""Get a reply, and handle the stop reasons that mean the answer is incomplete."""
+
+import anthropic
+from anthropic.types.beta import BetaRefusalStopDetails
+
+client = anthropic.Anthropic()
+
+
+class IncompleteReply(Exception):
+    pass
+
+
+def reply(question: str) -> str:
+    response = client.beta.messages.create(
+        model="claude-opus-5-6",
+        max_tokens=2_000,
+        output_config={"effort": "low"},
+        betas=["server-side-fallback-2026-07-01"],
+        fallbacks="default",  # retry on a fallback model if this one declines
+        messages=[{"role": "user", "content": question}],
+    )
+    match response.stop_reason:
+        case "end_turn" | "stop_sequence":
+            return "".join(b.text for b in response.content if b.type == "text")
+        case "max_tokens":
+            raise IncompleteReply("cut off at max_tokens; raise it, or ask for less")
+        case "model_context_window_exceeded":
+            raise IncompleteReply("ran out of context window while writing")
+        case "refusal":
+            details = response.stop_details
+            category = details.category if isinstance(details, BetaRefusalStopDetails) else None
+            raise IncompleteReply(f"declined (category: {category})")
+        case other:
+            raise IncompleteReply(f"unexpected stop reason: {other}")
+
+
+if __name__ == "__main__":
+    try:
+        print(reply("In two sentences, what is a knowledge cutoff?"))
+    except IncompleteReply as exc:
+        print(f"No usable answer: {exc}")
+```
+
+```sh
+uv add anthropic
+uv run safe_reply.py
+```
+
+The request turns on server-side fallbacks with `fallbacks="default"` and its beta
+flag, which routes a declined request to a suitable fallback model, so the code
+only sees a refusal if that also declines. Authenticate with `ant auth login` or
+`ANTHROPIC_API_KEY`, as in
+[Secrets and configuration](/foundations/data-and-infrastructure/secrets-and-configuration/).
+
+## Mitigations at a glance
+
+| Failure | Prompt | Code | Process |
+| --- | --- | --- | --- |
+| Hallucination | Provide sources; answer only from them; allow "I don't know" | Check quotes, ids, and numbers against the source | Spot-check samples; review high-stakes answers |
+| Outdated knowledge | Put current facts and today's date in the context | Fetch live data with tools | Keep source documents up to date |
+| Overconfidence | Give "unsure" a structured field | Vote across runs; route on disagreement | Human review where mistakes are expensive |
+| Instruction drift | Fewer, clearer rules; examples | Structured outputs; validate rules | Regression tests on known cases |
+| Refusal | Explain the legitimate purpose | Check `stop_reason`; enable fallbacks | Track refusal rates per route |
+| Truncation | Ask for shorter output | Check `stop_reason`; raise `max_tokens`; stream | Alert on truncation rates |
+
+<Callout type="in-the-field">
+  Early in a project, customers often ask, "Does it hallucinate?" The useful answer is
+  a number on their data: "On 200 real tickets, 3 answers had an unsupported claim,
+  all caught by the quote check." That turns a fear into a measured, managed risk.
+  The exercise below shows how to get that number.
+</Callout>
+
+<Callout type="interview-angle">
+  Asked how you'd reduce hallucinations, give layers: ground the model in sources,
+  constrain the output, verify claims in code, and review by stakes. Then say how
+  you'd measure the rate before and after. "A better prompt" on its own is a weak
+  answer.
+</Callout>
+
+<Exercise title="Catalog failures in 50 outputs" minutes={45}>
+  Take one task you care about, such as answering support tickets from a help-center
+  article. Then:
+
+  1. Run it on 50 real or realistic inputs, and save each output.
+  2. Review every output and label its failures, if any, from this list:
+     `hallucination`, `outdated`, `overconfident`, `instruction_drift`, `refusal`,
+     `truncated`, `format`. One output can have several.
+  3. Write the labels to a JSONL file, one line per output, and write a script that
+     reports the failure rate for each mode, with one example id for each.
+  4. Pick the most common failure, apply one mitigation from the table, rerun the
+     50 inputs, and compare.
+
+  <div slot="hint">
+    A line per output such as `{"id": "t02", "failures": ["hallucination"], "note": "..."}`
+    is enough. Reject labels that aren't on the list, so typos don't split one mode
+    into two. `collections.Counter` does the counting.
+  </div>
+
+  <div slot="solution">
+
+  ```python title="tally.py"
+  """Summarize a labeled review of model outputs: one JSON object per line."""
+
+  import json
+  import sys
+  from collections import Counter
+  from pathlib import Path
+
+  MODES = {
+      "hallucination",
+      "outdated",
+      "overconfident",
+      "instruction_drift",
+      "refusal",
+      "truncated",
+      "format",
+  }
+
+
+  def main(path: Path) -> None:
+      rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
+      counts: Counter[str] = Counter()
+      examples: dict[str, str] = {}
+      failed = 0
+      for row in rows:
+          labels = row.get("failures", [])
+          unknown = set(labels) - MODES
+          if unknown:
+              sys.exit(f"{row['id']}: unknown label(s) {sorted(unknown)}")
+          failed += bool(labels)
+          for label in labels:
+              counts[label] += 1
+              examples.setdefault(label, row["id"])
+
+      print(f"{len(rows)} outputs, {failed} with at least one failure ({failed / len(rows):.0%})\n")
+      for label, n in counts.most_common():
+          print(f"{label:<18}{n:>3}  {n / len(rows):>4.0%}   e.g. {examples[label]}")
+
+
+  if __name__ == "__main__":
+      main(Path(sys.argv[1] if len(sys.argv) > 1 else "review.jsonl"))
+  ```
+
+  A few lines of `review.jsonl` to test it with:
+
+  ```json title="review.jsonl"
+  {"id": "t01", "failures": []}
+  {"id": "t02", "failures": ["hallucination"], "note": "Quoted a refund clause the policy doesn't have"}
+  {"id": "t03", "failures": []}
+  {"id": "t04", "failures": ["outdated"], "note": "Gave last year's price"}
+  {"id": "t05", "failures": ["format", "instruction_drift"], "note": "Added a greeting; JSON wrapped in prose"}
+  {"id": "t06", "failures": []}
+  {"id": "t07", "failures": ["hallucination", "overconfident"], "note": "Invented an order number and stated it as fact"}
+  {"id": "t08", "failures": []}
+  {"id": "t09", "failures": ["instruction_drift"], "note": "Answered in English to a French ticket"}
+  {"id": "t10", "failures": []}
+  ```
+
+  ```sh
+  uv run tally.py review.jsonl
+  ```
+
+  ```text
+  10 outputs, 5 with at least one failure (50%)
+
+  hallucination       2   20%   e.g. t02
+  instruction_drift   2   20%   e.g. t05
+  outdated            1   10%   e.g. t04
+  format              1   10%   e.g. t05
+  overconfident       1   10%   e.g. t07
+  ```
+
+  Labeling is the real work, and the most valuable part. While labeling, you'll
+  notice which failures matter to the customer and which are cosmetic. That's the
+  start of an <Term id="eval" />. Keep the file: the same 50 labeled inputs become
+  your first regression set, and you'll reuse them in [Track 7](/evals/).
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Hallucinations are fluent, specific, and wrong. They cluster in numbers, names,
+  quotes, and questions the model can't answer from its context.
+- Ground the model in sources, allow "I don't know", and verify specifics in code.
+- Models don't know anything after their training cutoff. Put current facts, dates,
+  and live data in the context.
+- Stated confidence isn't evidence. Use agreement across runs and route by stakes.
+- Check `stop_reason` on every response: refused and truncated answers can look like
+  normal ones. Measure each failure mode's rate on real data before and after you
+  fix it.
+</KeyTakeaways>

@@ -1,0 +1,33 @@
+questions:
+  - prompt: An agent sets allowed_tools to Read, Glob, and Grep, and nothing else. What can it still do?
+    options:
+      - Nothing outside those three tools
+      - Use other default tools such as Bash, if the permission mode allows them; allowed_tools approves but doesn't restrict
+      - Only read files in the current folder
+      - Use any MCP tool but no built-in tools
+    answer: 1
+    explanation: allowed_tools auto-approves the tools it lists. To limit which tools exist at all, set tools, and use permission_mode dontAsk to deny anything else.
+  - prompt: You point an agent at a customer's repository. Why set setting_sources to an empty list?
+    options:
+      - It makes the agent faster
+      - It turns off the agent's built-in tools
+      - The SDK otherwise loads settings and CLAUDE.md files, so text in the repository would become part of the agent's instructions
+      - It's required for dontAsk mode
+    answer: 2
+    explanation: By default the SDK loads user, project, and local settings like Claude Code. For folders you didn't write, ignore them.
+  - prompt: A run hits max_turns. What does the Python SDK do?
+    options:
+      - Yields the ResultMessage with subtype error_max_turns, then raises ResultError
+      - Silently returns the last text block
+      - Keeps going until the budget runs out
+      - Deletes the session
+    answer: 0
+    explanation: Catch ResultError around the loop, and log the subtype so you can tell budget stops from real failures.
+  - prompt: A customer needs a long-running agent with a sandboxed shell, and doesn't want to host a harness. Their data isn't subject to zero data retention. What fits best?
+    options:
+      - A Messages API loop with a custom bash tool
+      - The Agent SDK on a laptop
+      - A single API call with a long prompt
+      - Managed Agents, where Anthropic hosts the loop and a container per session
+    answer: 3
+    explanation: Managed Agents is built for long-running, asynchronous work without hosting. It's in beta, bills session runtime, and isn't currently eligible for zero data retention, which is why the question rules that out.

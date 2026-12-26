@@ -1,0 +1,285 @@
+---
+title: Sales-ops copilot
+description: An end-to-end engagement at a software company, building a copilot that prepares account briefs and proposes CRM updates for approval. Read-only tools through MCP, one write that only proposes, autonomy granted field by field from measured approval rates, and impact measured against a comparison group.
+type: case-study
+status: complete
+level: intermediate
+estimatedTime: 35
+prerequisites:
+  - agents/model-context-protocol/mcp-concepts
+  - agents/claude-agent-sdk/human-in-the-loop
+  - evals/eval-operations/measuring-business-impact
+objectives:
+  - Follow an agent project from discovery to production
+  - See how tools, MCP, and approvals were designed
+  - Learn how the business impact was measured
+tags: [case-studies, agents, mcp, approvals]
+lastUpdated: 2026-12-26
+sidebar:
+  order: 4
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz } from '~/components/mdx';
+
+<Callout type="note" title="A fictional engagement">
+Example Analytics is fictional, and this engagement is a composite of common FDE
+projects. Every number in it is simulated, including the outputs of the scripts.
+</Callout>
+
+The analysis script is in the `sales-ops-copilot` folder of
+[fde-case-studies.zip](/downloads/fde-case-studies.zip). It needs only the standard
+library.
+
+## The customer and the problem
+
+Example Analytics sells analytics software to mid-sized companies. Its 60 account
+executives each have five to eight customer calls a day. Before a call, they piece
+together the account from the CRM, the support desk, and product usage dashboards.
+After it, they're supposed to update the CRM, and mostly don't.
+
+Two people brought the FDE in, for different reasons. Marta, head of sales
+operations, couldn't trust the forecast because the CRM was weeks out of date. The
+sales VP wanted account executives to spend less time preparing and more time
+selling. The project had to serve both.
+
+## Workflows and data
+
+Shadowing six account executives for a day each gave the shape of the work:
+
+- **Preparing for a call** took 15 to 25 minutes, mostly switching between three
+  systems. The questions were the same every time: what did they buy, how much are
+  they using, what's open with support, what did we last agree?
+- **Updating the CRM** took about 10 minutes when it happened. Next steps were
+  updated after about a third of calls, close dates rarely until the quarter's end.
+- **The data was messier than the dashboards.** Product usage had two numbers,
+  licensed seats and active users, and people mixed them up.
+
+The scope became two jobs. Before a call, a brief: one screen, built from the three
+systems. After a call, proposed CRM updates from the account executive's notes, each
+one approved, edited, or rejected in the CRM sidebar.
+
+## Tools and integration
+
+The copilot is an agent, because the brief needs different lookups for different
+accounts: a renewal call needs contract dates and usage trends, a support escalation
+needs ticket history. It reaches each system through an
+[MCP server](/agents/model-context-protocol/mcp-concepts/):
+
+| Server | Tools | Access |
+| --- | --- | --- |
+| CRM | Account, contacts, opportunities, activity history | Read only |
+| Support desk | Open and recent tickets for an account | Read only |
+| Usage warehouse | Seats, active users, feature usage by month | Read only |
+| Copilot | `propose_crm_update` | Creates a pending proposal; can't write to the CRM |
+
+The design choice that mattered most: the agent can't change the CRM. Its only write
+creates a proposal that a person approves, so a wrong tool call costs a click to
+reject, not a corrupted forecast. Each server uses a service account scoped to what
+it reads, following [least privilege](/security/data-and-compliance/access-control/).
+
+The usage confusion became a [tool design](/agents/agent-fundamentals/tool-design/)
+fix. The usage tool returns `licensed_seats` and `active_users_30d` with descriptions
+that say exactly what each one means, and the brief always shows both side by side.
+
+## Approvals and guardrails
+
+Support tickets contain text written by customers, and that text reaches the model.
+The team treated it as untrusted, following
+[prompt injection](/security/threats/prompt-injection/) and
+[MCP security](/agents/model-context-protocol/mcp-security/): ticket text is marked as
+customer content in the prompt, and because the agent can only read and propose, a
+hostile instruction in a ticket can't do anything an account executive doesn't
+approve.
+
+Approval is the guardrail, but approving everything forever is a tax on the people
+the copilot is meant to help. So autonomy was earned per field, from the approval
+data, with [the person in the loop](/agents/claude-agent-sdk/human-in-the-loop/)
+where it matters most:
+
+```sh
+uv run simulate_proposals.py
+uv run approvals.py proposals_month1.csv
+```
+
+Simulated data:
+
+```txt wrap=false
+proposals_month1.csv: 2,900 proposed updates
+
+field            n   as is  edited  rejected  as is, low  decision
+next_step      900     89%      9%        2%       87.0%  keep approval
+contacts       600     97%      2%        1%       95.1%  apply without approval
+close_date     500     70%     21%        9%       66.0%  keep approval (forecast field)
+stage          400     76%     16%        8%       71.3%  keep approval (forecast field)
+amount         300     52%     34%       14%       46.4%  keep approval (forecast field)
+competitor     200     36%     20%       44%       30.1%  drop the field
+```
+
+```python title="sales-ops-copilot/approvals.py"
+"""Decide, field by field, how much the copilot may do on its own.
+
+  uv run approvals.py proposals_month1.csv
+A field can be applied without approval only if the low end of its approved-as-is
+interval is at least 95%, and it isn't a field the forecast depends on. A field that
+gets rejected 30% of the time or more is doing harm, and is better dropped.
+"""
+
+import csv
+import math
+import sys
+from collections import Counter, defaultdict
+
+AUTO = 0.95
+DROP = 0.30
+FORECAST = {"amount", "stage", "close_date"}  # always approved by a person
+
+
+def wilson_low(hits: int, n: int, z: float = 1.96) -> float:
+    p = hits / n
+    centre = (p + z * z / (2 * n)) / (1 + z * z / n)
+    half = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / (1 + z * z / n)
+    return centre - half
+
+
+def main(path: str) -> None:
+    outcomes: dict[str, Counter[str]] = defaultdict(Counter)
+    with open(path, encoding="utf-8", newline="") as f:
+        for r in csv.DictReader(f):
+            outcomes[r["field"]][r["outcome"]] += 1
+    total = sum(sum(c.values()) for c in outcomes.values())
+    print(f"{path}: {total:,} proposed updates\n")
+    print(
+        f"{'field':<12}{'n':>6}{'as is':>8}{'edited':>8}"
+        f"{'rejected':>10}{'as is, low':>12}  decision"
+    )
+    for field, c in sorted(outcomes.items(), key=lambda kv: -sum(kv[1].values())):
+        n = sum(c.values())
+        low = wilson_low(c["approved"], n)
+        if c["rejected"] / n >= DROP:
+            decision = "drop the field"
+        elif field in FORECAST:
+            decision = "keep approval (forecast field)"
+        elif low >= AUTO:
+            decision = "apply without approval"
+        else:
+            decision = "keep approval"
+        print(
+            f"{field:<12}{n:>6}{c['approved'] / n:>8.0%}{c['edited'] / n:>8.0%}"
+            f"{c['rejected'] / n:>10.0%}{low:>12.1%}  {decision}"
+        )
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])
+```
+
+Three rules turn the numbers into decisions. A field goes to auto-apply only if the
+low end of its as-is interval is at least 95%. The three fields the forecast depends
+on always keep a person's approval, whatever their numbers. A field rejected 30% of
+the time or more is dropped. After month 1:
+
+- **Contacts** clear the bar: adding the people who were on the call is almost always
+  right.
+- **Competitor** was dropped. Account executives rejected 44% of the proposals; the
+  copilot inferred competitors from passing mentions in the notes, and the CRM field
+  drives the competitive analysis Marta reports.
+- **Next steps and close dates** were edited often enough to change the prompt: the
+  edits showed the copilot was writing next steps as summaries ("discussed renewal")
+  instead of actions with dates ("send renewal quote by 12 May").
+
+## Pilot, impact, and rollout
+
+The pilot ran for eight weeks with 20 account executives, while the other 40 worked
+as before. Comparing the two groups over the same weeks, rather than the pilot
+group before and after, kept the quarter's end from flattering the results, as
+[Measuring business impact](/evals/eval-operations/measuring-business-impact/)
+describes.
+
+- **Preparation time** fell from a median of 18 minutes per call to 6, measured from
+  the time between opening an account and the call starting.
+- **Next steps updated within a day of the call** rose from 34% of calls to 81% in the
+  pilot group, against no change in the comparison group.
+- **Forecast changes in the last week of the quarter** were smaller for the pilot
+  group's opportunities, which is the number Marta cared about.
+
+The rollout to all 60 went in two waves, with the pilot account executives showing
+their teams how they use the brief.
+
+## What we'd do differently
+
+- **One screen, from the start.** The first brief was two pages long. Account
+  executives read the first five lines and closed it. The one-screen version was
+  built in week four; it should have been the first design.
+- **Define the data before the demo.** In an early demo, the brief suggested an
+  upsell from "low usage" that was actually seats licensed but not yet assigned. The
+  account executive repeated it to the customer. Writing down what each usage number
+  means took an hour and should have happened in discovery.
+- **Don't propose what people don't own.** The competitor field belonged to Marta's
+  analysis, not to the account executive's notes. Asking who owns each field would
+  have dropped it before it was built.
+
+<Callout type="interview-angle">
+  For "how do you give an agent write access safely?", say: give it read-only tools
+  and one write that only creates a proposal a person approves; treat customer text as
+  untrusted; then earn autonomy field by field from measured approval rates, keeping
+  approval on anything high-stakes, and dropping fields people keep rejecting.
+</Callout>
+
+<Exercise title="Which fields can apply themselves?" minutes={20}>
+Month 2 used the new prompt. The sales VP wants as many fields as possible to apply
+without approval. Run the report for month 2 and decide for each field.
+
+```sh
+uv run approvals.py proposals_month2.csv
+```
+
+  <div slot="hint">
+
+  Look closely at next steps: how far is it from the bar? Could you combine months 1
+  and 2 to get a bigger sample?
+
+  </div>
+
+  <div slot="solution">
+
+  ```txt wrap=false
+  proposals_month2.csv: 2,850 proposed updates
+
+  field            n   as is  edited  rejected  as is, low  decision
+  next_step      950     96%      3%        1%       94.9%  keep approval
+  contacts       650     98%      1%        0%       97.2%  apply without approval
+  close_date     520     84%     10%        5%       80.8%  keep approval (forecast field)
+  stage          420     83%     10%        6%       79.5%  keep approval (forecast field)
+  amount         310     64%     28%        7%       58.7%  keep approval (forecast field)
+  ```
+
+  - **Contacts:** apply without approval, confirmed in both months. Keep a weekly
+    sample of 50 for the account executives to check, so the rate stays measured.
+  - **Next steps:** keep approval one more month. 96% as is is excellent, but the low
+    end is 94.9%, just under the bar. Don't combine it with month 1: that was a
+    different prompt, and mixing them would measure neither. Another month of 950
+    proposals at this rate should clear it, if the rate holds.
+  - **Stage, close date, amount:** keep approval. They feed the forecast, so the rule
+    holds however good the numbers get. They have improved, though: tell the VP the
+    approvals now take a click most of the time.
+  - **Amount** still gets edited 28% of the time. Read a sample of the edits: if the
+    copilot proposes amounts from calls where no amount was discussed, propose it
+    only when the notes contain one.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Shadow the work first; the brief and the CRM updates came from what people actually
+  did, and the data problems showed up there.
+- Use an agent when the lookups vary by case; reach each system through a read-only
+  MCP server.
+- Make the only write a proposal a person approves, and treat customer text as
+  untrusted.
+- Earn autonomy per field from approval rates and their intervals; keep approval on
+  high-stakes fields, and drop fields people keep rejecting.
+- Measure impact against a comparison group over the same weeks, not before and
+  after.
+</KeyTakeaways>

@@ -1,0 +1,351 @@
+---
+title: Retries, rate limits, and idempotency
+description: Make integration calls that survive failures, with retries only when they're safe, exponential backoff with jitter, client-side throttling, and idempotency keys so a retry never acts twice.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 45
+prerequisites:
+  - foundations/apis-and-integration/http-and-rest
+objectives:
+  - Decide which failures are safe to retry
+  - Retry with exponential backoff, jitter, and a limit
+  - Stay under rate limits with client-side throttling
+  - Use idempotency keys so retries never act twice
+tags: [foundations, reliability, apis, integration]
+lastUpdated: 2026-12-25
+lastVerified: 2026-12-25
+sources:
+  - label: Timeouts, retries, and backoff with jitter (AWS Builders' Library)
+    url: https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/
+  - label: The Idempotency-Key HTTP header (IETF draft)
+    url: https://datatracker.ietf.org/doc/draft-ietf-httpapi-idempotency-key-header/
+  - label: Retry-After (RFC 9110)
+    url: https://www.rfc-editor.org/rfc/rfc9110#field.retry-after
+sidebar:
+  order: 4
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz } from '~/components/mdx';
+
+Networks drop connections. APIs return `503` during deploys. Rate limits kick in when
+a backfill runs faster than expected. In a demo you can click "try again". In
+production, your code has to decide what to do, thousands of times a day, without
+making things worse.
+
+The decision has three parts: **whether** to retry, **when** to retry, and how to
+make sure a retry doesn't do the work **twice**.
+
+## Which failures to retry
+
+Retry when a second attempt has a real chance of succeeding **and** can't cause harm:
+
+| Failure | Retry? | Why |
+| ------- | ------ | --- |
+| Connection refused, DNS failure, TLS error before sending | Yes | The request never reached the server |
+| `429 Too Many Requests` | Yes, after `Retry-After` | It'll work once you slow down |
+| `502`, `503`, `504` | Yes | Temporary trouble on their side, or in between |
+| `500 Internal Server Error` | Usually, a few times | Often temporary, sometimes a bug that will fail every time |
+| Read timeout (no response) | **Only if the request is idempotent** | The server may have done the work, and the response got lost |
+| `400`, `401`, `403`, `404`, `422` | No | The request is wrong. It'll fail the same way again |
+
+The read timeout is the dangerous one. You sent `POST /refunds`, the connection
+dropped, and you don't know whether the refund happened. Retrying blindly may refund
+twice. Not retrying may refund zero times. Idempotency keys, later in this lesson,
+are how you get out of that bind.
+
+<Callout type="note" title="Check before you build">
+  Many official SDKs already retry for you, including the Anthropic SDK (see
+  [Errors and rate limits](/claude-api/api-essentials/errors-and-rate-limits/)).
+  Configure their retries instead of wrapping them in your own loop, which multiplies
+  the attempts. Write your own retry logic for clients that don't have it, like a
+  customer's internal API.
+</Callout>
+
+## Backoff, jitter, and limits
+
+Retrying immediately hits a struggling server again while it's still struggling.
+Wait longer after each failure: **exponential backoff**. And if a thousand clients
+all failed at the same moment, they'll all retry at the same moment too, unless you
+add randomness: **jitter**.
+
+```python title="backoff.py"
+import random
+
+
+def backoff_delay(attempt: int, base: float = 0.5, cap: float = 30.0) -> float:
+    """Full jitter: a random wait between 0 and the exponential ceiling."""
+    return random.uniform(0, min(cap, base * 2**attempt))  # noqa: S311 (not for security)
+
+
+for attempt in range(6):
+    ceiling = min(30.0, 0.5 * 2**attempt)
+    print(f"attempt {attempt}: wait up to {ceiling:>4}s, e.g. {backoff_delay(attempt):.2f}s")
+```
+
+```text
+attempt 0: wait up to  0.5s, e.g. 0.31s
+attempt 1: wait up to  1.0s, e.g. 0.18s
+attempt 2: wait up to  2.0s, e.g. 1.64s
+attempt 3: wait up to  4.0s, e.g. 2.91s
+attempt 4: wait up to  8.0s, e.g. 0.77s
+attempt 5: wait up to 16.0s, e.g. 9.40s
+```
+
+Your numbers will differ: that's the point. "Full jitter", picking anywhere between 0
+and the ceiling, spreads retries out the most, and the AWS analysis in the sources
+shows it puts the least total load on a recovering server.
+
+Then put limits on it:
+
+- **Honor `Retry-After`.** When the server says how long to wait, wait that long
+  instead of your own guess.
+- **Cap the attempts**, usually at 3 to 5. After that, fail clearly and let a person
+  or a later job pick it up.
+- **Set a deadline for the whole operation**, not just each attempt. Five retries of
+  a 30-second timeout is three minutes, which is too long for anyone waiting on a
+  page.
+- **Watch the retry rate.** If more than a few percent of calls are retries, something
+  is wrong upstream, and retrying harder only adds load. Some teams enforce a **retry
+  budget**: once retries exceed, say, 10% of recent requests, stop retrying until
+  things recover.
+
+<Callout type="warning" title="Retry storms">
+  Retries at every layer multiply. If your service retries 3 times, the gateway in
+  front of it retries 3 times, and the client retries 3 times, one failing request
+  becomes 27 requests at the worst possible moment. Retry in **one** layer, usually
+  the one closest to the failing call.
+</Callout>
+
+## Rate limits and throttling
+
+Waiting for `429`s and backing off works, but it's better not to hit the limit in the
+first place. If an API allows 10 requests per second, throttle yourself to stay under
+it. A **token bucket** is the standard way: tokens drip into a bucket at a fixed rate,
+and each request takes one. Bursts are allowed up to the bucket's size, and the
+long-run rate never exceeds the drip rate.
+
+```python title="throttle.py"
+import threading
+import time
+
+
+class TokenBucket:
+    def __init__(self, rate: float, capacity: int) -> None:
+        self.rate = rate  # tokens added per second
+        self.capacity = capacity  # largest burst allowed
+        self.tokens = float(capacity)
+        self.updated = time.monotonic()
+        self.lock = threading.Lock()
+
+    def acquire(self) -> None:
+        """Block until a request is allowed."""
+        while True:
+            with self.lock:
+                now = time.monotonic()
+                self.tokens = min(self.capacity, self.tokens + (now - self.updated) * self.rate)
+                self.updated = now
+                if self.tokens >= 1:
+                    self.tokens -= 1
+                    return
+                wait = (1 - self.tokens) / self.rate
+            time.sleep(wait)
+
+
+if __name__ == "__main__":
+    bucket = TokenBucket(rate=5, capacity=5)
+    start = time.monotonic()
+    for i in range(15):
+        bucket.acquire()
+        print(f"request {i:>2} at {time.monotonic() - start:.1f}s")
+```
+
+The first 5 requests go out at once (the burst), then one every 0.2 seconds. Set the
+rate a little below the published limit, and remember that the limit is usually per
+account or per key, shared by every process using it. Two workers each throttled to
+the full limit will still get `429`s.
+
+Rate limits and concurrency limits are different things. A token bucket limits
+**requests per second**. A semaphore, as in [Async Python](/foundations/production-python/async-python/),
+limits **requests in flight**. Slow APIs often need both.
+
+## Idempotency keys
+
+An **idempotency key** is a unique value you send with a request that changes
+something. The server remembers the key and the result. If the same key arrives
+again, it returns the stored result instead of doing the work again.
+
+```http
+POST /v1/refunds HTTP/1.1
+Host: payments.example.com
+Idempotency-Key: 8f14e45f-ceea-4e6c-9bc5-6a1c9a3d2b7e
+Content-Type: application/json
+
+{"order_id": "ord_1182", "amount": 4900}
+```
+
+The rules:
+
+- **One key per logical operation**, not per attempt. Generate it before the first
+  try and reuse it on every retry. A new key per retry defeats the whole point.
+- **Derive it from your own data when you can**, such as `refund-ord_1182`, so even a
+  crashed-and-restarted job sends the same key for the same work.
+- **Check the API's docs.** Payment and messaging APIs often support
+  `Idempotency-Key`, and an IETF standard for the header is in progress. Many APIs
+  don't support it at all. For those, check whether the work already happened before
+  you retry, for example by searching for the refund by order ID.
+
+When you build an API that others call, including webhook receivers, support the same
+pattern on your side: store keys with their responses, and return the stored response
+for a repeated key. The [webhooks lesson](/foundations/apis-and-integration/webhooks/)
+does exactly this with event IDs.
+
+<Callout type="in-the-field">
+  Before a backfill or bulk sync, ask the customer three questions: what the rate
+  limit is, whether it's shared with production traffic, and what happens if you send
+  the same write twice. The third answer tells you how careful your retries need to
+  be. "It creates a duplicate invoice" is a very different answer from "it's ignored".
+</Callout>
+
+<Exercise title="A resilient client for a flaky API" minutes={40}>
+  A payments API fails often: 20% of requests return `503`, 10% return `429` with
+  `Retry-After`, and 10% of charges **succeed but the response is lost** (a read
+  timeout). It supports `Idempotency-Key` on `POST`.
+
+  Write `ResilientClient.request(method, url, **kwargs)` that:
+
+  - Retries connection errors, `429`, and `5xx`, up to 5 attempts, with full-jitter
+    backoff, honoring `Retry-After`.
+  - Retries read timeouts only for idempotent methods, or when an idempotency key is
+    set.
+  - Adds an `Idempotency-Key` to every `POST` that doesn't have one, and reuses it
+    across retries.
+
+  Then create 20 charges against a fake API and show that every charge happened
+  exactly once.
+
+  <div slot="hint">
+    Generate the key with `uuid.uuid4()` before the retry loop. Catch
+    `httpx.ConnectError` and `httpx.ReadTimeout` separately: the first is always safe
+    to retry, the second only when the request is idempotent. For the fake server, a
+    `MockTransport` handler can record a charge and then `raise httpx.ReadTimeout`.
+  </div>
+
+  <div slot="solution">
+
+  ```python title="resilient.py"
+  import json
+  import random
+  import time
+  import uuid
+  from typing import Any
+
+  import httpx
+
+  IDEMPOTENT_METHODS = {"GET", "HEAD", "PUT", "DELETE", "OPTIONS"}
+
+
+  class ResilientClient:
+      def __init__(self, client: httpx.Client, max_attempts: int = 5, base: float = 0.05) -> None:
+          self.client = client
+          self.max_attempts = max_attempts
+          self.base = base  # small for the demo; use about 0.5s against real APIs
+
+      def _delay(self, attempt: int, response: httpx.Response | None) -> float:
+          if response is not None and (retry_after := response.headers.get("retry-after")):
+              return float(retry_after)
+          return random.uniform(0, min(30.0, self.base * 2**attempt))  # noqa: S311
+
+      def request(self, method: str, url: str, **kwargs: Any) -> httpx.Response:
+          method = method.upper()
+          headers = dict(kwargs.pop("headers", {}))
+          if method == "POST":
+              headers.setdefault("Idempotency-Key", str(uuid.uuid4()))  # once, before the loop
+          safe_after_timeout = method in IDEMPOTENT_METHODS or "Idempotency-Key" in headers
+
+          last_error: httpx.TransportError | None = None
+          for attempt in range(self.max_attempts):
+              response = None
+              try:
+                  response = self.client.request(method, url, headers=headers, **kwargs)
+                  if response.status_code != 429 and response.status_code < 500:
+                      return response  # success, or an error a retry won't fix
+              except httpx.ConnectError as error:
+                  last_error = error  # never reached the server: always safe to retry
+              except httpx.ReadTimeout as error:
+                  if not safe_after_timeout:
+                      raise  # the server may have acted: don't guess
+                  last_error = error
+              if attempt == self.max_attempts - 1:
+                  break
+              time.sleep(self._delay(attempt, response))
+          if response is not None:
+              return response  # the last error response, for the caller to inspect
+          raise last_error or RuntimeError("no attempts were made")
+
+
+  # A fake, flaky payments API that honors Idempotency-Key.
+  random.seed(2)  # the same run every time
+  charges: dict[str, dict[str, Any]] = {}  # idempotency key -> charge
+  lost_responses = 0
+
+
+  def flaky_payments(request: httpx.Request) -> httpx.Response:
+      global lost_responses
+      roll = random.random()  # noqa: S311
+      if roll < 0.2:
+          return httpx.Response(503)
+      if roll < 0.3:
+          return httpx.Response(429, headers={"Retry-After": "0.1"})
+      # Without a key, every request is a new charge, like most APIs.
+      key = request.headers.get("Idempotency-Key") or str(uuid.uuid4())
+      if key not in charges:
+          charges[key] = {"id": f"ch_{len(charges) + 1}", **json.loads(request.content)}
+      if roll < 0.4:
+          lost_responses += 1
+          raise httpx.ReadTimeout("response lost", request=request)  # charged, but no reply
+      return httpx.Response(201, json=charges[key])
+
+
+  if __name__ == "__main__":
+      http = httpx.Client(
+          base_url="https://payments.example.com", transport=httpx.MockTransport(flaky_payments)
+      )
+      api = ResilientClient(http)
+      ok = 0
+      for order in range(20):
+          response = api.request("POST", "/v1/charges", json={"order": order, "amount": 4900})
+          ok += response.status_code == 201
+      print(f"{ok} of 20 requests succeeded, {len(charges)} charges created")
+      print(f"{lost_responses} responses were lost after the charge was made")
+  ```
+
+  ```text
+  20 of 20 requests succeeded, 20 charges created
+  3 responses were lost after the charge was made
+  ```
+
+  Each lost response was retried with the same key, so the server returned the
+  existing charge instead of creating a second one. Now remove the `setdefault` line
+  and run it again. The client no longer retries timeouts, because it can't know
+  whether the charge happened, so the first lost response stops the run with a
+  `ReadTimeout`. If you "fix" that by retrying timeouts anyway, every lost response
+  becomes a duplicate charge: 23 charges for 20 orders. That one header is the
+  difference.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Retry what can succeed and can't hurt: connection errors, `429`, and `5xx`. Don't
+  retry `4xx`, and only retry timeouts on idempotent requests.
+- Back off exponentially with full jitter, honor `Retry-After`, cap attempts, and set
+  an overall deadline.
+- Retry in one layer only, and treat a rising retry rate as an alarm, not a fix.
+- Throttle yourself below the rate limit with a token bucket. Limits are usually
+  shared across all your processes.
+- Send one idempotency key per logical operation, reused on every retry, so a lost
+  response never turns into duplicate work.
+</KeyTakeaways>

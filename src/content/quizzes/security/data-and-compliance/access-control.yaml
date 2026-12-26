@@ -1,0 +1,33 @@
+questions:
+  - prompt: A tool is defined as get_order(order_number, user_id), and the system prompt tells the model to pass the signed-in user's ID. What's wrong with it?
+    options:
+      - Nothing, as long as the system prompt is clear
+      - The model chooses the identity, so any message or injected document can ask it to pass a different one
+      - It needs a third argument for the tenant
+      - Tool arguments can't be strings
+    answer: 1
+    explanation: Identity must come from authentication. Build the tools per request around the session's user, so the model never supplies whose access is used.
+  - prompt: Retrieval takes the top 3 documents, then removes the ones the user can't read. The leak test passes. What problem is left?
+    options:
+      - It still leaks through the embeddings
+      - It's slower than pre-filtering
+      - Lost results, because unreadable documents can fill the top 3 and push readable ones out, so users get fewer documents and worse answers
+      - None, because zero leaks means it's correct
+    answer: 2
+    explanation: In the lesson, post_filter had 0 leaks and 5 lost results. Filtering inside the query, before ranking, gives 0 leaks and nothing lost.
+  - prompt: A customer asks about an order that belongs to someone else. What should the tool return?
+    options:
+      - The same "No order found" message it gives for an order that doesn't exist
+      - 'That order belongs to another customer'
+      - The order with the personal details removed
+      - An error telling the model to apologise
+    answer: 0
+    explanation: Saying the order belongs to someone else confirms that it exists. Giving the same answer for "missing" and "not yours" reveals nothing.
+  - prompt: The RAG app's retrieval is pre-filtered, but its answer cache is keyed by the question alone. What's the fix that keeps a good hit rate?
+    options:
+      - Turn the cache off
+      - Key by user ID
+      - Ask the model to check permissions before answering from the cache
+      - Key by the user's access set (their sorted groups) plus the question, and add an index version that changes on re-index
+    answer: 3
+    explanation: Users with the same groups can read the same documents, so they can safely share answers. Keying by user ID is safe but wastes the cache; the index version handles permission changes.

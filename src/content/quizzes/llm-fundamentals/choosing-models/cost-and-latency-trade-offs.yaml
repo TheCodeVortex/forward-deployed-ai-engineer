@@ -1,0 +1,33 @@
+questions:
+  - prompt: Every request sends the same 20,000-token system prompt. Which change cuts cost without affecting quality?
+    options:
+      - Switch to a smaller model
+      - Cache the system prompt, so later requests read it at a fraction of the input price
+      - Lower the effort level
+      - Ask for longer answers
+    answer: 1
+    explanation: Cache reads on Opus and Sonnet cost 1/20th of normal input. Caching also shortens time to first token.
+  - prompt: How are thinking tokens billed?
+    options:
+      - As input tokens
+      - As output tokens, at the output price
+      - At the cache-read price
+      - They're free
+    answer: 1
+    explanation: Thinking is output. On a model where output costs five times as much as input, it is often a large share of the bill.
+  - prompt: A nightly job classifies 50,000 documents and nobody waits for the results. Which lever fits best?
+    options:
+      - Fast mode
+      - Streaming
+      - The Batch API, which halves every price for work that can wait
+      - A larger model
+    answer: 2
+    explanation: Batch processing trades immediacy for a 50% discount, and the discount stacks with caching.
+  - prompt: A chat assistant feels slow before any text appears. Which factors lengthen time to first token?
+    options:
+      - Long uncached input and thinking before the answer
+      - The number of words in the final answer only
+      - Using structured outputs
+      - Streaming the response
+    answer: 0
+    explanation: Input processing and thinking happen before the first text. Cache stable prefixes, trim input, and lower effort where quality holds.

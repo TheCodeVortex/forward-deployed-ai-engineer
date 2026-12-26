@@ -1,0 +1,382 @@
+---
+title: Integrating with SaaS systems
+description: Connect to the SaaS tools customers run on, such as CRMs, ticketing, document stores, and chat, by getting sandbox access, mapping their data models, choosing a sync strategy, and surviving schema drift.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 45
+prerequisites:
+  - foundations/apis-and-integration/webhooks
+  - foundations/apis-and-integration/retries-rate-limits-and-idempotency
+objectives:
+  - Plan an integration with a customer's SaaS system
+  - Get sandbox access and realistic test data
+  - Map their data model, including custom fields, to what your system needs
+  - Choose a sync strategy and handle schema drift
+tags: [foundations, integration, saas, data]
+lastUpdated: 2026-12-25
+lastVerified: 2026-12-25
+sources:
+  - label: Model Context Protocol
+    url: https://modelcontextprotocol.io/
+sidebar:
+  order: 5
+---
+
+import { Callout, Checklist, Exercise, KeyTakeaways, Quiz } from '~/components/mdx';
+
+The data an AI feature needs almost never lives in one clean database. It's in the
+customer's CRM, their helpdesk, their wiki, and their chat tool, each with its own
+API, auth, limits, and quirks. A support assistant that can't see ticket history, or
+a sales assistant that can't see the account in the CRM, isn't much use. Integration
+is usually where the engagement's time goes, so plan it carefully.
+
+## The systems you'll meet
+
+| Kind | Common examples | What you'll use it for | Watch out for |
+| ---- | --------------- | ---------------------- | ------------- |
+| **CRM** | Salesforce, HubSpot, Microsoft Dynamics | Accounts, contacts, deals, activity history | Heavy customization: custom objects and fields everywhere |
+| **Ticketing and ITSM** | Zendesk, ServiceNow, Jira, Freshdesk | Tickets, comments, resolutions, SLAs | Comments and attachments often need separate calls |
+| **Documents and wikis** | SharePoint, Google Drive, Confluence, Notion | Knowledge for RAG, policies, contracts | Per-document permissions that you must respect |
+| **Chat** | Slack, Microsoft Teams | Where users talk to the assistant, and a source of knowledge | Message formats, threads, strict rate limits on some endpoints |
+| **Data warehouses** | Snowflake, BigQuery, Databricks | Analytics, history, joined data | Credentials through data teams, query costs |
+
+Each has a REST API (some also have GraphQL or bulk APIs), OAuth or API-key auth, rate
+limits, and webhooks or change feeds. The specifics change often, so read the
+current docs for the exact system and **API version** the customer runs. An on-premises
+Jira Data Center and Jira Cloud, for example, have different APIs.
+
+<Callout type="note" title="MCP servers">
+  Many SaaS vendors now publish [Model Context Protocol](https://modelcontextprotocol.io/)
+  servers, which let an AI agent use their system as a set of tools. They're a great
+  fit when an agent needs to look things up or take actions during a conversation.
+  For bulk syncs, backfills, and data pipelines, call the API directly. Track 6 covers
+  MCP in depth.
+</Callout>
+
+## Getting access and test data
+
+Access takes longer than code, so start it in the first week. Ask for:
+
+<Checklist
+  id="saas-access"
+  title="Access checklist for each system"
+  items={[
+    'A sandbox or developer instance, separate from production',
+    "A service account or OAuth app, not a person's login",
+    'The scopes or permissions written down, with a reason for each',
+    'The API version and any customer-specific limits',
+    'Realistic test data: an anonymized copy, or seeded records that look like real ones',
+    'A named contact on their side who can fix access problems',
+    'Who approves the move to production access, and how long it takes',
+  ]}
+/>
+
+Sandbox data is often too clean: ten tidy tickets, every field filled in. Real data
+has empty subjects, 40-message threads, forwarded emails, and fields nobody has used
+since 2019. Ask for a sample of anonymized real records as early as you can, because
+that's what your prompts and parsers have to survive.
+
+<Callout type="warning">
+  Treat any customer data you're given as production data, even "test" exports. Keep
+  it in the environment the customer approved, never on a personal laptop or in a
+  public repository, and delete it when the engagement ends. Track 9 covers data
+  handling.
+</Callout>
+
+## Mapping data models
+
+Every system models the same idea differently. A "ticket" in one helpdesk has
+`status: "open"`, in another `state: 1`, and the customer's priority lives in a
+custom field called `custom_field_360012345`. Don't let those details leak through
+your code. Write an **adapter**: one place that converts their shape into yours.
+
+```python title="mapping.py"
+from datetime import datetime
+from typing import Any, Literal
+
+from pydantic import BaseModel
+
+Status = Literal["open", "pending", "closed"]
+Priority = Literal["low", "normal", "urgent"]
+
+
+class Ticket(BaseModel):
+    """Our model: the only ticket shape the rest of the code sees."""
+
+    source_id: str
+    subject: str
+    status: Status
+    priority: Priority
+    product_area: str | None
+    updated_at: datetime
+
+
+# Customer-specific configuration, kept out of the code paths.
+FIELD_MAP = {"priority": "custom_field_360012345", "product_area": "custom_field_360067890"}
+STATUS_MAP: dict[str, Status] = {
+    "new": "open",
+    "open": "open",
+    "hold": "pending",
+    "solved": "closed",
+    "closed": "closed",
+}
+PRIORITY_MAP: dict[str | None, Priority] = {"P1": "urgent", "P2": "normal", "P3": "low"}
+
+
+def from_helpdesk(raw: dict[str, Any]) -> Ticket:
+    custom = {f["id"]: f["value"] for f in raw.get("custom_fields", [])}
+    return Ticket(
+        source_id=str(raw["id"]),
+        subject=raw.get("subject") or "(no subject)",
+        status=STATUS_MAP[raw["status"]],
+        priority=PRIORITY_MAP.get(custom.get(FIELD_MAP["priority"]), "normal"),
+        product_area=custom.get(FIELD_MAP["product_area"]),
+        updated_at=raw["updated_at"],
+    )
+
+
+if __name__ == "__main__":
+    raw = {
+        "id": 4812,
+        "subject": None,
+        "status": "hold",
+        "updated_at": "2026-12-01T09:30:00Z",
+        "custom_fields": [
+            {"id": "custom_field_360012345", "value": "P1"},
+            {"id": "custom_field_360067890", "value": "Billing"},
+        ],
+    }
+    print(from_helpdesk(raw))
+```
+
+```text
+source_id='4812' subject='(no subject)' status='pending' priority='urgent' product_area='Billing' updated_at=datetime.datetime(2026, 12, 1, 9, 30, tzinfo=TzInfo(0))
+```
+
+A few rules that save pain later:
+
+- **Map in one place.** When the customer renames a field, you change one dictionary.
+- **Decide what unknown values mean.** An unmapped status raising `KeyError` is the
+  right default: it fails loudly the first time their admin adds a status, instead of
+  quietly misfiling tickets.
+- **Keep the raw record.** Store it next to the mapped one, so you can re-map
+  everything after fixing a mapping bug without fetching it all again.
+- **Get the mapping reviewed** by someone on the customer's side who knows the data.
+  "P1 means urgent" sounds obvious until you learn their team uses P0.
+
+## Sync strategies
+
+How you keep your copy of their data current is the biggest design decision in an
+integration:
+
+| Strategy | How it works | Good for | Weak spots |
+| -------- | ------------ | -------- | ---------- |
+| **Bulk export** | Export everything at once, often as a job that produces files | The first load (backfill), and periodic full refreshes | Slow, heavy, and stale between runs |
+| **Incremental polling** | Every few minutes, ask for records `updated_since` the last sync | Systems without webhooks, and as a safety net | Minutes of delay, and boundary bugs (below) |
+| **Webhooks** | The system calls you when something changes | Near-real-time features | Missed events when you're down, no history |
+
+Most production integrations combine them: **bulk export** to backfill, **webhooks**
+for freshness, and **incremental polling** every hour or so to catch anything the
+webhooks missed.
+
+Incremental polling has two classic bugs:
+
+- **Same-timestamp boundaries.** If you ask for `updated_since=10:00:00` and save the
+  newest timestamp you saw, records updated in the same second as the last one can
+  be skipped. Re-request a small overlap, for example the last two minutes, and rely
+  on upserts to make re-processing harmless.
+- **Clock skew.** Use the **server's** timestamps from the records you received, never
+  your own clock, to decide where the next sync starts.
+
+## Schema drift
+
+Customers' systems change underneath you: a new required field, a renamed status, a
+picklist with new values, an API version that's being retired. Plan for it:
+
+- Validate every record at the boundary, as in [Typing and Pydantic](/foundations/production-python/typing-and-pydantic/).
+- When a record fails, store it, skip it, and alert. Don't stop the whole sync for one
+  bad ticket.
+- Count failures per run, and alert on a jump. Ten failures out of 10,000 is noise.
+  Ten thousand is a schema change.
+- Track the vendor's API deprecation schedule, and pin the API version where the
+  system lets you.
+
+<Callout type="in-the-field">
+  Spend an hour with the people who use the system every day before you write the
+  mapping. They'll tell you that "pending" really means "waiting on engineering", that
+  half the tickets are logged under the wrong product, and that the real priority is in
+  the third comment. None of that is in the API docs, and all of it changes what your
+  AI feature should do.
+</Callout>
+
+<Exercise title="Sync tickets from a helpdesk API" minutes={45}>
+  Build an incremental sync from a helpdesk into SQLite:
+
+  1. `GET /api/tickets?updated_since=<ISO time>` returns
+     `{"tickets": [...], "next_page": <url or null>}`, using the raw shape from this
+     lesson.
+  2. `sync(client, db)` reads the last high-water mark from the database (start at
+     the Unix epoch), fetches every page, maps each ticket with `from_helpdesk`,
+     **upserts** it with its raw JSON, and saves the new high-water mark: the newest
+     `updated_at` it saw, minus a 2-minute overlap.
+  3. A ticket that fails mapping is logged and skipped, and the sync carries on.
+
+  Test it against a fake helpdesk: run a first sync, change two tickets, add one with an
+  unknown status, and run it again.
+
+  <div slot="hint">
+    Use `INSERT ... ON CONFLICT(source_id) DO UPDATE SET ...` for the upsert. Keep the
+    high-water mark in a one-row `sync_state` table. Catch `KeyError` and
+    `pydantic.ValidationError` around the mapping call.
+  </div>
+
+  <div slot="solution">
+
+  ```python title="sync.py"
+  import json
+  import sqlite3
+  from datetime import UTC, datetime, timedelta
+  from typing import Any
+
+  import httpx
+  from pydantic import ValidationError
+
+  from mapping import from_helpdesk
+
+  OVERLAP = timedelta(minutes=2)
+  EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+
+  UPSERT = """
+      INSERT INTO tickets VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(source_id) DO UPDATE SET
+          subject = excluded.subject, status = excluded.status,
+          priority = excluded.priority, product_area = excluded.product_area,
+          updated_at = excluded.updated_at, raw = excluded.raw
+  """
+
+
+  def setup(db: sqlite3.Connection) -> None:
+      db.executescript("""
+          CREATE TABLE IF NOT EXISTS tickets (
+              source_id TEXT PRIMARY KEY, subject TEXT, status TEXT, priority TEXT,
+              product_area TEXT, updated_at TEXT, raw TEXT);
+          CREATE TABLE IF NOT EXISTS sync_state (
+              id INTEGER PRIMARY KEY CHECK (id = 1), since TEXT);
+      """)
+
+
+  def sync(client: httpx.Client, db: sqlite3.Connection) -> None:
+      row = db.execute("SELECT since FROM sync_state WHERE id = 1").fetchone()
+      since = datetime.fromisoformat(row[0]) if row else EPOCH
+      newest, synced, failed = since, 0, 0
+
+      url: str | None = "/api/tickets"
+      params: dict[str, str] | None = {"updated_since": since.isoformat()}
+      while url:
+          response = client.get(url, params=params)
+          response.raise_for_status()
+          body: dict[str, Any] = response.json()
+          for raw in body["tickets"]:
+              try:
+                  ticket = from_helpdesk(raw)
+              except (KeyError, ValidationError) as error:
+                  failed += 1
+                  print(f"skipped ticket {raw.get('id')}: {error!r}")
+                  continue
+              fields = ticket.model_dump(mode="json")
+              with db:
+                  db.execute(UPSERT, (*fields.values(), json.dumps(raw)))
+              newest = max(newest, ticket.updated_at)
+              synced += 1
+          url, params = body["next_page"], None  # next_page already has the query string
+
+      next_since = max(newest - OVERLAP, since)
+      with db:
+          db.execute(
+              "INSERT INTO sync_state VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET since = ?",
+              (next_since.isoformat(), next_since.isoformat()),
+          )
+      print(f"synced {synced}, skipped {failed}, next sync from {next_since:%H:%M}")
+
+
+  # A fake helpdesk that returns pages of three tickets.
+  def raw_ticket(i: int, status: str, minute: int) -> dict[str, Any]:
+      return {
+          "id": i,
+          "subject": f"Ticket {i}",
+          "status": status,
+          "updated_at": f"2026-12-01T10:{minute:02d}:00Z",
+          "custom_fields": [{"id": "custom_field_360012345", "value": "P2"}],
+      }
+
+
+  TICKETS = {i: raw_ticket(i, "open", i) for i in range(1, 6)}
+
+
+  def fake_helpdesk(request: httpx.Request) -> httpx.Response:
+      since = datetime.fromisoformat(request.url.params["updated_since"])
+      changed = sorted(
+          (t for t in TICKETS.values() if datetime.fromisoformat(t["updated_at"]) > since),
+          key=lambda t: t["updated_at"],
+      )
+      page = int(request.url.params.get("page", "1"))
+      more = page * 3 < len(changed)
+      next_page = str(request.url.copy_set_param("page", page + 1)) if more else None
+      return httpx.Response(
+          200, json={"tickets": changed[(page - 1) * 3 : page * 3], "next_page": next_page}
+      )
+
+
+  if __name__ == "__main__":
+      db = sqlite3.connect(":memory:")
+      setup(db)
+      transport = httpx.MockTransport(fake_helpdesk)
+      client = httpx.Client(base_url="https://helpdesk.example.com", transport=transport)
+      sync(client, db)  # first run: all 5 tickets
+
+      TICKETS[2] = raw_ticket(2, "solved", 30)  # two tickets change...
+      TICKETS[4] = raw_ticket(4, "hold", 31)
+      TICKETS[6] = raw_ticket(6, "escalated", 32)  # ...and one has a status we don't know
+      sync(client, db)  # second run: only what changed
+
+      for row in db.execute("SELECT source_id, status, updated_at FROM tickets ORDER BY source_id"):
+          print(row)
+  ```
+
+  ```text
+  synced 5, skipped 0, next sync from 10:03
+  skipped ticket 6: KeyError('escalated')
+  synced 3, skipped 1, next sync from 10:29
+  ('1', 'open', '2026-12-01T10:01:00Z')
+  ('2', 'closed', '2026-12-01T10:30:00Z')
+  ('3', 'open', '2026-12-01T10:03:00Z')
+  ('4', 'pending', '2026-12-01T10:31:00Z')
+  ('5', 'open', '2026-12-01T10:05:00Z')
+  ```
+
+  The second run fetched only the tickets updated after 10:03, which includes ticket 5
+  again because of the overlap. The upsert makes that harmless. Two details matter:
+  passing the timestamp with `params=` lets httpx encode the `+` in `+00:00` (put it
+  in the URL by hand and the server reads a space), and `mapping.py` keeps its demo
+  under `if __name__ == "__main__":` so importing it prints nothing. Ticket 6 was skipped
+  with a clear reason, instead of stopping the sync: in production, that log line
+  would go to an alert, and the fix is one new entry in `STATUS_MAP`.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Start access requests in week one: sandbox, service account, scopes, and realistic
+  anonymized data.
+- Convert the customer's data model into yours in one adapter, keep the raw record,
+  and get the mapping reviewed by someone who knows the data.
+- Combine strategies: bulk export to backfill, webhooks for freshness, and incremental
+  polling as a safety net.
+- Poll with server timestamps and an overlap window, and make writes upserts so
+  re-processing is harmless.
+- Expect schema drift: validate, skip and alert on bad records, and watch failure
+  counts.
+</KeyTakeaways>

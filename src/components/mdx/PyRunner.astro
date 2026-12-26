@@ -1,0 +1,29 @@
+---
+/**
+ * Runnable Python example (Pyodide). Readable as a normal code block without JS; Python
+ * downloads only when the reader clicks "Run". Standard library and pure-Python
+ * packages that Pyodide ships work; network calls (like the Claude API) don't.
+ *
+ * Keep the code in a file under src/examples/ and import it raw (see its README):
+ *   import tokens from '~/examples/<lesson>/tokens.py?raw';
+ *   <PyRunner title="tokens.py" code={tokens} />
+ */
+import { Code } from '@astrojs/starlight/components';
+
+import PyRunnerIsland from '~/components/islands/PyRunner';
+
+interface Props {
+  code: string;
+  title?: string;
+}
+
+const { code, title } = Astro.props;
+const source = code.trim();
+---
+
+<div class="fp-runner not-content">
+  <div data-static-code>
+    <Code code={source} lang="python" title={title} />
+  </div>
+  <PyRunnerIsland client:idle code={source} />
+</div>

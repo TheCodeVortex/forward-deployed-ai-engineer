@@ -1,0 +1,128 @@
+---
+title: "RAG cheat sheet"
+description: "Chunking, embeddings, retrieval techniques, and RAG metrics on one page: when to use RAG at all, chunking choices, what each retrieval technique fixes and costs, the metrics for retrieval and answers, and a production checklist."
+type: reference
+lastVerified: 2026-12-26
+sources:
+  - label: "Introducing Contextual Retrieval (Anthropic)"
+    url: https://www.anthropic.com/engineering/contextual-retrieval
+  - label: "Citations (Claude docs)"
+    url: https://platform.claude.com/docs/en/build-with-claude/citations
+  - label: "pgvector"
+    url: https://github.com/pgvector/pgvector
+sidebar:
+  label: "RAG cheat sheet"
+  order: 4
+---
+
+import { Callout, Checklist } from '~/components/mdx';
+
+A summary of the [Retrieval and RAG](/rag/) track. The numbers quoted are from the
+track's help-centre project unless a source says otherwise; measure your own.
+
+<Callout type="tip" title="Measure retrieval and answers separately">
+  Retrieval and generation fail separately. Check first whether the right passage
+  was retrieved at all, then whether the answer used it well.
+</Callout>
+
+## When to use RAG, long context, or tools
+
+[Lesson: When to use RAG](/rag/retrieval-basics/when-to-use-rag/)
+
+| The material | Use | Why |
+| --- | --- | --- |
+| Fits in the context, and many questions share it | Long context with caching | Simpler, and often more accurate |
+| Too large, mostly prose | RAG | Retrieve a few passages per question |
+| Records: orders, accounts, tickets | Tools | Look up the exact record |
+| Aggregations: totals, counts, trends | SQL behind a tool | The model shouldn't do arithmetic over passages |
+| Missing, contradictory, or poor documents | Fix the documents | RAG can't fix them, and fine-tuning doesn't teach documents |
+
+Many real assistants need RAG and tools together. Ask for real questions before
+choosing: they show which approach the project needs.
+
+## Chunking
+
+[Lesson: Chunking](/rag/retrieval-basics/chunking/)
+
+| Document type | Chunk by | Notes |
+| --- | --- | --- |
+| Help articles, docs with headings | Sections | Put the heading path in the embedded text: R@1 64% to 81% here |
+| Plain prose, transcripts | Fixed size with overlap | Overlap keeps sentences cut at a boundary whole |
+| Records, FAQs | One record or Q&A per chunk | Keep the identifier in the text |
+| Anything | Under the embedding model's input limit | Store metadata such as audience and date for filtering |
+
+Compare chunkers on labeled questions, and count answers cut across boundaries.
+
+## Embeddings and vector search
+
+[Lessons: Embeddings](/rag/retrieval-basics/embeddings/),
+[Vector databases with pgvector](/rag/retrieval-basics/vector-databases-with-pgvector/)
+
+- Choose an embedding model by measuring a shortlist on the customer's documents and
+  questions. Use its query prefix or `input_type`: here it changed R@1 by 16 points.
+- With unit-length vectors, cosine, dot product and Euclidean distance rank the same.
+  Similar isn't correct, and there's no universal score threshold.
+- Vectors from different models don't mix: a new model means re-embedding everything.
+- Start with pgvector in the customer's Postgres. Query with
+  `ORDER BY embedding <=> query LIMIT k`, with filters such as `audience` in the same
+  SQL, and use HNSW with the matching operator class.
+
+## Retrieval techniques
+
+| Technique | Fixes | Costs | Here | Lesson |
+| --- | --- | --- | --- | --- |
+| Hybrid search (vector plus keyword, fused by rank) | Identifiers, rare names, short queries | A keyword index; little latency | R@1 81% to 87% | [Hybrid search](/rag/better-retrieval/hybrid-search/) |
+| Reranking (cross-encoder on a few dozen candidates) | The right passage ranked too low | About 300 ms a query here | R@1 87% to 91% | [Reranking](/rag/better-retrieval/reranking/) |
+| Contextual retrieval (a short context per chunk) | Chunks that don't make sense alone | One model call per chunk at indexing; cache the document | See below | [Contextual retrieval](/rag/better-retrieval/contextual-retrieval/) |
+| Query rewriting (standalone, expansion, decomposition) | Follow-ups in a chat; multi-part questions | A model call per query | Prepending the previous question was enough | [Query rewriting](/rag/better-retrieval/query-rewriting/) |
+
+In Anthropic's tests, contextual retrieval cut retrieval failures by 35% with
+embeddings, 49% with contextual keyword search added, and 67% with reranking as
+well ([source](https://www.anthropic.com/engineering/contextual-retrieval)). On
+documents with good headings, the free heading path may get most of that gain:
+compare it first.
+
+Every technique made some questions worse in the track's project. Read the
+per-question changes, not only the average, and keep a stage only when the eval
+shows a gain worth its cost.
+
+## Metrics
+
+[Lessons: Retrieval metrics](/rag/evaluating-rag/retrieval-metrics/),
+[Answer quality](/rag/evaluating-rag/answer-quality/)
+
+| Metric | Measures | Use |
+| --- | --- | --- |
+| Recall at _k_ (hit@_k_) | Is a relevant passage in the top _k_? | Use the _k_ you send to the model |
+| MRR | How high the first relevant passage ranks | Order within the _k_ |
+| Precision at _k_ | Share of the top _k_ that's relevant | When several passages are relevant |
+| Citation precision | Share of cited passages that support the answer | Check in code |
+| Faithfulness | Does the answer say only what the passages say? | Model grader, calibrated |
+| Correctness | Is the answer right? | Model grader or reference answer |
+| Declines | Does it decline when the documents don't answer? | Unanswerable questions in the set |
+
+- Label each question with the sentence that answers it, not a chunk ID, so labels
+  survive changes to the chunker.
+- Faithful but wrong points at retrieval; unfaithful points at the answer prompt.
+- With a few dozen questions, a few points is often noise: compare question by
+  question, with a sign test or more questions.
+- Count an ungraded answer as a failure.
+
+## In production
+
+[Lesson: RAG in production](/rag/evaluating-rag/rag-in-production/)
+
+<Checklist
+  id="rag-production"
+  title="Before a RAG system goes live"
+  items={[
+    'Re-indexing is incremental, and a permission change counts as a change',
+    'A new embedding model or chunker rebuilds into a new table',
+    'Access is enforced in the retrieval query, from the caller’s authentication',
+    'A CI check fails on any document leak across permissions',
+    'Each request logs one structured record, without customer text',
+    'Reviewed failures go back into the eval set',
+    'The cost per question is known, end to end',
+    'Owners are agreed for the documents, the pipeline, and the review',
+  ]}
+/>

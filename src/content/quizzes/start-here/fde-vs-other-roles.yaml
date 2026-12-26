@@ -1,0 +1,36 @@
+questions:
+  - prompt: What combination sets the FDE role apart from its neighbors?
+    options:
+      - Deep ML research and customer contact
+      - Constant customer contact and ownership of production code
+      - Sales targets and demo building
+      - Infrastructure ownership and on-call rotations
+    answer: 1
+    explanation: Solutions engineers have the customer contact, and software engineers own production code. FDEs need both at once.
+
+  - prompt: A posting titled "Solutions Engineer" says you'll embed with customers and deploy systems they run in production. What role is it really?
+    options:
+      - A solutions engineer, because the title says so
+      - A forward deployed engineer in practice
+      - An ML engineer
+      - A product manager
+    answer: 1
+    explanation: Titles vary between companies. Embedding with customers and owning production deployments is FDE work, whatever it's called.
+
+  - prompt: An ML engineer moving into FDE work proposes fine-tuning a model as the first step. What's the most likely problem?
+    options:
+      - Fine-tuning is never useful
+      - Most FDE problems are solved faster with prompting, retrieval, and tools on an existing model
+      - Customers don't allow fine-tuning
+      - Fine-tuning is only for images
+    answer: 1
+    explanation: Fine-tuning has its place, but it's slow and costly to iterate on. Prompting, retrieval, and tools usually get a working system sooner, and evals show whether anything more is needed.
+
+  - prompt: Which gap is most common for engineers coming from solutions engineering?
+    options:
+      - Running customer meetings
+      - Finding the real problem behind a request
+      - Building systems that run reliably for months under real load
+      - Explaining technology to non-engineers
+    answer: 2
+    explanation: Solutions engineers are usually strong with customers. The common gap is production depth, meaning systems that keep running long after the demo.

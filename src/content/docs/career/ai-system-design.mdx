@@ -1,0 +1,288 @@
+---
+title: "AI system design"
+description: "Prepare for AI system design interviews: clarify requirements, design, discuss evals, and handle trade-offs. A 45-minute structure, a back-of-envelope estimator for traffic, tokens, cost and latency, and a full practice design."
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 70
+prerequisites:
+  - career/the-interview-process
+  - claude-api/optimizing/choosing-opus-sonnet-haiku
+objectives:
+  - "Structure an AI system design answer"
+  - "Cover evals, cost, latency, and safety"
+  - "Practice with realistic prompts"
+tags: [career, interviews, system-design]
+lastUpdated: 2026-12-26
+lastVerified: 2026-12-26
+sources:
+  - label: "Pricing (Claude docs)"
+    url: https://platform.claude.com/docs/en/about-claude/pricing
+  - label: "Models overview (Claude docs)"
+    url: https://platform.claude.com/docs/en/about-claude/models/overview
+sidebar:
+  order: 4
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz } from '~/components/mdx';
+
+An AI system design interview gives you a vague product idea, "design an assistant
+for our support team", and 45 minutes. It tests whether you can turn that into a
+system someone could build, and whether you know how you'd tell if it works. Most
+candidates draw boxes. Strong ones ask questions first, put numbers on the design,
+and spend real time on evals, cost and failure.
+
+## What interviewers assess
+
+- **Requirements**: do you find out who it's for, how much traffic, how good it must
+  be, and what it must never do, before designing?
+- **A sound design**: the simplest architecture that meets the requirements, with
+  the reasons for each part.
+- **Evaluation**: how you'd measure quality before launch and after.
+- **Numbers**: rough traffic, tokens, cost and latency, worked out aloud.
+- **Trade-offs and safety**: what you'd give up, and what happens when it fails.
+- **Communication**: can they follow you, and do you check in?
+
+## A structure for answers
+
+Keep a clock in your head. For 45 minutes:
+
+| Minutes | Step | What to say |
+| --- | --- | --- |
+| 0–5 | Clarify | Users, volume, latency, quality bar, data, what it must never do |
+| 5–15 | Sketch | The request path, end to end, with the simplest version first |
+| 15–25 | Deep dive | The part that decides quality: retrieval, tools, or the prompt |
+| 25–33 | Evals | The eval set, graders, the launch bar, and monitoring |
+| 33–40 | Numbers | Traffic, tokens, cost per month by model, latency budget |
+| 40–45 | Risks and rollout | Failure modes, guardrails, a staged launch |
+
+Say your assumptions as you make them: "I'll assume 20,000 requests a day; tell me
+if that's far off." Interviewers often change one mid-way to see how you adapt.
+
+**Start simple.** A single model call with retrieval answers most support and
+document questions. Reach for an agent only when the task needs the model to choose
+its own steps, and say why; see
+[Workflows vs agents](/agents/agent-fundamentals/workflows-vs-agents/).
+
+## Evals, cost, and safety
+
+These three are where answers are won, and where most run out of time. Have a
+ready-made paragraph for each.
+
+**Evals.** "Before launch: 100 to 200 cases from real tickets, tagged by type, with
+the ones that must never fail marked critical. Code graders for format and facts, a
+model judge checked against people for helpfulness. Launch when the pass rate's low
+end clears the bar and no critical case fails. After launch: sample and grade live
+traffic weekly, and run the set on every prompt or model change." See the
+[Evals track](/evals/).
+
+**Cost.** Work it out aloud with round numbers. The estimator does the arithmetic,
+so you can practice the reasoning:
+
+```python title="ai-system-design/estimate.py"
+"""Back-of-envelope numbers for an AI system design: traffic, tokens, cost and latency.
+
+  uv run estimate.py support_assistant.toml
+Prices are per million tokens, from the pricing page on the date below. Check them
+before you quote a number: https://platform.claude.com/docs/en/about-claude/pricing
+"""
+
+import sys
+import tomllib
+
+PRICES_CHECKED = "2026-12-26"
+PRICES = {  # model: input, 5-minute cache write, cache read, output (US dollars per million tokens)
+    "claude-opus-5-6": (4.00, 5.00, 0.20, 20.00),
+    "claude-sonnet-5-6": (2.00, 2.50, 0.10, 10.00),
+    "claude-haiku-5-5": (0.10, 0.125, 0.01, 0.50),
+}
+
+
+def cost_per_request(s: dict, prices: tuple[float, float, float, float]) -> float:
+    price_in, price_write, price_read, price_out = prices
+    cached = s["cached_tokens"]
+    read, write = cached * s["cache_hit_rate"], cached * (1 - s["cache_hit_rate"])
+    fresh = s["input_tokens"] - cached
+    dollars = (
+        fresh * price_in + write * price_write + read * price_read + s["output_tokens"] * price_out
+    )
+    return dollars / 1_000_000
+
+
+def main(path: str) -> None:
+    with open(path, "rb") as f:
+        s = tomllib.load(f)
+    per_day, month = s["requests_per_day"], s["requests_per_day"] * 30
+    average = per_day / 86_400
+    print(s["name"])
+    print(f"traffic: {per_day:,} requests a day, {average:.2f} a second on average, "
+          f"{average * s['peak_to_average']:.2f} at peak")  # fmt: skip
+    cached_share = s["cached_tokens"] * s["cache_hit_rate"] / s["input_tokens"]
+    tokens_in, tokens_out = month * s["input_tokens"] / 1e6, month * s["output_tokens"] / 1e6
+    print(f"tokens a month: {tokens_in:,.0f}M input ({cached_share:.0%} read from cache), "
+          f"{tokens_out:,.0f}M output\n")  # fmt: skip
+
+    print(f"{'model':<20}{'per request':>12}{'per month':>12}")
+    for model, prices in PRICES.items():
+        one = cost_per_request(s, prices)
+        print(f"{model:<20}{one:>12.4f}{one * month:>12,.0f}")
+    print(f"US dollars; prices checked {PRICES_CHECKED}, 30-day month\n")
+
+    budget = s["latency"]
+    total = sum(budget.values())
+    target = s["latency_target_seconds"]
+    print(f"latency budget, target {target:.1f} s:")
+    for stage, seconds in budget.items():
+        print(f"  {stage.replace('_', ' '):<22}{seconds:>5.1f} s  {seconds / total:>4.0%}")
+    verdict = "within target" if total <= target else f"over by {total - target:.1f} s"
+    print(f"  {'total':<22}{total:>5.1f} s  {verdict}")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])
+```
+
+```toml title="ai-system-design/support_assistant.toml"
+# A support assistant for Example Homeware's help centre: assumptions to say out loud.
+name = "Support assistant, Example Homeware"
+requests_per_day = 20000      # 5,000 conversations, about 4 turns each
+peak_to_average = 4           # Monday mornings and sale days
+input_tokens = 6000           # system prompt, tools, 5 retrieved passages, the conversation
+cached_tokens = 2500          # the part that's the same every request: system prompt and tools
+cache_hit_rate = 0.9          # share of requests that find it cached
+output_tokens = 350           # a reply of about 250 words
+latency_target_seconds = 6.0  # for a complete reply at the 90th percentile
+
+[latency]                     # seconds; measure these before you trust them
+retrieval = 0.3
+reranking = 0.2
+time_to_first_token = 1.5
+generation = 3.5
+guardrail_check = 0.3
+```
+
+```sh
+uv run estimate.py support_assistant.toml
+```
+
+```txt wrap=false
+Support assistant, Example Homeware
+traffic: 20,000 requests a day, 0.23 a second on average, 0.93 at peak
+tokens a month: 3,600M input (38% read from cache), 210M output
+
+model                per request   per month
+claude-opus-5-6           0.0227      13,620
+claude-sonnet-5-6         0.0114       6,810
+claude-haiku-5-5          0.0006         347
+US dollars; prices checked 2026-12-26, 30-day month
+
+latency budget, target 6.0 s:
+  retrieval               0.3 s    5%
+  reranking               0.2 s    3%
+  time to first token     1.5 s   26%
+  generation              3.5 s   60%
+  guardrail check         0.3 s    5%
+  total                   5.8 s  within target
+```
+
+Read it the way an interviewer would. Output is about 6% of the tokens but about
+30% of the Opus cost, so a shorter reply saves more than a shorter prompt. The
+cached share matters: 38% of input is read from cache at a twentieth of the price.
+And the model choice is a 40-fold range here, so it's a decision to make with an
+eval, not a default: "start on Opus for quality, then test whether Sonnet or Haiku
+holds the pass rate on our set."
+
+<Callout type="note" title="Prices change">
+The prices are from the pricing page on 2026-12-26, for prompts under Haiku's
+100K-token tier. Check the [pricing page](https://platform.claude.com/docs/en/about-claude/pricing)
+before quoting a number, and say in the interview that you would.
+</Callout>
+
+**Latency.** Split the target into a budget per stage, as the estimator does.
+Generation is most of it, so streaming the reply makes it feel faster; time to first
+token is the number users notice.
+
+**Safety.** Name the failure modes for this system and one guardrail each: wrong
+answers (citations and declines), prompt injection through retrieved text (treat it
+as data; limit what tools can do), personal data (redact before logging), and
+runaway cost (per-user limits and alerts). See the [Security track](/security/).
+
+## Common prompts
+
+Practice each in 45 minutes, out loud, ideally with someone playing interviewer:
+
+- A support assistant for an online shop's help centre.
+- An assistant that answers employees' questions over 50,000 internal documents,
+  with permissions.
+- Extracting fields from 10,000 scanned invoices a day into an accounting system.
+- An agent that triages inbound bug reports and files them in the right team's
+  queue.
+- A sales assistant that drafts follow-up emails from call notes and the CRM.
+- Classifying two million old documents once, as cheaply as possible.
+
+The [case studies](/case-studies/) are worked versions of several of these.
+
+<Callout type="in-the-field" title="The numbers are the design">
+Customers ask "what will this cost?" in the first meeting. Being able to say
+"about 13,600 dollars a month on Opus at this volume, or 350 on Haiku if the eval
+holds" with the working shown builds more trust than any diagram.
+</Callout>
+
+<Callout type="interview-angle">
+  For "how would you design a support assistant?", say: clarify users, volume,
+  latency and what it must never do; sketch retrieval plus one model call; go deep
+  on retrieval quality; describe the eval set and launch bar; work out cost and
+  latency aloud; then failure modes and a staged rollout.
+</Callout>
+
+<Exercise title="Design a support assistant in 45 minutes" minutes={45}>
+Set a timer for 45 minutes and design a support assistant for Example Homeware's
+help centre, out loud or on paper, following the structure above. Use the estimator
+for the numbers, and change the assumptions to your own. Then compare with the
+outline in the solution.
+
+  <div slot="hint">
+
+  Spend the first five minutes only on questions. Write each assumption down as you
+  make it, because the numbers section depends on all of them.
+
+  </div>
+
+  <div slot="solution">
+
+  An outline of a strong answer, with the estimator's sample assumptions:
+
+  - **Clarify (0–5).** Customers on the website, 5,000 conversations a day of about
+    four turns; answers from the help centre only; a full reply in 6 seconds at the
+    90th percentile; never invent a policy or promise a refund; hand off to a person
+    when unsure.
+  - **Sketch (5–15).** Question, then hybrid retrieval over the help centre, then a
+    reranker, then one Claude call with the passages, citing them; low confidence or
+    no passage means a handoff. Logs keep ids and scores, not personal data.
+  - **Deep dive (15–25).** Retrieval: chunking by section, hybrid search for product
+    names and error codes, reranking the top 30. Measured with hit@5 on labelled
+    questions.
+  - **Evals (25–33).** 150 real questions in four kinds, including unanswerable
+    ones; code graders for citations and declines, a judge checked on 30 answers;
+    launch when the pass rate's low end is above 85% and no critical case fails.
+  - **Numbers (33–40).** 20,000 requests a day, under 1 a second at peak; about
+    0.023 dollars a request on Opus, 13,600 a month; Sonnet 6,800, Haiku 350, to be
+    tested on the eval. Latency 5.8 s against 6 s, so stream the reply.
+  - **Risks and rollout (40–45).** Injection through documents, stale policies, cost
+    spikes. Launch to 5% of traffic with weekly graded samples, then widen.
+
+  If you ran out of time before evals, practice the structure again with the clock
+  visible: evals and numbers are what interviewers remember.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Spend the first five minutes on requirements, and say every assumption aloud.
+- Start with the simplest design that meets them; add an agent only with a reason.
+- Have ready paragraphs for evals, cost and safety, and leave time for them.
+- Work out traffic, tokens, cost by model and a latency budget with round numbers.
+- Treat the model choice as something to test on an eval, and check prices first.
+</KeyTakeaways>

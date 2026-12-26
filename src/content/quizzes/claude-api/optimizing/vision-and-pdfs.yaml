@@ -1,0 +1,33 @@
+questions:
+  - prompt: A customer with a zero data retention (ZDR) agreement wants Claude to answer questions about their internal contracts. How should you send the PDFs?
+    options:
+      - Upload them with the Files API and reuse the file IDs
+      - As base64 document blocks in each request
+      - As signed URLs that expire after a few minutes
+      - As base64, but only after converting each page to PNG
+    answer: 1
+    explanation: The Files API isn't ZDR-eligible, and URL sources mean Anthropic's servers download the file, with the URL ending up in logs. Base64 PDFs work directly; there's no need to convert pages to images.
+  - prompt: You upload a 200-page PDF with the Files API and ask it ten questions in ten requests. What does uploading save you?
+    options:
+      - The input tokens for the PDF on requests 2 to 10
+      - Nothing; the Files API only exists for Managed Agents
+      - Re-sending the file's bytes with every request; the PDF is still billed as input tokens each time
+      - The output tokens, because the answers are cached
+    answer: 2
+    explanation: A file_id saves bandwidth and upload time, not tokens. To cut the input cost of repeated questions, put a cache_control breakpoint on the document block so later requests read it from cache.
+  - prompt: A citation on an answer about a PDF has start_page_number 4 and end_page_number 5. Which pages does the cited passage come from?
+    options:
+      - Page 4 only
+      - Pages 4 and 5
+      - Pages 5 and 6, because page numbers count from 0
+      - It depends on whether the PDF has a text layer
+    answer: 0
+    explanation: Page numbers count from 1, and end_page_number is exclusive, so start 4 and end 5 means page 4 alone.
+  - prompt: Your table extraction returns a cell "2,96O" in a column of delivery counts. What's the best design response?
+    options:
+      - Ask for cells as numbers in the schema, so a misread can't happen
+      - Raise the effort level until the model stops misreading
+      - Turn on citations so the model double-checks the cell
+      - Keep cells as strings and flag in code any cell in a mostly numeric column that doesn't parse as a number
+    answer: 3
+    explanation: Asking for numbers would hide the misread behind a guessed value. Keeping cells as printed and checking them in code catches it. Citations can't be combined with structured outputs, and higher effort doesn't guarantee a correct read.

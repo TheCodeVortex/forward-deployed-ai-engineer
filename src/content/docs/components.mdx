@@ -1,0 +1,273 @@
+---
+title: Component showcase
+description: Every component lessons can use, with live examples. Use the theme toggle to check both themes.
+type: reference
+pagefind: false
+---
+
+import {
+  Accordion,
+  Badge,
+  Callout,
+  Card,
+  CardGrid,
+  Checklist,
+  Exercise,
+  FileTree,
+  KeyTakeaways,
+  LinkCard,
+  Playground,
+  PyRunner,
+  Quiz,
+  Steps,
+  TabItem,
+  Tabs,
+  Term,
+} from '~/components/mdx';
+import parseSse from '~/examples/showcase/parse-sse.ts?raw';
+import tokensPy from '~/examples/showcase/tokens.py?raw';
+
+This page isn't in the sidebar. It shows every component a lesson can use, so their
+look can be reviewed in one place. Use the theme toggle in the header to check light
+and dark. Every component comes from one import:
+
+```ts
+import { Callout, Tabs, TabItem, Exercise, Quiz } from '~/components/mdx';
+```
+
+For the lesson header and footer (breadcrumbs, level, reading time, prerequisites,
+objectives, sources, and "Mark as complete"), see the
+[sample lesson](/claude-api/api-essentials/streaming/) and a
+[stub lesson](/claude-api/api-essentials/messages-api/).
+
+## Callouts
+
+Five types. Each has its own icon and label, so the meaning doesn't depend on color.
+
+<Callout type="note">
+  Context that helps but isn't essential. Supports **Markdown**, `inline code`, and [links](#callouts).
+</Callout>
+
+<Callout type="tip">A shortcut or a better way to do something.</Callout>
+
+<Callout type="warning">Something that will bite you if you skip it.</Callout>
+
+<Callout type="in-the-field">
+  How this plays out with a real customer: when they say "the AI feels slow," check
+  whether the app streams before you touch the model or the prompt.
+</Callout>
+
+<Callout type="interview-angle">
+  How this topic comes up in FDE interviews, and what a strong answer covers.
+</Callout>
+
+<Callout type="tip" title="Custom title">Any callout can take its own title.</Callout>
+
+## Code blocks
+
+Titles, highlighted lines, inserted and deleted lines, and copy buttons:
+
+```python title="client.py" {3} ins={4} del={5}
+import anthropic
+
+client = anthropic.Anthropic()
+model = "claude-opus-5-6"
+model = "an-old-model-id"
+```
+
+Line numbers and collapsed sections, for long samples:
+
+```ts showLineNumbers collapse={1-4}
+import Anthropic from "@anthropic-ai/sdk";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { argv } from "node:process";
+
+const client = new Anthropic();
+const message = await client.messages.create({
+  model: "claude-opus-5-6",
+  max_tokens: 16000,
+  messages: [{ role: "user", content: "Hello, Claude" }],
+});
+```
+
+Terminal frames for commands:
+
+```bash
+npm install @anthropic-ai/sdk
+```
+
+## Tabs
+
+Tabs with the same `syncKey` stay in sync across the whole site, so a reader who picks
+TypeScript keeps seeing TypeScript.
+
+<Tabs syncKey="lang">
+  <TabItem label="Python">
+
+  ```python
+  print("Hello from Python")
+  ```
+
+  </TabItem>
+  <TabItem label="TypeScript">
+
+  ```ts
+  console.log("Hello from TypeScript");
+  ```
+
+  </TabItem>
+</Tabs>
+
+## Steps
+
+<Steps>
+
+1. Install the SDK.
+2. Sign in with `ant auth login`, or set `ANTHROPIC_API_KEY`.
+3. Send your first request.
+
+</Steps>
+
+## Cards
+
+<CardGrid>
+  <Card title="Build agents" icon="rocket">
+    Tool use, the agent loop, and the Model Context Protocol.
+  </Card>
+  <Card title="Ship RAG" icon="open-book">
+    Chunking, embeddings, hybrid search, and evaluation.
+  </Card>
+</CardGrid>
+
+<LinkCard
+  title="Streaming responses"
+  description="The sample lesson, with the full lesson layout."
+  href="/claude-api/api-essentials/streaming/"
+/>
+
+## Accordion
+
+Accordions with the same `group` are exclusive: opening one closes the others.
+
+<Accordion title="Why not WebSockets?" group="faq">
+  A model response only flows one way, from server to client. Server-sent events do
+  exactly that over plain HTTP, with less to set up.
+</Accordion>
+
+<Accordion title="Does streaming cost more?" group="faq">
+  No. You pay for the same input and output tokens either way.
+</Accordion>
+
+## Checklist
+
+Ticks are saved in this browser, per page.
+
+<Checklist
+  id="demo"
+  title="Before your first customer demo"
+  items={[
+    'Run the demo end to end on the customer’s data',
+    'Prepare a fallback recording in case the network fails',
+    'Agree on what success looks like for this meeting',
+  ]}
+/>
+
+## Glossary terms
+
+Hover, tap, or focus an underlined term: <Term id="sse" /> are how the API streams,
+and streaming is the biggest lever on <Term id="ttft">time to first token</Term>.
+Each term links to the [glossary](/reference/glossary/).
+
+## Exercise
+
+<Exercise title="Count the text deltas" minutes={10}>
+  Stream a response and count how many `text_delta` events arrive. Print the count
+  after the stream ends, next to `usage.output_tokens`.
+
+  <div slot="hint">
+    Iterate over the stream's events and check `event.delta.type`.
+  </div>
+
+  <div slot="solution">
+
+  ```python
+  deltas = 0
+  with client.messages.stream(model="claude-opus-5-6", max_tokens=1024,
+                              messages=[{"role": "user", "content": "Hi"}]) as stream:
+      for event in stream:
+          if event.type == "content_block_delta" and event.delta.type == "text_delta":
+              deltas += 1
+      message = stream.get_final_message()
+  print(deltas, message.usage.output_tokens)
+  ```
+
+  </div>
+</Exercise>
+
+## Quiz
+
+<Quiz title="Try the quiz component" />
+
+## Diagrams
+
+Mermaid diagrams render to SVG at build time, in a light and a dark version, so they
+follow the theme toggle and need no JavaScript.
+
+```mermaid title="How a streamed response flows"
+sequenceDiagram
+    participant App
+    participant API as Claude API
+    App->>API: POST /v1/messages (stream: true)
+    API-->>App: message_start
+    loop For each chunk
+        API-->>App: content_block_delta
+    end
+    API-->>App: message_delta (stop_reason)
+    API-->>App: message_stop
+```
+
+```mermaid
+flowchart LR
+    D[Discovery] --> S[Scoping] --> P[PoC] --> Pi[Pilot] --> Pr[Production]
+    P -. learnings .-> S
+```
+
+## Runnable code
+
+TypeScript and JavaScript run in a Sandpack playground, loaded only when you click
+**Run**:
+
+<Playground title="parse-sse.ts" code={parseSse} />
+
+Python runs in your browser with Pyodide. It downloads once, on the first **Run**:
+
+<PyRunner title="tokens.py" code={tokensPy} />
+
+## Lesson summary
+
+Every lesson ends with a short recap box:
+
+<KeyTakeaways>
+- Lessons import every component from `~/components/mdx`.
+- Callouts, accordions, exercises, and diagrams work without JavaScript.
+- Quizzes, runners, and progress load small islands only where they appear.
+</KeyTakeaways>
+
+## Small pieces
+
+Badges: <Badge text="New" variant="tip" /> <Badge text="Beta" variant="caution" /> <Badge text="Deprecated" variant="danger" />
+
+File trees:
+
+<FileTree>
+- src/
+  - content/
+    - docs/
+      - claude-api/
+        - api-essentials/
+          - **streaming.mdx**
+    - quizzes/
+  - components/
+    - mdx/
+</FileTree>

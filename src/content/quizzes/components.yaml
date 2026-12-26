@@ -1,0 +1,16 @@
+questions:
+  - prompt: Where do quiz questions for a lesson live?
+    options:
+      - Inline in the MDX file as props
+      - In src/content/quizzes/<lesson-id>.yaml
+      - In localStorage
+    answer: 1
+    explanation: Keeping quizzes in a YAML collection means Zod validates every question at build time, including that the answer index points at a real option.
+
+  - prompt: What happens when a reader finishes this quiz?
+    options:
+      - Nothing is saved
+      - The score is sent to a server
+      - The best score is saved in this browser
+    answer: 2
+    explanation: Progress lives only in localStorage. There are no accounts in v1.

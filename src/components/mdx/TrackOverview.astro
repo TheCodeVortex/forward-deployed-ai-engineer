@@ -1,0 +1,139 @@
+---
+/**
+ * Body of a track overview page (<track>/index.mdx): the reader's progress in the
+ * track, then each module with its lessons. Reads the track from the page's ID.
+ *
+ * <TrackOverview />
+ */
+import LessonList from '~/components/progress/LessonList.astro';
+import Meter from '~/components/progress/Meter.astro';
+import ProgressBar from '~/components/progress/ProgressBar.astro';
+import { getCurriculum } from '~/lib/curriculum';
+
+const id = Astro.locals.starlightRoute.id;
+const { tracks } = await getCurriculum();
+const track = tracks.find((t) => t.slug === id);
+if (!track) throw new Error(`<TrackOverview /> is only for track overview pages, not "${id}".`);
+---
+
+<div class="fp-overview not-content">
+  <Meter
+    as="section"
+    class="fp-overview__summary"
+    lessons={track.lessons}
+    total={track.total}
+    available={track.available}
+    aria-label="Your progress in this track"
+  >
+    <p class="fp-overview__size">
+      {track.modules.length > 0 && `${track.modules.length} modules · `}
+      {track.total} lessons
+    </p>
+    <ProgressBar label={`${track.label} progress`} total={track.total} />
+    <p class="fp-overview__count">
+      <span data-fp-count>0</span> of {track.total} complete · <span data-fp-percent>0%</span>
+    </p>
+  </Meter>
+
+  {track.modules.length > 0 ? (
+    <ol class="fp-overview__modules" role="list">
+      {track.modules.map((mod, i) => (
+        <Meter
+          as="li"
+          class="fp-overview__module"
+          lessons={mod.lessons}
+          total={mod.total}
+          available={mod.available}
+        >
+          <div class="fp-overview__module-head">
+            <span class="fp-state" aria-hidden="true" />
+            <h2 class="fp-overview__module-title">
+              <span class="fp-overview__module-num">{i + 1}.</span>{' '}
+              {mod.entryHref ? <a href={mod.entryHref}>{mod.label}</a> : mod.label}
+            </h2>
+            <span class="fp-overview__module-count">
+              <span class="sr-only">
+                <span data-fp-state-label>{mod.available > 0 ? 'Not started' : 'Coming soon'}</span>
+                ,
+              </span>
+              <span data-fp-count>0</span>/{mod.total}
+            </span>
+          </div>
+          <LessonList lessons={mod.lessons} total={mod.total} />
+        </Meter>
+      ))}
+    </ol>
+  ) : (
+    <LessonList lessons={track.direct} total={track.total} />
+  )}
+</div>
+
+<style>
+  .fp-overview {
+    display: grid;
+    gap: 2rem;
+    margin-top: 1.5rem;
+  }
+  .fp-overview p {
+    margin: 0;
+  }
+  .fp-overview__summary {
+    display: grid;
+    gap: 0.625rem;
+    padding: 1.125rem 1.25rem;
+    border: 1px solid var(--fp-border);
+    border-radius: var(--fp-radius);
+    background: var(--fp-surface);
+  }
+  .fp-overview__size {
+    color: var(--fp-text-strong);
+    font-weight: 600;
+  }
+  .fp-overview__count {
+    color: var(--fp-text-muted);
+    font-size: var(--fp-text-sm);
+    font-variant-numeric: tabular-nums;
+  }
+  .fp-overview__modules {
+    display: grid;
+    gap: 1.75rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .fp-overview__module-head {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    padding-bottom: 0.5rem;
+    margin-bottom: 0.25rem;
+    border-bottom: 1px solid var(--fp-border);
+  }
+  .fp-overview__module-head .fp-state {
+    --size: 1.125rem;
+  }
+  .fp-overview__module-title {
+    flex: 1;
+    margin: 0;
+    color: var(--fp-text-strong);
+    font-size: var(--fp-text-lg);
+    font-weight: 650;
+    letter-spacing: -0.01em;
+  }
+  .fp-overview__module-title a {
+    color: inherit;
+    text-decoration: none;
+  }
+  .fp-overview__module-title a:hover {
+    color: var(--fp-accent);
+  }
+  .fp-overview__module-num {
+    color: var(--fp-text-subtle);
+    font-variant-numeric: tabular-nums;
+  }
+  .fp-overview__module-count {
+    color: var(--fp-text-muted);
+    font-size: var(--fp-text-sm);
+    font-variant-numeric: tabular-nums;
+  }
+</style>

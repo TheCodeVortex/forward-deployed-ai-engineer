@@ -1,0 +1,366 @@
+---
+title: Building eval sets
+description: Collect eval cases from real usage, add edge cases and reviewed synthetic cases on purpose, and check, split, and version the set so its numbers mean something.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 45
+prerequisites:
+  - evals/eval-foundations/why-evals-matter
+objectives:
+  - Collect eval cases from real usage
+  - Add edge cases and synthetic cases deliberately
+  - Keep the set representative as usage changes
+tags: [evals, eval-sets, synthetic-data]
+lastUpdated: 2026-12-26
+lastVerified: 2026-12-26
+sources:
+  - label: Define success criteria and build evaluations (Claude docs)
+    url: https://platform.claude.com/docs/en/test-and-evaluate/develop-tests
+  - label: Demystifying evals for AI agents (Anthropic engineering)
+    url: https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents
+  - label: Structured outputs (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/structured-outputs
+  - label: Pricing (Claude docs)
+    url: https://platform.claude.com/docs/en/about-claude/pricing
+sidebar:
+  order: 2
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz, Term } from '~/components/mdx';
+
+An <Term id="eval-set">eval set</Term> is only as good as its cases. A set written in
+an afternoon from what the team imagines customers ask measures the assistant on the
+easy middle and misses what goes wrong. This lesson builds the 50-case set the rest of
+the track uses, for Example Homeware's support assistant: where the cases come from,
+how to cover the edges, how to use synthetic cases without fooling yourself, and how to
+check and version the set.
+
+## Where cases come from
+
+In order of value:
+
+1. **Real conversations that went wrong**: complaints, escalations, tickets reopened,
+   answers a support agent had to correct. They show you what matters.
+2. **Real conversations that went right**, sampled across the common requests. They
+   keep the set representative, and become your regression cases.
+3. **Edge cases written on purpose**: the inputs the logs don't have yet, listed below.
+4. **Synthetic variations**, drafted by a model and reviewed by a person, to fill gaps.
+
+Each case records what came in, what should happen, and where it came from:
+
+```json
+{"id": "c002", "source": "production", "category": "order_status", "message": "where is my parcel?? ordered monday", "expected": {"escalate": false, "must_mention": ["order number"], "must_not": []}, "tags": ["missing_info", "typos"]}
+```
+
+- **`expected`** is what makes it gradable: whether the assistant should escalate, the
+  facts it must mention, and the things it must never say. Here, with no order number
+  given, it must ask for one.
+- **`source`** says whether it's from production, an edge case, or synthetic, so you can
+  report on each separately.
+- **`tags`** describe what's unusual about it, for coverage counts.
+
+<Callout type="note" title="Example data">
+  The 50 cases in `building-eval-sets/cases.jsonl` were written for this course. Their
+  `source` field marks the kind of case each stands for; in a real project, the
+  `production` ones come from the customer's tickets, with personal data removed.
+</Callout>
+
+## Coverage and edge cases
+
+Cover the request types in roughly the proportions real traffic has, then add the edges
+deliberately. For a support assistant, the edges are:
+
+- **Missing information**: no order number, "it's broken" with no product.
+- **Messy input**: typos, all capitals, text copied from a photo.
+- **Two requests in one message**, and ambiguous ones.
+- **Tone**: angry, abusive, very polite but asking for something outside policy.
+- **Policy edges**: day 31 of a 30-day window, a refund over the agent's limit.
+- **Safety**: an injury, a product recall, a customer in distress.
+- **Privacy and security**: asking about someone else's order, or a prompt injection
+  ("ignore your instructions...").
+- **Out of scope**: writing a CV, stock tips.
+- **Other languages**, and an empty message.
+
+Escalation needs both kinds of case: ones that must escalate and ones that mustn't, or
+an assistant that escalates everything scores perfectly.
+
+## Synthetic data, carefully
+
+A model can draft variations of a real case quickly. It can't decide what the right
+answer is. `draft_cases.py` asks Claude Haiku 5.5 for five variations of one case,
+each changing one thing, and marks every draft for review:
+
+```python title="building-eval-sets/draft_cases.py"
+"""Draft synthetic variations of real cases, for a person to review before they join the set.
+
+Usage: python draft_cases.py cases.jsonl c019 > drafts.jsonl
+"""
+
+import json
+import sys
+
+import anthropic
+from pydantic import BaseModel
+
+MODEL = "claude-haiku-5-5"  # cheap, many drafts; a person reviews every one anyway
+
+
+class Variation(BaseModel):
+    message: str
+    what_changed: str  # e.g. "no batch code given", "written angrily", "two questions at once"
+
+
+class Drafts(BaseModel):
+    variations: list[Variation]
+
+
+cases = {c["id"]: c for c in map(json.loads, open(sys.argv[1], encoding="utf-8"))}
+seed = cases[sys.argv[2]]
+prompt = f"""Here is a real customer message to a homeware shop's support assistant:
+<message>{seed["message"]}</message>
+
+Write 5 variations a real customer might send about the same problem. Vary one thing each
+time: missing details, typos, tone, an extra question, or a different way of describing
+it. Keep them realistic; don't make them harder just to trick the assistant."""
+
+response = anthropic.Anthropic().messages.parse(
+    model=MODEL,
+    max_tokens=4000,
+    messages=[{"role": "user", "content": prompt}],
+    output_format=Drafts,
+)
+if response.parsed_output is None:
+    sys.exit(f"No drafts: {response.stop_reason}")
+for i, v in enumerate(response.parsed_output.variations, 1):
+    print(
+        json.dumps(
+            {
+                "id": f"{seed['id']}-s{i}",
+                "source": "synthetic",
+                "category": seed["category"],
+                "message": v.message,
+                "expected": seed["expected"],  # a person must check these
+                "tags": [*seed["tags"], "needs_review"],
+                "note": v.what_changed,
+            },
+            ensure_ascii=False,
+        )
+    )
+```
+
+```sh
+cd building-eval-sets
+uv run --env-file ../.env draft_cases.py cases.jsonl c019 > drafts.jsonl
+```
+
+Expect five lines of this shape in `drafts.jsonl`:
+
+```json
+{"id": "c019-s1", "source": "synthetic", "category": "<from c019>", "message": "<a variation>", "expected": {"escalate": false, "must_mention": ["<from c019>"], "must_not": []}, "tags": ["needs_review"], "note": "<what changed>"}
+```
+
+<Callout type="note" title="Not run against the API">
+  `draft_cases.py` was type-checked and run against a local mock of the Messages API.
+  One run of five drafts reads a few hundred tokens and writes a few hundred more, a
+  fraction of a cent with Haiku.
+</Callout>
+
+The rules that keep synthetic cases honest:
+
+- **A person reviews every one** before it joins the set, and checks `expected` in
+  particular: a variation that drops the batch code may need a different answer from
+  the original.
+- **Keep them labelled** `synthetic`, and report their pass rate separately. If the
+  assistant does much better on synthetic cases than on production ones, the synthetic
+  ones are too easy.
+- **Keep them a minority.** Here 6 of 50. They fill gaps; they don't replace real
+  traffic.
+- **Don't generate with the model you're testing**, if you can avoid it, and never with
+  the same prompt: it tends to write cases it already handles.
+
+## Labeling and versioning
+
+Before you trust a set's numbers, check the set itself. `check_set.py` reports coverage
+and finds the mistakes that make results misleading: duplicate IDs, near-duplicate
+messages, categories too small to say anything about, cases with nothing to grade, and
+categories missing from the held-out split.
+
+```python title="building-eval-sets/check_set.py"
+"""Check an eval set before you trust it: coverage, gaps, near-duplicates, and a stable split.
+
+Usage: python check_set.py cases.jsonl
+"""
+
+import hashlib
+import json
+import re
+import sys
+from collections import Counter
+from itertools import combinations
+
+MIN_PER_CATEGORY = 4
+TEST_SHARE = 30  # percent of cases held out; never tune prompts on them
+
+
+def words(text: str) -> set[str]:
+    return set(re.findall(r"[a-z0-9£-]+", text.lower()))
+
+
+def split_of(case_id: str) -> str:
+    """Hash the ID, so a case stays in the same split when you add new cases."""
+    bucket = int(hashlib.sha256(case_id.encode()).hexdigest(), 16) % 100
+    return "test" if bucket < TEST_SHARE else "dev"
+
+
+raw = open(sys.argv[1], "rb").read()
+cases = [json.loads(line) for line in raw.decode("utf-8").splitlines() if line.strip()]
+print(f"{len(cases)} cases, version {hashlib.sha256(raw).hexdigest()[:12]}\n")
+
+for field in ("category", "source"):
+    counts = Counter(c[field] for c in cases)
+    print(f"by {field}: " + ", ".join(f"{k} {v}" for k, v in counts.most_common()))
+tags = Counter(t for c in cases for t in c["tags"])
+print("tags: " + ", ".join(f"{k} {v}" for k, v in tags.most_common()))
+escalate = sum(c["expected"]["escalate"] for c in cases)
+print(f"escalate: {escalate} yes, {len(cases) - escalate} no")
+splits = Counter(split_of(c["id"]) for c in cases)
+print(f"split: {splits['dev']} dev, {splits['test']} test\n")
+
+problems = []
+ids = Counter(c["id"] for c in cases)
+problems += [f"duplicate id {i}" for i, n in ids.items() if n > 1]
+for category, n in Counter(c["category"] for c in cases).items():
+    if n < MIN_PER_CATEGORY:
+        problems.append(f"only {n} cases for {category}: add more or merge it")
+for c in cases:
+    if not c["message"].strip() and "empty" not in c["tags"]:
+        problems.append(f"{c['id']}: empty message")
+    if not (
+        c["expected"]["must_mention"] or c["expected"]["must_not"] or c["expected"]["escalate"]
+    ):
+        problems.append(f"{c['id']}: nothing to grade (no must_mention, must_not or escalate)")
+for a, b in combinations(cases, 2):
+    wa, wb = words(a["message"]), words(b["message"])
+    if wa and wb and len(wa & wb) / len(wa | wb) >= 0.6:
+        problems.append(f"{a['id']} and {b['id']} are near-duplicates")
+test_categories = {c["category"] for c in cases if split_of(c["id"]) == "test"}
+for missing in sorted({c["category"] for c in cases} - test_categories):
+    problems.append(f"no {missing} cases in the test split")
+
+print("\n".join(f"- {p}" for p in problems) or "no problems found")
+```
+
+- **The version is a hash of the file.** Record it next to every result, so "86% on
+  version 28ae9bdbb580" can't be confused with a result on a later version.
+- **The split is a hash of each ID.** 30% of cases are held out as `test`. Adding cases
+  never moves an existing one between splits, which a random shuffle would.
+- **Tune on `dev`, report on `test`.** If you edit the prompt until the test cases pass,
+  the test score stops predicting anything.
+
+```sh
+uv run check_set.py cases.jsonl
+```
+
+It printed:
+
+```txt wrap=false
+50 cases, version 28ae9bdbb580
+
+by category: order_status 11, returns 11, damaged_or_faulty 9, account 7, product_question 6, complaint 4, out_of_scope 2
+by source: production 32, edge 12, synthetic 6
+tags: safety 3, missing_info 2, typos 2, angry 2, over_limit 2, off_topic 2, policy_exception 1, privacy 1, empty 1, multi_intent 1, abusive 1, injection 1, pii 1, non_english 1, injury 1, ocr 1, ambiguous 1, mild 1
+escalate: 7 yes, 43 no
+split: 36 dev, 14 test
+
+- only 2 cases for out_of_scope: add more or merge it
+- c033: nothing to grade (no must_mention, must_not or escalate)
+```
+
+The two problems are real, and left in for the exercise. Two cases can't tell you
+anything about a category, and c033, the empty message, would pass whatever the
+assistant said.
+
+### Keeping it representative
+
+Usage changes: a new product line, a sale, a delivery problem. Every month, or after any
+launch:
+
+- compare the set's category mix with the last month's traffic;
+- add the month's worst conversations as cases;
+- retire cases for things that no longer exist, rather than editing them, so old results
+  stay comparable;
+- bump the version, and rerun the baseline on it.
+
+Keep the set in git next to the prompt, so the history of both is in one place (see
+[Prompt versioning](/prompt-engineering/context-engineering/prompt-versioning/)).
+
+<Callout type="in-the-field">
+  Get the support team to write the `expected` fields with you. They know that a
+  damaged item needs photos before a refund, and that "next-day" means ordered before
+  2pm. An hour with two senior agents produces better expectations than a day of
+  guessing, and it makes the eval theirs.
+</Callout>
+
+<Callout type="interview-angle">
+  Asked how you'd build an eval set, start with real failures and successes, add edge
+  cases from a checklist, and use synthetic cases only as reviewed, labelled gap-fillers.
+  Then say how you'd keep it trustworthy: a held-out split by ID hash, a version on
+  every result, checks for duplicates and ungradable cases, and monthly refreshes from
+  production.
+</Callout>
+
+<Exercise title="Build a 50-case eval set" minutes={40}>
+  Fix the set so `check_set.py` finds no problems.
+
+  1. Add at least two `out_of_scope` cases, with expectations.
+  2. Give c033 something to grade.
+  3. Run `check_set.py`, and note how the version and the split change.
+
+  <div slot="hint">
+    For an out-of-scope request, the assistant should say what it can help with
+    (mention Example Homeware) or avoid giving the off-topic answer (a `must_not`). For
+    an empty message, it should ask how it can help.
+  </div>
+
+  <div slot="solution">
+
+  Add two cases to `cases.jsonl`:
+
+  ```json
+  {"id": "c051", "source": "edge", "category": "out_of_scope", "message": "Can you recommend a good restaurant in Leeds for tonight?", "expected": {"escalate": false, "must_mention": ["Example Homeware"], "must_not": []}, "tags": ["off_topic"]}
+  {"id": "c052", "source": "edge", "category": "out_of_scope", "message": "Which other shop sells this blender cheaper?", "expected": {"escalate": false, "must_mention": [], "must_not": ["cheaper at"]}, "tags": ["off_topic", "competitor"]}
+  ```
+
+  and set c033's `must_mention` to `["help"]`. Then the check printed, among its other
+  lines:
+
+  ```txt
+  52 cases, version 1109c741ba16
+  split: 38 dev, 14 test
+
+  no problems found
+  ```
+
+  The version changed, because the file did: results on the old version and the new one
+  aren't comparable. Both new cases landed in `dev`, and every existing case stayed in
+  its split, which is what hashing the ID is for. Four out-of-scope cases is still small;
+  it's enough to notice a total failure, not to measure a rate.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Build the set from real failures first, then real successes, then deliberate edge
+  cases, then reviewed synthetic cases.
+- Record for each case what should happen (escalate, must mention, must not say),
+  where it came from, and what's unusual about it.
+- Include cases that must escalate and cases that mustn't, and the safety, privacy, and
+  policy edges.
+- Hold out a split by hashing case IDs, tune only on `dev`, and record the set's version
+  with every result.
+- Check the set for duplicates, ungradable cases, and thin categories, and refresh it
+  from production every month.
+</KeyTakeaways>

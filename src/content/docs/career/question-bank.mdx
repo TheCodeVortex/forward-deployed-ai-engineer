@@ -1,0 +1,261 @@
+---
+title: "Question bank"
+description: "Practice questions for every interview stage, collected from across the wiki, with notes on strong answers. Behavioral questions with the shape of a good answer, the technical and customer questions from every track, and a drill script that picks your next set from your weakest stage."
+type: lesson
+status: complete
+level: beginner
+estimatedTime: 45
+prerequisites:
+  - career/the-interview-process
+objectives:
+  - "Practice with realistic questions for each stage"
+  - "Review what strong answers include"
+  - "Track your weak areas"
+tags: [career, interviews]
+lastUpdated: 2026-12-26
+sidebar:
+  order: 7
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz } from '~/components/mdx';
+
+Every lesson in this wiki ends with an interview angle: a question you might be
+asked about its topic, and what a strong answer includes. This page collects them
+into one bank, adds the behavioral questions every loop asks, and gives you a
+script that picks what to practice next from your own scores.
+
+## Behavioral and motivation
+
+These come up in almost every loop. Prepare a story for each, in the shape
+**situation, what you did, result, what you learned**, two minutes long, with a
+number in the result where you can.
+
+| Question | A strong answer includes |
+| --- | --- |
+| Why do you want to be an FDE? | Both halves of the role, with evidence you've enjoyed each |
+| Tell me about a time you disagreed with a customer or stakeholder. | Their view stated fairly, the data you used, the outcome, the relationship after |
+| Tell me about a project that failed. | Your part in it, what you'd do differently, and what you changed since |
+| Tell me about a time the requirements were unclear. | How you found the real problem, and the scope you agreed |
+| Tell me about a time you had to learn something fast. | What, how, how quickly, and the result it led to |
+| Tell me about a time you pushed back on a deadline or a request. | The trade-off you explained, the options you gave, and what was decided |
+| How do you decide what to work on when everything is urgent? | Impact on the customer's goal, cost of delay, and saying no out loud |
+
+Interviewers dig into one story with follow-ups: "what did you say exactly?", "what
+would you do differently?". Stories you made up or polished too much don't survive
+the second follow-up. Use real ones, and be specific.
+
+## Technical and system design
+
+The technical questions come from the interview angles across the wiki: the Claude
+API, prompting, retrieval, agents, evals, production and security, plus system
+design and coding from this track. Each is in `questions.toml` with its page and
+the notes on a strong answer:
+
+```toml title="question-bank/questions.toml (first entry)"
+[[questions]]
+stage = "technical"
+question = "Agent or workflow?"
+page = "/agents/agent-fundamentals/workflows-vs-agents/"
+strong_answer = "Define both by who chooses the next step, then go through complexity, value, viability, and cost of error. Mention compounding error and that a workflow's steps can be tested one by one. Strong answers end with a hybrid: a workflow for the known paths, an agent with limits for the rest."
+```
+
+Answer each out loud before reading the notes. Then open the page and check the
+details: the notes are a summary, and interviewers follow up on the details.
+
+## Customer scenarios
+
+The customer questions come from the Customer craft track and the case studies:
+discovery, scoping, success metrics, proposals, pilots, trade-offs, stakeholders,
+and handoffs. Practice them two ways: as questions ("how do you run a discovery
+call?"), and as role-plays with
+[the role-play script](/career/customer-role-play/), which tests whether you can
+do it, not only describe it.
+
+## Questions to ask them
+
+Every interview ends with your questions. Prepare two or three per interviewer, from
+the list in [The interview process](/career/the-interview-process/): how
+engagements run, how the role is measured, and what happens after handoff.
+
+## How to practice
+
+Keep a log of every question you practice, with a strict score from 1 (couldn't
+answer) to 4 (would pass a real interview):
+
+```csv title="question-bank/practice_log.csv"
+date,question,score
+2026-12-01,Why do you want to be an FDE?,3
+2026-12-01,Long context or RAG?,3
+2026-12-02,How do you run a discovery call?,2
+2026-12-02,Which model would you pick?,4
+2026-12-03,How do you scope an AI project?,2
+2026-12-03,This feature costs too much. What do you do?,3
+2026-12-05,How do you handle a vague brief?,1
+2026-12-05,How would you handle PII in an LLM feature?,2
+2026-12-08,Why do you want to be an FDE?,4
+2026-12-08,How do you run a discovery call?,3
+```
+
+`drill.py` reads the bank and your log, shows your average by stage, and picks the
+next five questions: stages you haven't practiced first, then your weakest, never
+more than three from one stage.
+
+```python title="question-bank/drill.py"
+"""Pick your next practice questions, weighted to your weakest stage.
+
+  uv run drill.py questions.toml practice_log.csv
+  uv run drill.py questions.toml practice_log.csv --notes   # show what strong answers include
+Log each answer you practice in practice_log.csv: date, question, and a score from 1
+(couldn't answer) to 4 (would pass a real interview). Score out loud, and be strict.
+"""
+
+import csv
+import sys
+import tomllib
+from collections import defaultdict
+
+PER_SET = 5
+
+
+def main(bank_path: str, log_path: str, notes: bool) -> None:
+    with open(bank_path, "rb") as f:
+        bank = tomllib.load(f)["questions"]
+    with open(log_path, encoding="utf-8", newline="") as f:
+        log = list(csv.DictReader(f))
+    stage_of = {q["question"]: q["stage"] for q in bank}
+    scores: dict[str, list[int]] = defaultdict(list)
+    times: dict[str, int] = defaultdict(int)
+    last: dict[str, str] = {}
+    for row in log:
+        if row["question"] in stage_of:
+            scores[stage_of[row["question"]]].append(int(row["score"]))
+            times[row["question"]] += 1
+            last[row["question"]] = max(last.get(row["question"], ""), row["date"])
+
+    stages = sorted({q["stage"] for q in bank})
+    average = {s: sum(scores[s]) / len(scores[s]) if scores[s] else 0.0 for s in stages}
+    print(f"{len(bank)} questions, {len(log)} practiced\n")
+    print(f"{'stage':<12}{'questions':>10}{'practiced':>11}{'average':>9}")
+    for s in stages:
+        shown = f"{average[s]:.1f}" if scores[s] else "-"
+        print(f"{s:<12}{sum(q['stage'] == s for q in bank):>10}{len(scores[s]):>11}{shown:>9}")
+
+    # unpracticed stages first, then the lowest average; within a stage, least practiced, oldest
+    def priority(q: dict) -> tuple:
+        s = q["stage"]
+        return (bool(scores[s]), average[s], times[q["question"]], last.get(q["question"], ""))
+
+    print("\nnext:")
+    picked, per_stage = [], defaultdict(int)
+    for q in sorted(bank, key=priority):
+        if per_stage[q["stage"]] < 3:  # at most 3 from one stage, so a set stays mixed
+            picked.append(q)
+            per_stage[q["stage"]] += 1
+        if len(picked) == PER_SET:
+            break
+    for i, q in enumerate(picked, start=1):
+        print(f"{i}. [{q['stage']}] {q['question']}  ({q['page']})")
+        if notes:
+            print(f"   strong answers: {q['strong_answer']}")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1], sys.argv[2], "--notes" in sys.argv[3:])
+```
+
+```sh
+uv run drill.py questions.toml practice_log.csv
+```
+
+```txt wrap=false
+50 questions, 10 practiced
+
+stage        questions  practiced  average
+behavioral           6          2      3.5
+customer            13          4      2.0
+project              3          0        -
+technical           28          4      3.0
+
+next:
+1. [project] How would you stop a prompt change from breaking production?  (/capstones/eval-harness/)
+2. [project] How do you make an agent safe to give write access?  (/capstones/mcp-integration-agent/)
+3. [project] How did you know your RAG system was good?  (/capstones/rag-knowledge-assistant/)
+4. [customer] How do you set an accuracy target for extraction?  (/case-studies/document-extraction-pipeline/)
+5. [customer] How do you give an agent write access safely?  (/case-studies/sales-ops-copilot/)
+```
+
+Practice in short sessions, five questions at a time, out loud, ideally recorded or
+with a friend. Score yourself straight after, log it, and run the drill again.
+
+<Callout type="in-the-field" title="The bank grows with the job">
+Keep adding to it. Every hard question a customer asks you, write it down with the
+answer you wish you'd given. Over a year that becomes the most useful file you own.
+</Callout>
+
+<Callout type="interview-angle">
+  For "tell me about a time you disagreed with a customer?", say: what they wanted and
+  why it was reasonable from their side, what the data showed, how you raised it
+  (privately, early, with options), what was decided, and how the relationship was
+  afterwards.
+</Callout>
+
+<Exercise title="A first practice set" minutes={30}>
+Start your own log: copy `practice_log.csv`, delete the sample rows, and answer the
+five questions `drill.py` gives you on the sample log, out loud, two minutes each.
+Score each one, log it, and run the drill again. What changed in the next set?
+
+```sh
+uv run drill.py questions.toml practice_log.csv --notes
+```
+
+  <div slot="hint">
+
+  Answer before reading the notes; `--notes` is for checking afterwards. Score
+  against the notes strictly: a 3 means you covered nearly everything in them.
+
+  </div>
+
+  <div slot="solution">
+
+  On the sample log, with the notes:
+
+  ```txt wrap=false
+  50 questions, 10 practiced
+
+  stage        questions  practiced  average
+  behavioral           6          2      3.5
+  customer            13          4      2.0
+  project              3          0        -
+  technical           28          4      3.0
+
+  next:
+  1. [project] How would you stop a prompt change from breaking production?  (/capstones/eval-harness/)
+     strong answers: An eval set with a held-out split and critical cases tagged; code graders where possible and a judge checked against people; a CI gate with a floor, a maximum drop, and no broken critical cases; and a deliberate regression to prove the gate works.
+  2. [project] How do you make an agent safe to give write access?  (/capstones/mcp-integration-agent/)
+     strong answers: Expose only the tools it needs; put fixed rules in the tool servers; decide approvals in code from a written policy; log every call; audit the logs against the policy over repeated runs, including hostile inputs; and report what's left with numbers.
+  3. [project] How did you know your RAG system was good?  (/capstones/rag-knowledge-assistant/)
+     strong answers: An eval set of 60 questions in four kinds, written before tuning; hit@5 and citation precision for retrieval; a model judge I checked against my own grades on 30 answers; pass rate with its interval; and the kind it's still weak on, with what I'd try next.
+  4. [customer] How do you set an accuracy target for extraction?  (/case-studies/document-extraction-pipeline/)
+     strong answers: Measure how accurate people are today, set the target against that, let validation checks decide what to trust, and choose the auto-post threshold from an audit using the worst likely error rate. Then route the rest to review and keep auditing in production.
+  5. [customer] How do you give an agent write access safely?  (/case-studies/sales-ops-copilot/)
+     strong answers: Give it read-only tools and one write that only creates a proposal a person approves; treat customer text as untrusted; then earn autonomy field by field from measured approval rates, keeping approval on anything high-stakes, and dropping fields people keep rejecting.
+  ```
+
+  The first set is from the project stage because the sample log has none of it
+  yet. Once you log scores for those, the next set moves to the stage with the lowest
+  average, customer at 2.0 in the sample, and to the questions you've practiced
+  least. A stage leaves the front of the queue only when its average rises, which is
+  the point: the drill keeps you on what you're worst at.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Prepare a real two-minute story for each behavioral question, with a result.
+- Answer technical and customer questions out loud before reading the notes.
+- Practice customer skills as role-plays too, not only as questions.
+- Log every practice answer with a strict score, and let the drill pick the next set.
+- Keep adding the hard questions customers ask you, with the answer you wish you'd given.
+</KeyTakeaways>

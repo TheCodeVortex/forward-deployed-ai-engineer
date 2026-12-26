@@ -1,0 +1,412 @@
+---
+title: Async and streams
+description: Handle promises, concurrency limits, cancellation with AbortController, and streaming data with web streams and async iteration in Node.js.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 45
+prerequisites:
+  - foundations/production-typescript/node-and-ts-setup
+objectives:
+  - Run async work concurrently with Promise.all and Promise.allSettled
+  - Limit how many operations run at once
+  - Cancel work and set timeouts with AbortController and AbortSignal
+  - Consume and transform streams, including server-sent events
+tags: [foundations, typescript, async, streaming]
+lastUpdated: 2026-12-25
+lastVerified: 2026-12-25
+sources:
+  - label: Using promises (MDN)
+    url: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Guide/Using_promises
+  - label: AbortSignal (MDN)
+    url: https://developer.mozilla.org/en-US/docs/Web/API/AbortSignal
+  - label: Web Streams API (Node.js docs)
+    url: https://nodejs.org/api/webstreams.html
+  - label: Server-sent events (HTML standard)
+    url: https://html.spec.whatwg.org/multipage/server-sent-events.html
+sidebar:
+  order: 3
+---
+
+import limiter from '~/examples/foundations/async-and-streams/limiter.ts?raw';
+import { Callout, Exercise, KeyTakeaways, Playground, Quiz } from '~/components/mdx';
+
+Node.js was built around waiting: one thread, an event loop, and callbacks when I/O
+completes. Modern TypeScript wraps that in promises and `async`/`await`, which read
+almost like synchronous code. Three things still trip people up in AI integration
+work: running too much at once, never giving up on a slow call, and handling a
+response that arrives in pieces. This lesson covers all three.
+
+## Promises and async functions
+
+A **promise** is a value that will arrive later, or an error that will. An `async`
+function always returns a promise, and `await` pauses the function until the promise
+settles:
+
+```ts title="basics.ts"
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function fetchStatus(source: string, ms: number): Promise<string> {
+  await sleep(ms); // stands in for a network call
+  if (source === "billing") throw new Error("billing API is down");
+  return `${source}: ok`;
+}
+
+let start = performance.now();
+for (const source of ["crm", "helpdesk"]) {
+  await fetchStatus(source, 500); // one after another
+}
+console.log(`sequential: ${Math.round(performance.now() - start)}ms`);
+
+start = performance.now();
+const results = await Promise.all([fetchStatus("crm", 500), fetchStatus("helpdesk", 500)]);
+console.log(`together: ${Math.round(performance.now() - start)}ms`, results);
+
+try {
+  await fetchStatus("billing", 100);
+} catch (error) {
+  console.log(`caught: ${(error as Error).message}`);
+}
+```
+
+```text
+sequential: 1003ms
+together: 501ms [ 'crm: ok', 'helpdesk: ok' ]
+caught: billing API is down
+```
+
+Top-level `await` works in ES modules, so scripts don't need an `async main()`
+wrapper.
+
+<Callout type="warning" title="Unhandled rejections crash Node">
+  A promise that rejects with nobody awaiting it or catching it is an **unhandled
+  rejection**, and Node stops the process. In a server, that's an outage caused by
+  one bad webhook. Always `await` or `.catch()` every promise. The
+  `no-floating-promises` lint rule from [the setup lesson](/foundations/production-typescript/node-and-ts-setup/)
+  catches the ones you forget.
+</Callout>
+
+## Running work concurrently
+
+The `Promise` helpers differ in what they do when something fails:
+
+| Helper | Resolves with | When one fails |
+| ------ | ------------- | -------------- |
+| `Promise.all` | An array of results | Rejects immediately. The others keep running, and their results are lost |
+| `Promise.allSettled` | An array of `{ status, value }` or `{ status, reason }` | Never rejects. You check each result |
+| `Promise.race` | The first promise to settle | Rejects if the first one to settle rejected |
+| `Promise.any` | The first promise to succeed | Rejects only if all of them fail |
+
+For bulk work, where you want every result you can get, `allSettled` is usually the
+right choice:
+
+```ts title="settled.ts"
+async function enrich(id: number): Promise<string> {
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  if (id % 4 === 0) throw new Error(`record ${id} not found`);
+  return `record ${id} enriched`;
+}
+
+const results = await Promise.allSettled([1, 2, 3, 4, 5, 6, 7, 8].map(enrich));
+const ok = results.filter((r) => r.status === "fulfilled").map((r) => r.value);
+const failed = results.filter((r) => r.status === "rejected").map((r) => String(r.reason));
+console.log(`${ok.length} ok, ${failed.length} failed:`, failed);
+```
+
+```text
+6 ok, 2 failed: [ 'Error: record 4 not found', 'Error: record 8 not found' ]
+```
+
+### Limiting concurrency
+
+`Promise.all(items.map(work))` starts **every** operation at once. With 2,000 items,
+that's 2,000 simultaneous requests: rate limits, exhausted sockets, and a customer's
+API that falls over. Cap the number in flight. A small helper is enough:
+
+<Playground title="limiter.ts" code={limiter} />
+
+Each "worker" takes the next item when it finishes its current one, so at most
+`limit` run at once, and results stay in input order. Press **Run** to see that the
+peak never goes above 3. If you'd rather use a package,
+[p-limit](https://github.com/sindresorhus/p-limit) does the same job.
+
+## Cancellation and timeouts
+
+A request you can't cancel will eventually hang your service. Node uses
+`AbortController` and `AbortSignal` for cancellation, and `fetch`, timers, most
+Node APIs, and the Anthropic SDK all accept a `signal`.
+
+```ts title="timeouts.ts"
+async function getWithTimeout(url: string, ms: number): Promise<string> {
+  try {
+    const response = await fetch(url, { signal: AbortSignal.timeout(ms) });
+    return `status ${response.status}`;
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "TimeoutError") {
+      return `gave up after ${ms}ms`;
+    }
+    throw error;
+  }
+}
+
+console.log(await getWithTimeout("https://10.255.255.1/", 1000)); // an address that never answers
+```
+
+```text
+gave up after 1000ms
+```
+
+`AbortSignal.timeout(ms)` aborts by itself after the delay. To let the user cancel
+**and** enforce a timeout, combine signals with `AbortSignal.any`:
+
+```ts title="cancel.ts"
+const userCancel = new AbortController();
+const signal = AbortSignal.any([userCancel.signal, AbortSignal.timeout(30_000)]);
+
+setTimeout(() => {
+  userCancel.abort(new Error("user pressed stop"));
+}, 200);
+
+try {
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(resolve, 5_000); // a long job
+    signal.addEventListener("abort", () => {
+      clearTimeout(timer);
+      reject(signal.reason as Error);
+    });
+  });
+} catch (error) {
+  console.log(`stopped: ${(error as Error).message}`);
+}
+```
+
+```text
+stopped: user pressed stop
+```
+
+Pass your signal down to everything the operation calls, so cancelling stops all of
+it. With the Anthropic SDK, the signal goes in the request options, the second
+argument:
+
+```ts
+import Anthropic from "@anthropic-ai/sdk";
+
+const client = new Anthropic();
+const controller = new AbortController();
+
+const message = await client.messages.create(
+  {
+    model: "claude-opus-5-6",
+    max_tokens: 1024,
+    messages: [{ role: "user", content: "Summarize our refund policy in one sentence." }],
+  },
+  { signal: controller.signal }, // controller.abort() cancels the HTTP request
+);
+console.log(message.stop_reason);
+```
+
+## Streams and async iteration
+
+Some responses arrive in pieces: a large file download, a CSV export, or a model's
+answer streamed token by token. `fetch` exposes the body as a **web stream**
+(`ReadableStream<Uint8Array>`), and you read it with `for await`:
+
+```ts
+const response = await fetch("https://example.com/large-export.csv");
+if (!response.body) throw new Error("no body");
+
+let lines = 0;
+for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
+  lines += chunk.split("\n").length - 1; // chunks are arbitrary pieces, not lines
+}
+console.log(`${lines} lines`);
+```
+
+`TextDecoderStream` turns bytes into text, and handles characters that are split
+across two chunks. The chunks themselves split wherever the network did, in the
+middle of a line or even a word, so any format with lines or records needs a buffer.
+
+An **async generator** (`async function*`) is the cleanest way to turn one stream
+into another. It reads chunks, buffers them, and `yield`s whole lines:
+
+```ts title="lines.ts"
+export async function* lines(stream: ReadableStream<string>): AsyncGenerator<string> {
+  let buffer = "";
+  for await (const chunk of stream) {
+    buffer += chunk;
+    const parts = buffer.split("\n");
+    buffer = parts.pop() ?? ""; // the last part may be incomplete
+    yield* parts;
+  }
+  if (buffer) yield buffer;
+}
+
+// Chunks that split mid-line, like a real network would:
+const chunks = ["id,sub", "ject\n1,Login fa", "ils\n2,Refund\n"];
+const source = new ReadableStream<string>({
+  start(controller) {
+    for (const chunk of chunks) controller.enqueue(chunk);
+    controller.close();
+  },
+});
+for await (const line of lines(source)) console.log(line);
+```
+
+```text
+id,subject
+1,Login fails
+2,Refund
+```
+
+## Server-sent events
+
+**Server-sent events** (SSE) is the format most LLM APIs, including the Claude API,
+use to stream responses. It's text over a long-lived HTTP response, with events
+separated by a blank line:
+
+```text
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hello"}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":", world"}}
+
+```
+
+Each event has optional `event:` and `id:` lines and one or more `data:` lines. A
+line starting with `:` is a comment, often used as a keep-alive. The official SDKs
+parse this for you, as the [streaming lesson](/claude-api/api-essentials/streaming/)
+shows. You'll still write an SSE parser yourself when you consume another service's
+stream or build a proxy in front of the model, which is what the exercise does.
+
+<Callout type="in-the-field">
+  Corporate proxies and load balancers often buffer responses, so a "streaming"
+  answer arrives all at once after 40 seconds. If streaming works on your laptop but
+  not inside the customer's network, check for buffering (for example in nginx, set
+  `proxy_buffering off`), and make sure idle timeouts are longer than your slowest
+  response.
+</Callout>
+
+<Exercise title="Stream and transform an SSE response" minutes={35}>
+  Build a client that consumes an SSE stream and prints text as it arrives:
+
+  1. Write `parseSSE(stream)`, an async generator that yields
+     `{ event, data }` objects from a `ReadableStream<string>`. Join multiple `data:`
+     lines with `\n`, ignore comment lines, and handle events split across chunks.
+  2. Start a local server with `node:http` that sends five `content_block_delta`
+     events, 100 ms apart, in the Claude format above, then a `message_stop` event.
+  3. Print each text delta without a newline as it arrives.
+  4. Add a 300 ms timeout with `AbortSignal.timeout`, and print how much text arrived
+     before it fired.
+
+  <div slot="hint">
+    Buffer the text and split on `"\n\n"`: every part except the last is a complete
+    event. Within an event, split on `"\n"` and look at the prefix of each line. Send
+    `res.write()` calls with `setTimeout` between them on the server.
+  </div>
+
+  <div slot="solution">
+
+  ```ts title="sse.ts"
+  import { createServer } from "node:http";
+  import type { AddressInfo } from "node:net";
+
+  interface SSEEvent {
+    event: string;
+    data: string;
+  }
+
+  export async function* parseSSE(stream: ReadableStream<string>): AsyncGenerator<SSEEvent> {
+    let buffer = "";
+    for await (const chunk of stream) {
+      buffer += chunk.replaceAll("\r\n", "\n");
+      const blocks = buffer.split("\n\n");
+      buffer = blocks.pop() ?? "";
+      for (const block of blocks) {
+        let event = "message";
+        const data: string[] = [];
+        for (const line of block.split("\n")) {
+          if (line.startsWith(":")) continue; // comment or keep-alive
+          const colon = line.indexOf(":");
+          const field = colon === -1 ? line : line.slice(0, colon);
+          const value = colon === -1 ? "" : line.slice(colon + 1).replace(/^ /, "");
+          if (field === "event") event = value;
+          else if (field === "data") data.push(value);
+        }
+        if (data.length > 0) yield { event, data: data.join("\n") };
+      }
+    }
+  }
+
+  // A stand-in for a streaming API.
+  function sseEvent(event: string, data: object): string {
+    return `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+  }
+
+  const words = ["Refunds ", "are ", "processed ", "within ", "5 days."];
+  const server = createServer((_req, res) => {
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    res.write(": keep-alive\n\n");
+    words.forEach((text, i) => {
+      const delta = { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } };
+      setTimeout(() => res.write(sseEvent("content_block_delta", delta)), (i + 1) * 100);
+    });
+    const done = (words.length + 1) * 100;
+    setTimeout(() => res.end(sseEvent("message_stop", { type: "message_stop" })), done);
+  });
+  server.listen(0);
+  const url = `http://localhost:${(server.address() as AddressInfo).port}`;
+
+  async function streamText(timeoutMs: number): Promise<string> {
+    let text = "";
+    try {
+      const response = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+      if (!response.body) throw new Error("no body");
+      for await (const { event, data } of parseSSE(
+        response.body.pipeThrough(new TextDecoderStream()),
+      )) {
+        if (event !== "content_block_delta") continue;
+        const parsed = JSON.parse(data) as { delta: { text: string } };
+        process.stdout.write(parsed.delta.text);
+        text += parsed.delta.text;
+      }
+      process.stdout.write("\n");
+    } catch (error) {
+      if (!(error instanceof DOMException && error.name === "TimeoutError")) throw error;
+      process.stdout.write(`\n[timed out after ${timeoutMs}ms]\n`);
+    }
+    return text;
+  }
+
+  await streamText(5_000);
+  const partial = await streamText(300);
+  console.log(`received before the timeout: ${JSON.stringify(partial)}`);
+  server.close();
+  ```
+
+  ```text
+  Refunds are processed within 5 days.
+  Refunds are
+  [timed out after 300ms]
+  received before the timeout: "Refunds are "
+  ```
+
+  The `as` on `JSON.parse` is a shortcut for the exercise. In production, validate
+  each event with a Zod schema, as in [Types and Zod](/foundations/production-typescript/types-and-zod/).
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- `await` in a loop is sequential. Use `Promise.all` to run work together, and
+  `Promise.allSettled` when you want every result despite failures.
+- Never start unbounded work: cap how many operations run at once.
+- Every external call needs a way to stop: `AbortSignal.timeout`, an
+  `AbortController`, or both combined with `AbortSignal.any`. Pass the signal down.
+- Read streams with `for await`, decode with `TextDecoderStream`, and buffer, because
+  chunks split anywhere.
+- SSE is text events separated by blank lines. SDKs parse it for you, but you'll
+  parse it yourself for proxies and other services.
+</KeyTakeaways>

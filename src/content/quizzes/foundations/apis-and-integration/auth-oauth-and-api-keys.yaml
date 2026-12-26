@@ -1,0 +1,36 @@
+questions:
+  - prompt: An AI assistant files tickets in a customer's helpdesk for whichever employee asks. Which credential fits best?
+    options:
+      - One admin API key shared by everyone
+      - OAuth on behalf of each user, so actions carry that user's identity and permissions
+      - The FDE's personal password
+      - No authentication
+    answer: 1
+    explanation: The audit log should show which user each action was for, and the assistant shouldn't be able to do more than that user can.
+
+  - prompt: In the authorization code flow, what does PKCE protect against?
+    options:
+      - Expired access tokens
+      - An attacker who intercepts the authorization code using it, because they don't have the code verifier
+      - Rate limits on the token endpoint
+      - Users approving the wrong scopes
+    answer: 1
+    explanation: The token endpoint only accepts the code together with the verifier whose hash was sent at the start, which never leaves your app.
+
+  - prompt: Your token refresh succeeds and returns a new refresh_token. What should you do with it?
+    options:
+      - Ignore it and keep the original
+      - Save it in place of the old one, because the server may have invalidated the old one
+      - Log it for debugging
+      - Use it only if the old one fails
+    answer: 1
+    explanation: Many servers rotate refresh tokens. Keep using the old one and the next refresh fails.
+
+  - prompt: A refresh fails with invalid_grant. What's the right response?
+    options:
+      - Retry the refresh with backoff
+      - Stop retrying, mark the connection as broken, and ask the user to reconnect
+      - Switch to an admin key
+      - Delete the user's account
+    answer: 1
+    explanation: invalid_grant means the refresh token was revoked or expired. No retry will fix it, and only the user can approve access again.

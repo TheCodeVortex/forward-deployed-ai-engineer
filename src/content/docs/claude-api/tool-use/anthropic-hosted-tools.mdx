@@ -1,0 +1,512 @@
+---
+title: Anthropic-hosted tools
+description: Use the tools Anthropic runs for you, web search, web fetch, and code execution, read their results and citations, and weigh their cost, limits, and data handling against building your own.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 40
+prerequisites:
+  - claude-api/tool-use/the-tool-use-loop
+objectives:
+  - Enable server tools in a request and handle pause_turn
+  - Read their results and citations
+  - Estimate their cost and check their data-handling terms
+  - Decide between hosted tools and your own
+tags: [claude-api, tool-use, web-search]
+lastUpdated: 2026-12-25
+lastVerified: 2026-12-25
+sources:
+  - label: Server tools (Claude docs)
+    url: https://platform.claude.com/docs/en/agents-and-tools/tool-use/server-tools
+  - label: Web search tool (Claude docs)
+    url: https://platform.claude.com/docs/en/agents-and-tools/tool-use/web-search-tool
+  - label: Web fetch tool (Claude docs)
+    url: https://platform.claude.com/docs/en/agents-and-tools/tool-use/web-fetch-tool
+  - label: Code execution tool (Claude docs)
+    url: https://platform.claude.com/docs/en/agents-and-tools/tool-use/code-execution-tool
+  - label: Pricing (Claude docs)
+    url: https://platform.claude.com/docs/en/about-claude/pricing
+sidebar:
+  order: 5
+---
+
+import {
+  Callout,
+  Exercise,
+  KeyTakeaways,
+  Quiz,
+  TabItem,
+  Tabs,
+  Term,
+} from '~/components/mdx';
+
+So far every tool has been yours: Claude asks, your code runs it. Anthropic also runs
+some tools itself, on its own infrastructure. You add them to `tools` with a `type`, and
+the API does the rest inside the same request: Claude searches the web, reads a page, or
+runs Python, and you get back the finished answer. No loop to write, no results to send.
+
+## Client tools versus server tools
+
+| | Client tools (yours) | Server tools (Anthropic's) |
+| --- | --- | --- |
+| Defined with | `name`, `description`, `input_schema` | `type` and `name`, such as `web_search_20260318` |
+| Who runs them | Your code | The API, during the request |
+| In the response | `tool_use` blocks; you send `tool_result` | `server_tool_use` plus a result block, already filled in |
+| Errors | You send `is_error` | Reported inside the result block |
+| Cost | Your infrastructure | Tokens, plus a fee for some tools |
+
+The tool type includes a date, such as `web_search_20260318`. That's the tool's version,
+and newer versions add features. Check the docs for the current one when you start a
+project; this lesson uses the versions current as of December 2026.
+
+### pause_turn
+
+Server tools run in a loop on the API side: search, read, search again. On a long turn,
+the API can stop partway and return `stop_reason: "pause_turn"`. Nothing is wrong. Send
+the conversation back with the response appended as an assistant message, with no new
+user message, and Claude carries on where it stopped. Every server-tool integration
+needs this small loop.
+
+## Web search
+
+The web search tool lets Claude look things up and cite what it found. It's the answer
+to "the model's knowledge stops at its <Term id="knowledge-cutoff" />".
+
+<Tabs syncKey="lang">
+  <TabItem label="Python">
+
+  ```python title="search.py"
+  """Answer a question with Anthropic's web search tool, and print the cited sources."""
+
+  import anthropic
+  from anthropic.types import Message, MessageParam, ToolUnionParam
+
+  MODEL = "claude-opus-5-6"
+  TOOLS: list[ToolUnionParam] = [{"type": "web_search_20260318", "name": "web_search", "max_uses": 3}]
+
+
+  def ask(client: anthropic.Anthropic, question: str) -> tuple[Message, int]:
+      """Return the final response and the number of searches across the whole turn."""
+      messages: list[MessageParam] = [{"role": "user", "content": question}]
+      searches = 0
+      for _ in range(5):
+          response = client.messages.create(
+              model=MODEL, max_tokens=16000, tools=TOOLS, messages=messages
+          )
+          if response.usage.server_tool_use:
+              searches += response.usage.server_tool_use.web_search_requests
+          if response.stop_reason != "pause_turn":
+              return response, searches
+          # The server paused a long turn. Send it back as-is and the API carries on.
+          messages.append({"role": "assistant", "content": response.content})
+      raise RuntimeError("Still paused after 5 continuations")
+
+
+  def main() -> None:
+      response, searches = ask(
+          anthropic.Anthropic(),
+          "What changed in the latest stable release of PostgreSQL? Two or three sentences.",
+      )
+      if response.stop_reason != "end_turn":
+          raise RuntimeError(f"No complete answer: {response.stop_reason}")
+      sources: list[str] = []
+      titles: dict[str, str] = {}
+      answer = ""
+      for block in response.content:
+          if block.type != "text":
+              continue  # server_tool_use and web_search_tool_result blocks
+          answer += block.text
+          for citation in block.citations or []:
+              if citation.type == "web_search_result_location":
+                  if citation.url not in sources:
+                      sources.append(citation.url)
+                      titles[citation.url] = citation.title or citation.url
+                  answer += f" [{sources.index(citation.url) + 1}]"
+      print(answer)
+      for number, url in enumerate(sources, start=1):
+          print(f"[{number}] {titles[url]} - {url}")
+      print(f"searches: {searches} (${searches * 10 / 1000:.2f} plus tokens)")
+
+
+  if __name__ == "__main__":
+      main()
+  ```
+
+  </TabItem>
+  <TabItem label="TypeScript">
+
+  ```ts title="search.ts"
+  // Answer a question with Anthropic's web search tool, and print the cited sources.
+  import Anthropic from "@anthropic-ai/sdk";
+
+  const client = new Anthropic();
+  const messages: Anthropic.MessageParam[] = [
+    {
+      role: "user",
+      content: "What changed in the latest stable release of PostgreSQL? Two or three sentences.",
+    },
+  ];
+
+  let response: Anthropic.Message | undefined;
+  let searches = 0; // usage is per response, so add it up across continuations
+  for (let i = 0; i < 5; i++) {
+    response = await client.messages.create({
+      model: "claude-opus-5-6",
+      max_tokens: 16000,
+      tools: [{ type: "web_search_20260318", name: "web_search", max_uses: 3 }],
+      messages,
+    });
+    searches += response.usage.server_tool_use?.web_search_requests ?? 0;
+    if (response.stop_reason !== "pause_turn") break;
+    messages.push({ role: "assistant", content: response.content }); // let the server carry on
+  }
+  if (response?.stop_reason !== "end_turn") throw new Error(`No answer: ${response?.stop_reason}`);
+
+  const sources: string[] = [];
+  let answer = "";
+  for (const block of response.content) {
+    if (block.type !== "text") continue; // server_tool_use and web_search_tool_result blocks
+    answer += block.text;
+    for (const citation of block.citations ?? []) {
+      if (citation.type !== "web_search_result_location") continue;
+      if (!sources.includes(citation.url)) sources.push(citation.url);
+      answer += ` [${sources.indexOf(citation.url) + 1}]`;
+    }
+  }
+  console.log(answer);
+  sources.forEach((url, i) => console.log(`[${i + 1}] ${url}`));
+  const cost = ((searches * 10) / 1000).toFixed(2);
+  console.log(`searches: ${searches} ($${cost} plus tokens)`);
+  ```
+
+  </TabItem>
+</Tabs>
+
+What comes back:
+
+- **`server_tool_use` blocks** with the queries Claude ran.
+- **`web_search_tool_result` blocks** with the results: URL, title, page age, and
+  encrypted content that you pass back unchanged in later turns.
+- **Text blocks with `citations`**, each pointing to a URL and the cited text. Show
+  these to users. A cited answer can be checked; an uncited one has to be trusted.
+
+The options that matter in production:
+
+- `max_uses` caps searches per turn. Start low (3 to 5) and raise it if answers are
+  thin.
+- `allowed_domains` or `blocked_domains` (not both) keep Claude on trusted sources, such
+  as the customer's own docs site or official regulators.
+- `user_location` localizes results, for "near me" or country-specific questions.
+
+From the `20260209` version on, Claude can write code that filters search results before
+they reach the context (dynamic filtering), which saves tokens on research-heavy
+questions. It runs on code execution, which matters for data handling below.
+
+## Web fetch
+
+Web fetch reads a whole page or PDF from a URL, where search only gives snippets. Use it
+when users paste links ("summarize this article") or together with search, to read the
+best results in full.
+
+```python
+tools = [
+    {"type": "web_search_20260318", "name": "web_search", "max_uses": 5},
+    {
+        "type": "web_fetch_20260318",
+        "name": "web_fetch",
+        "max_uses": 3,
+        "max_content_tokens": 20000,  # a long page can't take over the context
+    },
+]
+```
+
+Two safety properties are built in: Claude can only fetch URLs that already appeared in
+the conversation (from the user, your tool results, or earlier search and fetch results),
+never ones it makes up, and it can't fetch a URL that seems to contain a credential.
+Still, a page can contain instructions aimed at the model. Don't combine web fetch with
+sensitive data and powerful tools in the same conversation unless you've thought through
+what an injected instruction could do.
+
+## Code execution
+
+The code execution tool gives Claude a sandboxed container where it can run Bash and
+Python, and create and edit files. Use it for calculations, data analysis, and charts,
+where you want numbers computed rather than estimated.
+
+```python title="code_exec.py"
+"""Let Claude analyse data by writing and running code in Anthropic's sandbox."""
+
+import anthropic
+
+CSV = """month,region,orders,revenue
+2026-10,north,412,18230.50
+2026-10,south,388,16990.00
+2026-11,north,455,20105.75
+2026-11,south,371,16012.25
+2026-12,north,498,22870.10
+2026-12,south,402,17766.40"""
+
+client = anthropic.Anthropic()
+response = client.messages.create(
+    model="claude-opus-5-6",
+    max_tokens=16000,
+    tools=[{"type": "code_execution_20260521", "name": "code_execution"}],
+    messages=[
+        {
+            "role": "user",
+            "content": (
+                "Here's our order data as CSV. Compute revenue per order by region and month, "
+                "and the month-over-month growth in revenue for each region. Run the numbers "
+                f"in code; don't estimate.\n\n{CSV}"
+            ),
+        }
+    ],
+)
+
+for block in response.content:
+    if block.type == "server_tool_use":
+        print(f"--- Claude ran {block.name}: {block.input}")
+    elif block.type == "bash_code_execution_tool_result":
+        result = block.content
+        if result.type == "bash_code_execution_result":
+            print(f"--- stdout:\n{result.stdout}")
+    elif block.type == "text":
+        print(block.text)
+
+if response.container:
+    print(f"container {response.container.id} (pass it back to reuse the files)")
+```
+
+What to know about the sandbox:
+
+- **No internet access.** Only the pre-installed libraries are available: pandas, numpy,
+  scipy, scikit-learn, matplotlib, and others listed in the docs.
+- **Containers persist.** The response includes a `container` ID. Pass it back as the
+  `container` parameter to keep files between requests. Containers expire 30 days after
+  creation.
+- **Files come in through the Files API**, for data too large for the prompt.
+
+## Cost, limits, and data handling
+
+| Tool | Price on top of tokens | Data handling |
+| --- | --- | --- |
+| Web search | $10 per 1,000 searches | Eligible for zero data retention (ZDR) |
+| Web fetch | None | Eligible for ZDR |
+| Code execution | 1,550 free container-hours per organization per month, then $0.05 per hour; 5-minute minimum per run | Not eligible for ZDR |
+
+Read the fine print on three points:
+
+- **Results are tokens.** Search results and fetched pages count as input tokens, in
+  this turn and in every later turn of the conversation. A research conversation can
+  grow fast; `max_content_tokens` and fewer turns keep it in check.
+- **Code execution is free with web search or web fetch** (versions `20260209` and
+  later) in the same request. Otherwise it's billed by container time.
+- **Dynamic filtering uses code execution**, so the `20260209` and later search and fetch
+  versions aren't ZDR-eligible by default. For a ZDR organization, set
+  `"allowed_callers": ["direct"]` on the tool to turn dynamic filtering off.
+
+These details change. Check the [pricing page](https://platform.claude.com/docs/en/about-claude/pricing)
+and the tool's docs before quoting numbers to a customer.
+
+## Hosted tools or your own?
+
+Choose the hosted tool when it does the job, because it's less code to own:
+
+- **Web search** beats running your own search API integration for general questions.
+  Use your own search (or [retrieval](/rag/)) when the answer is in the customer's
+  documents, not on the public web.
+- **Web fetch** beats a scraper for reading pages users point to. Build your own when you
+  need login, JavaScript-heavy pages, or a crawl across many pages.
+- **Code execution** beats running a sandbox yourself. Build your own when the code must
+  reach internal systems, which the hosted sandbox can't do.
+
+And check the customer's constraints first. A bank that requires ZDR, or a customer
+whose data may not leave a region, may rule out some tools before you start.
+
+<Callout type="in-the-field">
+  In discovery, ask early whether the assistant may use the public web at all. Some
+  customers want answers *only* from their approved documents, and a web search that
+  quotes a competitor's blog is a serious problem for them. If the web is allowed,
+  `allowed_domains` with a short list the customer signs off on is often the compromise.
+</Callout>
+
+<Callout type="interview-angle">
+  "How would you build an assistant that answers questions about current events?" Show
+  the trade-offs: hosted web search with citations for speed of delivery, `max_uses` and
+  domain filters for cost and trust, citations shown to users so answers can be checked,
+  and an eval set of questions with known answers that you re-run as the world changes.
+</Callout>
+
+<Exercise title="A research assistant with web search" minutes={40}>
+  A consulting team wants a command-line research assistant. Given a question, it should:
+
+  - Search the web, and read pages in full when snippets aren't enough.
+  - Optionally stick to a list of domains passed on the command line.
+  - Print a short answer with numbered citations, the list of sources with an
+    "accessed" date, and the pages it read in full.
+  - Print the number of searches and fetches and an approximate cost for the question.
+
+  Try it with a question whose answer changed recently in your field.
+
+  <div slot="hint">
+    Usage is reported per response, and a `pause_turn` continuation is a new response, so
+    add the numbers up across the whole turn. For cost, input includes cache writes, and
+    cache reads are billed separately at a lower rate.
+  </div>
+
+  <div slot="solution">
+
+  ```python title="research_assistant.py"
+  """A research assistant with web search and web fetch (exercise solution).
+
+  Usage: python research_assistant.py "your question" [--domains example.com,example.org]
+  """
+
+  import argparse
+  from dataclasses import dataclass, field
+  from datetime import date
+
+  import anthropic
+  from anthropic.types import Message, MessageParam, ToolUnionParam
+
+  MODEL = "claude-opus-5-6"
+  PRICE_IN, PRICE_OUT, PRICE_CACHE_READ = 4.00, 20.00, 0.20  # $ per million tokens, Opus 5.6
+  PRICE_SEARCH = 10 / 1000  # $ per search
+
+  SYSTEM = f"""You are a research assistant for a consulting team. Today is {date.today()}.
+  Answer from current sources found with your tools, not from memory, because the team
+  uses your answers in client work. Search first; fetch a page when a search snippet isn't
+  enough. Prefer primary sources: official sites, documentation, filings. If sources
+  disagree, say so and say which you trust more and why. If you can't find a reliable
+  answer, say that plainly. Keep the answer under 200 words."""
+
+
+  @dataclass
+  class Usage:
+      input_tokens: int = 0
+      output_tokens: int = 0
+      cache_read_tokens: int = 0
+      searches: int = 0
+      fetches: int = 0
+      pages: list[str] = field(default_factory=list)
+
+      def add(self, response: Message) -> None:
+          u = response.usage
+          self.input_tokens += u.input_tokens + (u.cache_creation_input_tokens or 0)
+          self.output_tokens += u.output_tokens
+          self.cache_read_tokens += u.cache_read_input_tokens or 0
+          if u.server_tool_use:
+              self.searches += u.server_tool_use.web_search_requests
+              self.fetches += u.server_tool_use.web_fetch_requests
+          for block in response.content:
+              if block.type == "web_fetch_tool_result" and block.content.type == "web_fetch_result":
+                  self.pages.append(block.content.url)
+
+      def cost(self) -> float:
+          tokens = (
+              self.input_tokens * PRICE_IN
+              + self.output_tokens * PRICE_OUT
+              + self.cache_read_tokens * PRICE_CACHE_READ
+          ) / 1_000_000
+          return tokens + self.searches * PRICE_SEARCH
+
+
+  def tools(domains: list[str] | None) -> list[ToolUnionParam]:
+      search: ToolUnionParam = {"type": "web_search_20260318", "name": "web_search", "max_uses": 5}
+      fetch: ToolUnionParam = {
+          "type": "web_fetch_20260318",
+          "name": "web_fetch",
+          "max_uses": 3,
+          "max_content_tokens": 20000,  # a long page can't take over the context
+      }
+      if domains:
+          search["allowed_domains"] = domains
+          fetch["allowed_domains"] = domains
+      return [search, fetch]
+
+
+  def research(client: anthropic.Anthropic, question: str, domains: list[str] | None) -> None:
+      messages: list[MessageParam] = [{"role": "user", "content": question}]
+      usage = Usage()
+      for _ in range(6):
+          response = client.messages.create(
+              model=MODEL,
+              max_tokens=16000,
+              system=SYSTEM,
+              tools=tools(domains),
+              messages=messages,
+          )
+          usage.add(response)
+          if response.stop_reason != "pause_turn":
+              break
+          messages.append({"role": "assistant", "content": response.content})
+      else:
+          raise RuntimeError("Still paused after 6 continuations")
+      if response.stop_reason != "end_turn":
+          raise RuntimeError(f"No complete answer: {response.stop_reason}")
+
+      sources: list[str] = []
+      titles: dict[str, str] = {}
+      answer = ""
+      for block in response.content:
+          if block.type != "text":
+              continue
+          answer += block.text
+          for citation in block.citations or []:
+              if citation.type == "web_search_result_location":
+                  if citation.url not in sources:
+                      sources.append(citation.url)
+                      titles[citation.url] = citation.title or citation.url
+                  answer += f" [{sources.index(citation.url) + 1}]"
+
+      print(f"## {question}\n\n{answer.strip()}\n\n### Sources (accessed {date.today()})")
+      for number, url in enumerate(sources, start=1):
+          print(f"{number}. {titles[url]}: {url}")
+      if usage.pages:
+          print("\nPages read in full: " + ", ".join(usage.pages))
+      print(
+          f"\n_{usage.searches} searches, {usage.fetches} fetches, "
+          f"{usage.input_tokens + usage.cache_read_tokens:,} input and "
+          f"{usage.output_tokens:,} output tokens, about ${usage.cost():.3f}_"
+      )
+
+
+  def main() -> None:
+      parser = argparse.ArgumentParser()
+      parser.add_argument("question")
+      parser.add_argument("--domains", help="comma-separated list of allowed domains")
+      args = parser.parse_args()
+      domains = args.domains.split(",") if args.domains else None
+      research(anthropic.Anthropic(), args.question, domains)
+
+
+  if __name__ == "__main__":
+      main()
+  ```
+
+  Run it with `python research_assistant.py "your question" --domains europa.eu`, for
+  example. Points to check in your version:
+
+  - The system prompt gives today's date, asks for primary sources, and asks Claude to
+    say when sources disagree or when it can't find an answer. Research answers fail
+    quietly when they don't.
+  - `max_uses` on both tools and `max_content_tokens` on fetch bound the cost of one
+    question.
+  - The cost comes from the API's own usage numbers, not an estimate, so it's right even
+    when Claude searches more than you expected.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Server tools run on Anthropic's side: add them with a `type`, and the results arrive
+  in the same response. You don't send `tool_result` for them.
+- Handle `pause_turn` by sending the response back as an assistant message.
+- Web search and web fetch give Claude current information, with citations you should
+  show to users. Bound them with `max_uses`, domain filters, and `max_content_tokens`.
+- Code execution runs Python and Bash in a sandbox with no internet access.
+- Check pricing and ZDR eligibility per tool and version; results also cost input tokens
+  on every later turn.
+</KeyTakeaways>

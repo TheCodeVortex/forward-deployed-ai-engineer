@@ -1,0 +1,33 @@
+questions:
+  - prompt: Your service runs in a customer's AWS account and must read one bucket. How should it get credentials?
+    options:
+      - An access key stored in an environment variable
+      - An access key committed to a private repository
+      - A role attached to the container, which supplies short-lived credentials automatically
+      - A personal login shared with the team
+    answer: 2
+    explanation: Workload identities (IAM roles, service accounts, managed identities) give temporary credentials with nothing to leak or rotate. The SDK's default credential chain picks them up.
+  - prompt: Why does a least-privilege S3 read policy need two statements?
+    options:
+      - AWS policies can only hold one action per statement
+      - Listing is an action on the bucket and reading is an action on objects, so they apply to different resource ARNs
+      - One statement allows and the other denies
+      - The second statement is for the backup region
+    answer: 1
+    explanation: s3:ListBucket applies to the bucket ARN, with a prefix condition. s3:GetObject applies to object ARNs under the prefix.
+  - prompt: Your pilot is ready, but the service can't reach the model API from the customer's network. What is the most likely cause?
+    options:
+      - The model API is down
+      - Outbound (egress) traffic is blocked or forced through a proxy that doesn't allow the API's hostname
+      - The container image is too large
+      - The database is in a private subnet
+    answer: 1
+    explanation: Many enterprises block egress by default. Raise the exact hostnames early, or use the model through the customer's cloud over a private endpoint.
+  - prompt: Which list names the same kind of service on AWS, Google Cloud, and Azure?
+    options:
+      - Lambda, Cloud SQL, Key Vault
+      - S3, Cloud Storage, Blob Storage
+      - ECS, Pub/Sub, Container Apps
+      - SQS, AlloyDB, Service Bus
+    answer: 1
+    explanation: All three are object storage. The other lists mix different kinds of services.

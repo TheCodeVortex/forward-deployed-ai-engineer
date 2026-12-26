@@ -1,0 +1,368 @@
+---
+title: The Messages API
+description: Send a request with the Python and TypeScript SDKs, read content blocks, stop reasons, and usage, choose a model and effort level, and hold a multi-turn conversation.
+type: lesson
+status: complete
+level: beginner
+estimatedTime: 35
+prerequisites:
+  - claude-api/api-essentials/setup-and-authentication
+objectives:
+  - Send a request with the Python and TypeScript SDKs
+  - Read the response's content blocks, stop reason, and token usage
+  - Choose a model and an effort level for the task
+  - Hold a multi-turn conversation by sending the full history
+tags: [claude-api, sdk]
+lastUpdated: 2026-12-25
+lastVerified: 2026-12-25
+sources:
+  - label: Create a Message (API reference)
+    url: https://platform.claude.com/docs/en/api/messages/create
+  - label: Models overview (Claude docs)
+    url: https://platform.claude.com/docs/en/about-claude/models/overview
+  - label: Pricing (Claude docs)
+    url: https://platform.claude.com/docs/en/about-claude/pricing
+  - label: Effort (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/effort
+sidebar:
+  order: 2
+---
+
+import {
+  Callout,
+  Exercise,
+  KeyTakeaways,
+  Quiz,
+  TabItem,
+  Tabs,
+  Term,
+} from '~/components/mdx';
+
+Almost everything you build with Claude goes through one endpoint:
+`POST /v1/messages`. You send a list of messages, and you get the next message back.
+Tools, structured outputs, images, and documents are all features of this same
+endpoint, not separate APIs. Learn its shape well and the rest of this track is
+variations on it.
+
+## Your first request
+
+Three parameters are required: the `model`, a `max_tokens` ceiling, and the
+`messages` so far.
+
+<Tabs syncKey="lang">
+  <TabItem label="Python">
+
+  ```python title="first_request.py"
+  import anthropic
+
+  client = anthropic.Anthropic()
+
+  message = client.messages.create(
+      model="claude-opus-5-6",
+      max_tokens=16000,
+      messages=[
+          {"role": "user", "content": "In two sentences, what is a webhook?"},
+      ],
+  )
+
+  for block in message.content:
+      if block.type == "text":
+          print(block.text)
+
+  print(f"\nstop_reason: {message.stop_reason}")
+  print(f"tokens in/out: {message.usage.input_tokens}/{message.usage.output_tokens}")
+  ```
+
+  </TabItem>
+  <TabItem label="TypeScript">
+
+  ```ts title="first-request.ts"
+  import Anthropic from "@anthropic-ai/sdk";
+
+  const client = new Anthropic();
+
+  const message = await client.messages.create({
+    model: "claude-opus-5-6",
+    max_tokens: 16000,
+    messages: [{ role: "user", content: "In two sentences, what is a webhook?" }],
+  });
+
+  for (const block of message.content) {
+    if (block.type === "text") console.log(block.text);
+  }
+
+  console.log(`\nstop_reason: ${message.stop_reason}`);
+  console.log(`tokens in/out: ${message.usage.input_tokens}/${message.usage.output_tokens}`);
+  ```
+
+  </TabItem>
+</Tabs>
+
+## What comes back
+
+Here's a trimmed response, as JSON:
+
+```json title="Response"
+{
+  "id": "msg_01XFDUDYJgAACzvnptvVoYEL",
+  "type": "message",
+  "role": "assistant",
+  "model": "claude-opus-5-6",
+  "content": [
+    { "type": "thinking", "thinking": "", "signature": "EqQBCgIYAhIM..." },
+    { "type": "text", "text": "A webhook is an HTTP request that one system sends..." }
+  ],
+  "stop_reason": "end_turn",
+  "usage": { "input_tokens": 18, "output_tokens": 142 }
+}
+```
+
+**`content` is a list of blocks, not a string.** Each block has a `type`. This
+request returned a `thinking` block and a `text` block. Later in this track you'll
+see `tool_use` blocks too. Always loop over the blocks and check `type`, as the
+examples above do. Code that reads `content[0].text` breaks as soon as the first block
+is something else, and with thinking on, it often is.
+
+**Thinking happens before the answer.** On Claude Opus 5.6, thinking is always on, and
+the model decides how much it needs. By default the `thinking` field comes back
+empty: the reasoning happens and is billed, but its text isn't returned.
+
+**`stop_reason` says why the model stopped.** Check it before you use the output.
+
+| `stop_reason`   | Meaning                                                    | What to do                                         |
+| --------------- | ---------------------------------------------------------- | -------------------------------------------------- |
+| `end_turn`      | The model finished its answer                              | Use it                                             |
+| `max_tokens`    | It hit your `max_tokens` ceiling, so the answer is cut off | Raise `max_tokens`, or stream long answers          |
+| `stop_sequence` | It produced one of your `stop_sequences`                   | Use it. You asked for this                         |
+| `tool_use`      | It wants to call a tool                                    | Run the tool and send the result (Tool use module) |
+| `refusal`       | The request was declined                                   | Don't treat the content as an answer               |
+| `model_context_window_exceeded` | The context window filled up while it was writing | Send less input, or trim the conversation |
+| `schema_enforcement_failed` | With structured outputs, the output didn't match your schema (rare) | Discard it and retry once |
+
+**`usage` counts <Term id="token">tokens</Term>,** which is what you pay for.
+`input_tokens` is everything you sent, and `output_tokens` is everything generated,
+including thinking. Log both for every request. Cost questions always come up on a
+customer project, and these numbers answer them.
+
+## Choose a model
+
+Three model tiers cover most work. Start with the most capable one, get the task
+working, then measure whether a cheaper one holds up on your evals.
+
+| Model             | ID                  | Input / output, per million tokens        | Use it for                                          |
+| ----------------- | ------------------- | ----------------------------------------- | --------------------------------------------------- |
+| Claude Opus 5.6   | `claude-opus-5-6`   | $4 / $20                                  | The default: agents, coding, hard reasoning         |
+| Claude Sonnet 5.6 | `claude-sonnet-5-6` | $2 / $10                                  | High-volume production work at lower cost           |
+| Claude Haiku 5.5  | `claude-haiku-5-5`  | $0.10 / $0.50 (prompts up to 100K tokens) | Simple, fast, high-volume tasks like classification |
+
+<Callout type="warning" title="Model IDs and prices change">
+  These were checked on the date at the bottom of this page. New models ship every few
+  months, so check the [models overview](https://platform.claude.com/docs/en/about-claude/models/overview)
+  before you start a project. `ant models list` shows the models your organization can
+  use right now. Use IDs exactly as listed, without date suffixes.
+</Callout>
+
+<Callout type="note" title="Data retention on Claude Opus 5.6">
+  Claude Opus 5.6 requires 30-day data retention unless your organization is eligible
+  to use it with zero data retention (ZDR); otherwise requests return a 400 error.
+  Most organizations need no change. If a customer has a ZDR agreement, check it
+  before you build on this model. [Track 9](/security/) covers data handling.
+</Callout>
+
+## Control effort
+
+Effort sets how much work the model puts into a response: how long it thinks, how
+thorough the answer is, and so how many tokens it spends. Set it under
+`output_config`. The levels are `low`, `medium`, `high`, `xhigh`, and `max`.
+
+<Tabs syncKey="lang">
+  <TabItem label="Python">
+
+  ```python ins={4}
+  message = client.messages.create(
+      model="claude-opus-5-6",
+      max_tokens=16000,
+      output_config={"effort": "low"},
+      messages=[{"role": "user", "content": "Classify this ticket: 'Can't log in'"}],
+  )
+  ```
+
+  </TabItem>
+  <TabItem label="TypeScript">
+
+  ```ts ins={4}
+  const message = await client.messages.create({
+    model: "claude-opus-5-6",
+    max_tokens: 16000,
+    output_config: { effort: "low" },
+    messages: [{ role: "user", content: "Classify this ticket: 'Can't log in'" }],
+  });
+  ```
+
+  </TabItem>
+</Tabs>
+
+On Claude Opus 5.6 the default is `medium`. Use `low` for simple, high-volume tasks,
+and `high` or `xhigh` for coding, agents, and anything where quality matters more than
+cost. Set it explicitly in every request, so a change in defaults never changes your
+costs without you noticing.
+
+<Callout type="note" title="Coming from another LLM API?">
+  On current Claude models, `temperature`, `top_p`, and `top_k` are gone: sending them
+  returns a 400 error. So does a thinking token budget. Effort is the setting that
+  controls depth and spend.
+</Callout>
+
+## Multi-turn conversations
+
+The API is stateless. It doesn't remember earlier requests, so every request sends
+the whole conversation so far: user and assistant turns, in order, starting with a
+user turn.
+
+When you add Claude's reply to the history, **append the full `content` list
+exactly as you received it**, thinking blocks included. Don't rebuild the reply from
+its text, and don't edit earlier turns. Current models check that the history they're
+given matches what they produced. An edited history can lose the model's earlier
+reasoning, or be rejected.
+
+<Tabs syncKey="lang">
+  <TabItem label="Python">
+
+  ```python title="conversation.py"
+  import anthropic
+  from anthropic.types import MessageParam
+
+  client = anthropic.Anthropic()
+  history: list[MessageParam] = []
+
+
+  def ask(text: str) -> str:
+      history.append({"role": "user", "content": text})
+      message = client.messages.create(
+          model="claude-opus-5-6",
+          max_tokens=16000,
+          messages=history,
+      )
+      history.append({"role": "assistant", "content": message.content})  # as received
+      return "".join(block.text for block in message.content if block.type == "text")
+
+
+  print(ask("Our support team gets 400 emails a day. Suggest one thing to automate."))
+  print(ask("How would we measure whether it worked?"))  # Claude sees the first turn
+  ```
+
+  </TabItem>
+  <TabItem label="TypeScript">
+
+  ```ts title="conversation.ts"
+  import Anthropic from "@anthropic-ai/sdk";
+
+  const client = new Anthropic();
+  const history: Anthropic.MessageParam[] = [];
+
+  async function ask(text: string): Promise<string> {
+    history.push({ role: "user", content: text });
+    const message = await client.messages.create({
+      model: "claude-opus-5-6",
+      max_tokens: 16000,
+      messages: history,
+    });
+    history.push({ role: "assistant", content: message.content }); // as received
+    return message.content.map((block) => (block.type === "text" ? block.text : "")).join("");
+  }
+
+  console.log(await ask("Our support team gets 400 emails a day. Suggest one thing to automate."));
+  console.log(await ask("How would we measure whether it worked?")); // Claude sees the first turn
+  ```
+
+  </TabItem>
+</Tabs>
+
+Because every request resends the history, long conversations get slower and more
+expensive with each turn. Prompt caching, covered in the Optimizing module, makes the
+repeated part much cheaper.
+
+<Callout type="in-the-field">
+  "It forgot what I told it earlier" is one of the most common bug reports on a first
+  build. It's almost always the app, not the model: the history wasn't stored, got
+  truncated, or was rebuilt from text. Log the exact `messages` list you send, and the
+  bug usually shows up within minutes.
+</Callout>
+
+<Callout type="interview-angle">
+  "The API is stateless, so how do you build a chat product on it?" is a common warm-up
+  question. Cover where the history is stored, how it grows, what that does to cost and
+  latency, and how caching and summarizing old turns keep it under control.
+</Callout>
+
+<Exercise title="A command-line chat" minutes={20}>
+  Build a chat loop in the terminal:
+
+  - Read a line from the user, send the conversation, and print Claude's text reply.
+  - After each reply, print the turn's input and output tokens.
+  - Typing `/quit` exits and prints the total tokens for the session.
+  - If `stop_reason` is `max_tokens`, print a warning that the reply was cut off.
+
+  Have a conversation of at least four turns. Watch how `input_tokens` grows, and
+  explain why.
+
+  <div slot="hint">
+    Keep one `history` list for the whole session and append both turns each time.
+    Add `usage.input_tokens` and `usage.output_tokens` to running totals.
+  </div>
+
+  <div slot="solution">
+
+  ```python title="chat.py"
+  import anthropic
+  from anthropic.types import MessageParam
+
+  client = anthropic.Anthropic()
+  history: list[MessageParam] = []
+  total_in = total_out = 0
+
+  while True:
+      text = input("you> ").strip()
+      if text == "/quit":
+          break
+      if not text:
+          continue
+
+      history.append({"role": "user", "content": text})
+      message = client.messages.create(
+          model="claude-opus-5-6",
+          max_tokens=16000,
+          output_config={"effort": "low"},
+          messages=history,
+      )
+      history.append({"role": "assistant", "content": message.content})
+
+      reply = "".join(b.text for b in message.content if b.type == "text")
+      print(f"claude> {reply}")
+      if message.stop_reason == "max_tokens":
+          print("(warning: the reply was cut off)")
+
+      total_in += message.usage.input_tokens
+      total_out += message.usage.output_tokens
+      print(f"[{message.usage.input_tokens} in, {message.usage.output_tokens} out]\n")
+
+  print(f"Session total: {total_in} input tokens, {total_out} output tokens")
+  ```
+
+  `input_tokens` grows on every turn because each request resends the whole history,
+  including Claude's earlier replies.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- A request needs `model`, `max_tokens`, and `messages`. The response's `content` is a
+  list of typed blocks, so filter by `type`.
+- Check `stop_reason` before you use the output, and log `usage` on every request.
+- Start with Claude Opus 5.6, set `effort` explicitly, and measure before switching
+  to a cheaper model.
+- The API is stateless. Send the full history, and append Claude's `content` exactly
+  as you received it.
+</KeyTakeaways>

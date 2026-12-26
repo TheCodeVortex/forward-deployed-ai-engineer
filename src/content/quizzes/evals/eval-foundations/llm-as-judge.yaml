@@ -1,0 +1,33 @@
+questions:
+  - prompt: Why does the Verdict model put reasoning before the labels?
+    options:
+      - The model writes its evidence before it commits to labels, since fields are generated in order
+      - Structured outputs require it
+      - It makes the response shorter
+      - Labels must be the last field in any schema
+    answer: 0
+    explanation: Reasoning first means the labels are decided after the evidence is written down, which the Claude docs recommend for model grading.
+  - prompt: Two people agree at kappa 0.78, and the judge agrees with them at 0.53 and 0.65. What should you conclude?
+    options:
+      - The judge is better than the people
+      - Kappa doesn't apply to model graders
+      - The judge isn't yet reliable enough to replace people; revise the rubric from the disagreements and recalibrate
+      - Average the three and use the judge
+    answer: 2
+    explanation: A judge should agree with people about as well as they agree with each other before you trust its numbers.
+  - prompt: On replies where both people agree, the judge passed 4 that people failed and failed 1 that people passed. Why does the direction matter?
+    options:
+      - It doesn't; only the total matters
+      - A strict judge is the dangerous kind
+      - It means the people are wrong
+      - A lenient judge makes the assistant look better than it is
+    answer: 3
+    explanation: Passing bad replies hides the failures you most need to see. Read those cases first.
+  - prompt: Why give the judge an "unknown" label?
+    options:
+      - To make grading faster
+      - So it doesn't guess when the reference doesn't cover the question
+      - Because structured outputs need three options
+      - To lower the cost of grading
+    answer: 1
+    explanation: Without a way out, a judge forced to choose pass or fail guesses. Count unknowns separately and read them.

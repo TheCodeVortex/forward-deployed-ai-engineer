@@ -1,0 +1,33 @@
+questions:
+  - prompt: The customer opens with "we need an AI agent". What's a good first move?
+    options:
+      - Explain how agents work
+      - Ask what would be different in a month if it worked perfectly
+      - Agree and give a timeline
+      - Tell them they don't need an agent
+    answer: 1
+    explanation: Don't argue and don't accept it. Move from the solution to the problem and its cost.
+  - prompt: A security lead says data can't leave the building. What should you do first?
+    options:
+      - Ask what would worry them most, and restate it until they agree you've understood
+      - Say the vendor is compliant
+      - Explain encryption
+      - Escalate to their manager
+    answer: 0
+    explanation: An objection is usually a concern you haven't heard yet. Answer it with specifics once you know it.
+  - prompt: The pilot missed its goal. How should you open?
+    options:
+      - With the good news, to soften it
+      - With why the data was difficult
+      - With the result and the number in the first two sentences
+      - With a new proposal
+    answer: 2
+    explanation: Say it plainly, then the reason without blaming anyone, then options with a recommendation.
+  - prompt: How should you treat the script's debrief?
+    options:
+      - As the final verdict
+      - As useless, since a model wrote it
+      - As a replacement for practicing with people
+      - As a second opinion; a person playing the customer or watching catches things a model misses
+    answer: 3
+    explanation: Use it to find what to change, then rerun the weakest scenario.

@@ -1,0 +1,152 @@
+---
+/** A track on the landing page: number, title, summary, size, and the reader's progress. */
+import { ArrowRight } from 'lucide-react';
+
+import ProgressBar from '~/components/progress/ProgressBar.astro';
+import Meter from '~/components/progress/Meter.astro';
+import type { TrackNode } from '~/lib/curriculum';
+
+interface Props {
+  track: TrackNode;
+}
+
+const { track } = Astro.props;
+const href = track.entryHref ?? `/roadmap/#${track.slug}`;
+const size =
+  track.modules.length > 0
+    ? `${track.modules.length} modules · ${track.total} lessons`
+    : `${track.total} ${track.slug === 'case-studies' ? 'case studies' : track.slug === 'capstones' ? 'projects' : 'lessons'}`;
+---
+
+<Meter
+  as="article"
+  class="fp-track-card"
+  lessons={track.lessons}
+  total={track.total}
+  available={track.available}
+>
+  <div class="fp-track-card__top">
+    <span class="fp-track-card__number" aria-hidden="true">
+      {String(track.number).padStart(2, '0')}
+    </span>
+    {track.available === 0 && <span class="fp-pill fp-pill--quiet">Coming soon</span>}
+    <span class="fp-pill fp-pill--done fp-track-card__done">Complete</span>
+  </div>
+  <h3 class="fp-track-card__title">
+    <a href={href}>
+      {track.label}
+      <ArrowRight className="fp-track-card__arrow" size={16} aria-hidden="true" />
+    </a>
+  </h3>
+  <p class="fp-track-card__summary">{track.summary}</p>
+  <div class="fp-track-card__foot">
+    <span class="fp-track-card__size">{size}</span>
+    <span class="fp-track-card__count" data-fp-when="progress" hidden>
+      <span data-fp-count>0</span>/{track.total}
+    </span>
+  </div>
+  <ProgressBar label={`${track.label} progress`} total={track.total} size="sm" />
+</Meter>
+
+<style>
+  .fp-track-card {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 0.625rem;
+    padding: 1.125rem 1.125rem 1rem;
+    border: 1px solid var(--fp-border);
+    border-radius: var(--fp-radius);
+    background: var(--fp-surface);
+    transition:
+      border-color var(--fp-duration) var(--fp-ease),
+      transform var(--fp-duration) var(--fp-ease);
+  }
+  /* The whole card is clickable through the title link. */
+  .fp-track-card:hover {
+    border-color: color-mix(in srgb, var(--fp-accent) 60%, var(--fp-border));
+    transform: translateY(-2px);
+  }
+  .fp-track-card:focus-within {
+    border-color: var(--fp-accent);
+  }
+  .fp-track-card__top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    min-height: 1.5rem;
+  }
+  .fp-track-card__number {
+    color: var(--fp-text-subtle);
+    font-family: var(--__sl-font-mono, var(--sl-font-mono));
+    font-size: var(--fp-text-sm);
+    font-variant-numeric: tabular-nums;
+  }
+  .fp-track-card__done {
+    display: none;
+  }
+  .fp-track-card[data-fp-state='done'] .fp-track-card__done {
+    display: inline-flex;
+  }
+  .fp-track-card__title {
+    margin: 0;
+    font-size: var(--fp-text-lg);
+    font-weight: 650;
+    line-height: 1.3;
+    letter-spacing: -0.01em;
+  }
+  .fp-track-card__title a {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    color: var(--fp-text-strong);
+    text-decoration: none;
+  }
+  .fp-track-card__title a::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+  }
+  .fp-track-card__title a:focus-visible {
+    outline: none;
+  }
+  .fp-track-card:has(a:focus-visible) {
+    outline: 2px solid var(--fp-accent);
+    outline-offset: 2px;
+  }
+  .fp-track-card__title :global(.fp-track-card__arrow) {
+    flex-shrink: 0;
+    opacity: 0;
+    transform: translateX(-4px);
+    transition:
+      opacity var(--fp-duration) var(--fp-ease),
+      transform var(--fp-duration) var(--fp-ease);
+  }
+  .fp-track-card:hover :global(.fp-track-card__arrow) {
+    opacity: 1;
+    transform: none;
+    color: var(--fp-accent);
+  }
+  .fp-track-card__summary {
+    flex: 1;
+    margin: 0;
+    color: var(--fp-text-muted);
+    font-size: var(--fp-text-sm);
+    line-height: 1.55;
+  }
+  .fp-track-card__foot {
+    display: flex;
+    justify-content: space-between;
+    gap: 0.5rem;
+    margin-top: 0.25rem;
+    color: var(--fp-text-subtle);
+    font-size: var(--fp-text-xs);
+    font-variant-numeric: tabular-nums;
+  }
+  .fp-track-card__count {
+    color: var(--fp-text-strong);
+    font-weight: 600;
+  }
+</style>

@@ -1,0 +1,33 @@
+questions:
+  - prompt: What separates a workflow from an agent?
+    options:
+      - Workflows use cheaper models
+      - In a workflow your code chooses the next step; in an agent the model does
+      - Agents use tools and workflows never do
+      - Workflows run only once a day
+    answer: 1
+    explanation: Both can use tools and any model. The difference is who decides what happens next, predefined code paths or the model in a loop.
+  - prompt: Each step of a ten-step agent run goes right 95% of the time. About how often does the whole run go right?
+    options:
+      - 95%
+      - 85%
+      - 60%
+      - 10%
+    answer: 2
+    explanation: 0.95 to the power of 10 is about 0.60. Errors compound, which is why fewer steps and checks between them make workflows more reliable.
+  - prompt: A customer wants to tag 20,000 reviews each night with sentiment and topic. Which design fits best?
+    options:
+      - An agent that decides which reviews to read
+      - An orchestrator with one worker per review
+      - A multi-agent system with a reviewer agent
+      - A single typed call per review, sent through the Batch API
+    answer: 3
+    explanation: No step depends on another, so a single call per review is enough. The Batch API halves the cost for work that can wait.
+  - prompt: Which use case most justifies an agent?
+    options:
+      - Investigating a double charge, where which records to read depends on what the first ones show
+      - Extracting an order number from an email
+      - Formatting a weekly report from three fixed dashboards
+      - Translating product descriptions into French
+    answer: 0
+    explanation: When the steps can't be written down in advance, an agent's flexibility pays for itself. The others have fixed steps.

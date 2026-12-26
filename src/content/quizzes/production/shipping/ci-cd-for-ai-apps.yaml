@@ -1,0 +1,33 @@
+questions:
+  - prompt: A pull request rewords the support prompt but leaves its version line at v3. What does the prompt manifest check do?
+    options:
+      - Passes, because only code changes need review
+      - Bumps the version to v4 automatically
+      - Blocks the pull request until the version is bumped and the manifest is committed
+      - Runs the eval suite instead
+    answer: 2
+    explanation: Traces and logs record the prompt version, so a version must always name the same text. The check makes a text change without a version change fail CI.
+  - prompt: A change passes every eval, but the cost gate shows input read from cache falling from 89% to 0%. What is the likely cause?
+    options:
+      - Something that changes on every request, such as the current time, was added to the start of the cached prefix
+      - The model got more expensive overnight
+      - The eval cases got longer
+      - The cost gate counts cache reads as output tokens
+    answer: 0
+    explanation: Caching matches the prompt prefix exactly. A value that changes per request at the top of the system prompt means every request writes the cache and none reads it. Move it after the cached part.
+  - prompt: Why does the pipeline build the image once and deploy the same reference to staging and production?
+    options:
+      - Building twice costs too much
+      - Production can't build images
+      - Staging needs a different image from production
+      - What was tested in staging is exactly what runs in production, and rolling back means redeploying an earlier image
+    answer: 3
+    explanation: Environments differ in configuration, not in the artifact. One image per commit also gives "what's in production" a single answer.
+  - prompt: After a deploy, /healthz returns 200 but the workers aren't running. Which check catches it?
+    options:
+      - The unit tests
+      - The smoke test, which submits a real job and waits for it to finish
+      - The prompt manifest check
+      - The cost gate
+    answer: 1
+    explanation: A health check only shows that the API process is up. The smoke test sends one job through the queue, the worker, and the model, so a stuck queue fails the deploy.

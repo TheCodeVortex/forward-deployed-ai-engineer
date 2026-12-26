@@ -1,0 +1,36 @@
+questions:
+  - prompt: Claude's response has stop_reason "tool_use" with two tool_use blocks. One tool fails. What do you send back?
+    options:
+      - Only the successful result
+      - Both results, the failed one with is_error set to true
+      - A text message explaining the failure, with no tool results
+      - Nothing; retry the request
+    answer: 1
+    explanation: Every tool_use block needs a matching tool_result, even when the tool failed. Mark the failure with is_error and an error message Claude can act on.
+
+  - prompt: Where do the tool_result blocks go?
+    options:
+      - In the system prompt
+      - In the next user message, before any text in it
+      - In the next user message, after any text in it
+      - In a new assistant message
+    answer: 1
+    explanation: Results go in the user message that directly follows the assistant's tool calls, and the tool_result blocks come first in its content.
+
+  - prompt: Why append the assistant's full response content to the messages instead of just its text?
+    options:
+      - It's shorter
+      - The tool_use blocks and thinking blocks must be in the history for the next request to work
+      - The text isn't included otherwise
+      - It makes responses faster
+    answer: 1
+    explanation: The tool_result blocks refer to the tool_use ids, and current models check their thinking blocks against the conversation. Send the content back unchanged.
+
+  - prompt: When is writing the loop by hand better than using the SDK's tool runner?
+    options:
+      - When you have more than one tool
+      - When you need a person to approve some calls before they run
+      - When you use TypeScript
+      - When tools return JSON
+    answer: 1
+    explanation: The runner handles the common case. A manual loop gives you control between steps, such as approvals, custom logging, or running some calls differently.

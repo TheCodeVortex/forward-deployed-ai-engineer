@@ -1,0 +1,386 @@
+---
+title: Packaging and CLIs
+description: Build command-line tools with Typer that customers and teammates can install with one command and run without help, with clear help text, errors, and exit codes.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 40
+prerequisites:
+  - foundations/production-python/project-setup-and-tooling
+objectives:
+  - Build a command-line tool with Typer
+  - Give it clear help text, errors, and exit codes
+  - Package it so others can install it with one command
+  - Share single-file scripts with inline dependencies
+tags: [foundations, python, cli, packaging]
+lastUpdated: 2026-12-25
+lastVerified: 2026-12-25
+sources:
+  - label: Typer documentation
+    url: https://typer.tiangolo.com/
+  - label: uv tools guide
+    url: https://docs.astral.sh/uv/guides/tools/
+  - label: uv scripts guide
+    url: https://docs.astral.sh/uv/guides/scripts/
+sidebar:
+  order: 5
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz } from '~/components/mdx';
+
+A lot of FDE work ends up as a small tool someone else runs: a script that backfills
+a customer's tickets into a vector store, a checker their ops team runs before each
+release, an eval runner their data scientists use. If that tool needs you to explain
+how to run it, it'll stop being used the week you leave.
+
+A good internal tool installs with one command, explains itself with `--help`, fails
+with a message that says what to do, and returns an exit code other scripts can
+check. This lesson builds one.
+
+## A CLI with Typer
+
+[Typer](https://typer.tiangolo.com/) builds a command-line interface from ordinary
+type-hinted functions. The parameters become arguments and options, the docstring
+becomes the help text, and the type hints become validation.
+
+```bash
+uv init ticket-tools --python 3.14
+cd ticket-tools
+uv add typer
+```
+
+```python title="src/ticket_tools/cli.py"
+import csv
+from collections import Counter
+from pathlib import Path
+from typing import Annotated
+
+import typer
+
+app = typer.Typer(help="Tools for working with helpdesk ticket exports.", no_args_is_help=True)
+
+CsvFile = Annotated[
+    Path, typer.Argument(exists=True, dir_okay=False, help="A CSV export from the helpdesk.")
+]
+
+
+@app.command()
+def stats(
+    export: CsvFile,
+    column: Annotated[str, typer.Option(help="Column to count values in.")] = "status",
+) -> None:
+    """Count tickets by the values in one column."""
+    with export.open(newline="", encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    if rows and column not in rows[0]:
+        typer.echo(f"No column {column!r}. Columns: {', '.join(rows[0])}", err=True)
+        raise typer.Exit(code=2)
+    for value, count in Counter(row[column] for row in rows).most_common():
+        typer.echo(f"{count:>6}  {value}")
+
+
+@app.command()
+def check(export: CsvFile) -> None:
+    """Check an export for rows missing an id or subject. Exits 1 if any are found."""
+    with export.open(newline="", encoding="utf-8") as f:
+        bad = [
+            n
+            for n, row in enumerate(csv.DictReader(f), start=2)  # line 1 is the header
+            if not row.get("id") or not row.get("subject")
+        ]
+    if bad:
+        typer.echo(f"{len(bad)} incomplete rows, first at line {bad[0]}", err=True)
+        raise typer.Exit(code=1)
+    typer.echo("ok")
+```
+
+Point the project's entry point at the Typer app in `pyproject.toml`:
+
+```toml title="pyproject.toml (excerpt)"
+[project.scripts]
+ticket-tools = "ticket_tools.cli:app"
+```
+
+Now it runs like any installed command, and `--help` is written for you:
+
+```bash
+uv run ticket-tools --help
+uv run ticket-tools stats tickets.csv --column priority
+```
+
+```text
+ Usage: ticket-tools [OPTIONS] COMMAND [ARGS]...
+
+ Tools for working with helpdesk ticket exports.
+
+╭─ Options ───────────────────────────────────────────────────────────────────╮
+│ --install-completion        <bool>  Install completion for the current      │
+│                                     shell.                                  │
+│ --show-completion           <bool>  Show completion for the current shell,  │
+│                                     to copy it or customize the             │
+│                                     installation.                           │
+│ --help                      <bool>  Show this message and exit.             │
+╰─────────────────────────────────────────────────────────────────────────────╯
+╭─ Commands ──────────────────────────────────────────────────────────────────╮
+│ stats  Count tickets by the values in one column.                           │
+│ check  Check an export for rows missing an id or subject. Exits 1 if any    │
+│        are found.                                                           │
+╰─────────────────────────────────────────────────────────────────────────────╯
+```
+
+`exists=True` means a mistyped file name gets a clear error before your code runs,
+and `no_args_is_help=True` shows the help when someone runs the tool with no
+arguments.
+
+## Errors and exit codes
+
+Other programs, like CI, cron, and shell scripts, only see two things from your
+tool: its output streams and its exit code. Follow the conventions:
+
+| Convention | Why |
+| ---------- | --- |
+| Results go to **stdout**, messages and errors to **stderr** (`err=True`) | `ticket-tools stats t.csv > counts.txt` captures only the results |
+| Exit **0** on success, **non-zero** on failure | CI and `&&` chains stop on failure |
+| Say what went wrong and what to do: "No column 'priorty'. Columns: id, subject, status, priority" | The person running it can fix it without reading your code |
+| No stack traces for expected problems | A traceback for a missing file looks like a bug in your tool |
+
+Use `raise typer.Exit(code=1)` for a failed check, and reserve `2` for being called
+wrongly, which is the convention Typer itself follows for usage errors.
+
+<Callout type="tip" title="A --dry-run flag">
+  Any tool that writes to a customer's system should have a `--dry-run` option that
+  shows what it would do without doing it. It's the first thing a cautious customer
+  engineer will ask for, and it'll save you from your own mistakes too.
+</Callout>
+
+## Testing a CLI
+
+Typer includes a test runner that calls your app in-process and captures its output
+and exit code:
+
+```python title="tests/test_cli.py"
+from pathlib import Path
+
+from typer.testing import CliRunner
+
+from ticket_tools.cli import app
+
+runner = CliRunner()
+
+
+def write_export(tmp_path: Path, rows: str) -> Path:
+    path = tmp_path / "tickets.csv"
+    path.write_text("id,subject,status\n" + rows, encoding="utf-8")
+    return path
+
+
+def test_stats_counts_by_status(tmp_path: Path) -> None:
+    export = write_export(tmp_path, "1,Login fails,open\n2,Refund,closed\n3,Crash,open\n")
+    result = runner.invoke(app, ["stats", str(export)])
+    assert result.exit_code == 0
+    assert result.output.splitlines() == ["     2  open", "     1  closed"]
+
+
+def test_check_fails_on_missing_subject(tmp_path: Path) -> None:
+    export = write_export(tmp_path, "1,Login fails,open\n2,,closed\n")
+    result = runner.invoke(app, ["check", str(export)])
+    assert result.exit_code == 1
+    assert "first at line 3" in result.output
+
+
+def test_unknown_column_is_a_usage_error(tmp_path: Path) -> None:
+    export = write_export(tmp_path, "1,Login fails,open\n")
+    result = runner.invoke(app, ["stats", str(export), "--column", "priorty"])
+    assert result.exit_code == 2
+```
+
+## Packaging and sharing
+
+There are three good ways to get a tool to someone, depending on who they are.
+
+**A wheel file.** `uv build` creates a wheel in `dist/`. Send the file, or attach it
+to a release, and the other person installs it as a standalone command:
+
+```bash
+uv build
+uv tool install dist/ticket_tools-0.1.0-py3-none-any.whl
+ticket-tools --help
+```
+
+`uv tool install` puts the tool in its own isolated environment and adds the command
+to the `PATH`, so it can't clash with anything else on their machine.
+
+**Straight from Git.** If they can read the repository, they don't need a file:
+
+```bash
+uv tool install git+https://github.com/your-org/ticket-tools
+uvx --from git+https://github.com/your-org/ticket-tools ticket-tools stats tickets.csv
+```
+
+`uvx` runs a tool once without installing it permanently. It's handy for a one-off
+run on a customer's machine.
+
+**A single-file script.** For a script too small to be a project, put its
+dependencies in the file itself. `uv add --script` writes an inline metadata block
+([PEP 723](https://peps.python.org/pep-0723/)):
+
+```bash
+uv init --script dedupe.py --python 3.14
+uv add --script dedupe.py typer
+```
+
+```python title="dedupe.py"
+# /// script
+# requires-python = ">=3.14"
+# dependencies = [
+#     "typer>=0.29.5",
+# ]
+# ///
+from pathlib import Path
+
+import typer
+
+
+def main(path: Path) -> None:
+    """Print the unique lines of a file, in their original order."""
+    for line in dict.fromkeys(path.read_text(encoding="utf-8").splitlines()):
+        print(line)
+
+
+if __name__ == "__main__":
+    typer.run(main)
+```
+
+Anyone with uv runs `uv run dedupe.py emails.txt`, and uv installs Typer in a
+temporary environment first. No project and no setup instructions. That's often the
+right size for a tool you hand to a customer's analyst.
+
+<Callout type="in-the-field">
+  Before you hand over a tool, give it to someone on the customer's team with only
+  the README, and watch them run it without helping. Every question they ask is a
+  missing line in the README or a better error message. It takes twenty minutes and
+  it's the difference between a tool that's used and one that's forgotten.
+</Callout>
+
+<Exercise title="Package a data-cleaning CLI" minutes={35}>
+  A customer's sales team exports contacts as CSV with messy emails: mixed case,
+  extra spaces, and duplicates. Build a CLI called `clean-contacts`:
+
+  - `clean-contacts contacts.csv --output clean.csv` lowercases and trims the
+    `email` column, drops rows with no `@` in the email, and removes duplicate emails
+    (keeping the first).
+  - It prints a summary to stderr: rows read, invalid rows dropped, duplicates removed,
+    rows written.
+  - `--dry-run` prints the summary without writing the file.
+  - It exits with code 2 and a helpful message if the file has no `email` column.
+
+  Package it with an entry point, write one test, and install it with
+  `uv tool install`.
+
+  <div slot="hint">
+    Read with `csv.DictReader` and write with `csv.DictWriter`, using
+    `reader.fieldnames` for the header. Keep a `set` of emails you've already seen.
+    When there's only one command, Typer doesn't need a subcommand name.
+  </div>
+
+  <div slot="solution">
+
+  ```python title="src/clean_contacts/cli.py"
+  import csv
+  from pathlib import Path
+  from typing import Annotated
+
+  import typer
+
+  app = typer.Typer()
+
+
+  @app.command()
+  def main(
+      source: Annotated[Path, typer.Argument(exists=True, dir_okay=False)],
+      output: Annotated[Path, typer.Option(help="Where to write the cleaned CSV.")] = Path(
+          "clean.csv"
+      ),
+      dry_run: Annotated[bool, typer.Option(help="Report only. Don't write.")] = False,
+  ) -> None:
+      """Normalize emails, drop invalid rows, and remove duplicates from a contacts CSV."""
+      with source.open(newline="", encoding="utf-8") as f:
+          reader = csv.DictReader(f)
+          fields = reader.fieldnames or []
+          if "email" not in fields:
+              typer.echo(f"No 'email' column. Columns: {', '.join(fields)}", err=True)
+              raise typer.Exit(code=2)
+          rows = list(reader)
+
+      seen: set[str] = set()
+      kept, invalid, duplicates = [], 0, 0
+      for row in rows:
+          email = row["email"].strip().lower()
+          if "@" not in email:
+              invalid += 1
+          elif email in seen:
+              duplicates += 1
+          else:
+              seen.add(email)
+              kept.append({**row, "email": email})
+
+      typer.echo(
+          f"read {len(rows)}, dropped {invalid} invalid, "
+          f"removed {duplicates} duplicates, {len(kept)} to write",
+          err=True,
+      )
+      if dry_run:
+          return
+      with output.open("w", newline="", encoding="utf-8") as f:
+          writer = csv.DictWriter(f, fieldnames=fields)
+          writer.writeheader()
+          writer.writerows(kept)
+  ```
+
+  ```toml title="pyproject.toml (excerpt)"
+  [project.scripts]
+  clean-contacts = "clean_contacts.cli:app"
+  ```
+
+  ```python title="tests/test_clean.py"
+  from pathlib import Path
+
+  from typer.testing import CliRunner
+
+  from clean_contacts.cli import app
+
+
+  def test_cleans_and_dedupes(tmp_path: Path) -> None:
+      source = tmp_path / "contacts.csv"
+      source.write_text(
+          "name,email\nAda, Ada@Example.com \nAda again,ada@example.com\nNo email,n/a\n",
+          encoding="utf-8",
+      )
+      output = tmp_path / "clean.csv"
+      result = CliRunner().invoke(app, [str(source), "--output", str(output)])
+      assert result.exit_code == 0
+      assert "dropped 1 invalid, removed 1 duplicates, 1 to write" in result.output
+      assert output.read_text(encoding="utf-8").splitlines() == ["name,email", "Ada,ada@example.com"]
+  ```
+
+  ```bash
+  uv run pytest
+  uv build
+  uv tool install dist/clean_contacts-0.1.0-py3-none-any.whl
+  clean-contacts contacts.csv --dry-run
+  ```
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Build CLIs from typed functions with Typer: you get arguments, validation, and
+  `--help` for free.
+- Results go to stdout, messages to stderr. Exit 0 on success and non-zero on failure.
+- Write error messages that say what to do, and add `--dry-run` to anything that
+  writes to a customer's system.
+- Ship tools as wheels or from Git with `uv tool install`, or run them once with `uvx`.
+- For small scripts, put the dependencies in the file with `uv add --script`.
+</KeyTakeaways>

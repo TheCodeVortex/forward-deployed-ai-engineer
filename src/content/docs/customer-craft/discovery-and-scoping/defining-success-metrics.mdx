@@ -1,0 +1,321 @@
+---
+title: Defining success metrics
+description: Agree how a project will be judged before building it. A metric tree from model to business, a baseline with its spread, a sample size that says whether the pilot can detect the target, and success criteria agreed in writing.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 45
+prerequisites:
+  - customer-craft/discovery-and-scoping/scoping-and-requirements
+  - evals/eval-operations/measuring-business-impact
+objectives:
+  - Define success metrics with stakeholders
+  - Set baselines and targets
+  - Connect model metrics to business metrics
+tags: [customer-craft, metrics, pilots, measurement]
+lastUpdated: 2026-12-26
+sidebar:
+  order: 4
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz, Term } from '~/components/mdx';
+
+If you don't agree how the project will be judged before you build it, it will be
+judged anyway, after the fact, by whoever has an opinion. A
+<Term id="success-metric">success metric</Term> agreed in advance turns the end of
+the pilot into a reading of a number instead of a debate. This lesson sets the
+metrics for the claims assistant: what to measure at each level, the baseline, the
+target, and whether the pilot is big enough to tell.
+
+The code is in the `defining-success-metrics` folder of
+[fde-customer-craft.zip](/downloads/fde-customer-craft.zip). It needs only the
+standard library.
+
+## Why metrics come first
+
+Three things go wrong without them:
+
+- **The goalposts move.** A pilot that cut reply times gets judged on whether
+  handlers liked it, or on a cost figure nobody mentioned before.
+- **There's no baseline.** Once the assistant is live, nobody can measure what "before"
+  looked like.
+- **The pilot is too small.** A four-week pilot with two users can't detect a
+  modest change. You find out at the end, when it's too late to fix.
+
+## Choosing metrics
+
+Build a metric tree, from what the business cares about down to what the model
+does. Each level explains the one above:
+
+| Level | Question | For the claims assistant |
+| --- | --- | --- |
+| Business | Did the outcome the sponsor cares about improve? | First reply within one working day |
+| Operational | Did the work change the way we expected? | Handler minutes per reply |
+| Model | Is the model doing its part? | Drafts sent as is or with light edits |
+| Guardrail | Did anything get worse? | Factual errors in replies; complaints |
+
+The model metric is the one you control, and the business metric is the one the
+sponsor reports upward. If the model metric improves and the business metric
+doesn't, the tree tells you where to look: maybe handlers save time per reply, but
+the queue isn't shrinking because the time goes elsewhere. Guardrails make sure an
+improvement in one place isn't paid for with a problem in another.
+
+Choose metrics the customer already measures, or can measure from data that already
+exists. "First reply within one working day" comes from the inbox. A metric that
+needs a new survey is a metric nobody will collect after you leave.
+
+## Baselines and targets
+
+Measure the baseline from real data, over several weeks. The spread matters as much
+as the average.
+
+<Callout type="note" title="Simulated data">
+`simulate_baseline.py` writes four weeks of simulated first-reply times with a fixed
+seed: 5,440 emails, with a storm in week 3. It stands for an export from the shared
+inbox.
+</Callout>
+
+```python title="defining-success-metrics/baseline.py"
+"""Measure the baseline for a success metric, overall and week by week.
+
+  uv run baseline.py baseline.csv 8
+The metric: share of emails with a first reply within one working day (8 working hours,
+the second argument). A baseline needs its spread as well as its average: a pilot
+compared against one unusual week proves nothing.
+"""
+
+import csv
+import math
+import statistics
+import sys
+from collections import defaultdict
+
+
+def wilson(hits: int, n: int, z: float = 1.96) -> tuple[float, float]:
+    """95% confidence interval for a proportion."""
+    p = hits / n
+    centre = (p + z * z / (2 * n)) / (1 + z * z / n)
+    half = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / (1 + z * z / n)
+    return centre - half, centre + half
+
+
+def main(path: str, limit: float) -> None:
+    by_week: dict[str, list[float]] = defaultdict(list)
+    with open(path, encoding="utf-8", newline="") as f:
+        for row in csv.DictReader(f):
+            by_week[row["week"]].append(float(row["working_hours_to_reply"]))
+    every = [h for hours in by_week.values() for h in hours]
+    hits = sum(h <= limit for h in every)
+    low, high = wilson(hits, len(every))
+    q = statistics.quantiles(every, n=10)
+    print(f"{len(every):,} emails over {len(by_week)} weeks")
+    print(
+        f"within {limit:g} working hours: {hits / len(every):.1%} (95% CI {low:.1%} to {high:.1%})"
+    )
+    print(f"median {statistics.median(every):.1f} h, 90th percentile {q[-1]:.1f} h\n")
+    print(f"{'week':>4}{'emails':>8}{'within':>9}")
+    for week, hours in sorted(by_week.items()):
+        print(f"{week:>4}{len(hours):>8,}{sum(h <= limit for h in hours) / len(hours):>9.1%}")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1], float(sys.argv[2]))
+```
+
+```sh
+uv run simulate_baseline.py
+uv run baseline.py baseline.csv 8
+```
+
+```txt
+5,440 emails over 4 weeks
+within 8 working hours: 52.7% (95% CI 51.3% to 54.0%)
+median 7.6 h, 90th percentile 25.2 h
+
+week  emails   within
+   1   1,150    63.3%
+   2   1,210    58.3%
+   3   1,900    37.1%
+   4   1,180    61.6%
+```
+
+The director's "maybe 60%" was right for a normal week. Over four weeks it's 52.7%,
+because the storm week pulled it down to 37%. The confidence interval is narrow
+because there are thousands of emails, but that doesn't make the baseline stable:
+the weekly numbers range over 26 points. Two consequences:
+
+- **Compare against a group in the same weeks,** not against last month. The six
+  pilot handlers against the other 18, over the same four weeks, cancels out storms.
+- **Agree up front how unusual weeks are handled.** Here, weeks over 1.5 times
+  normal volume are reported separately.
+
+Then size the pilot. The test needs enough emails to tell a real change from noise:
+
+```python title="defining-success-metrics/sample_size.py"
+"""How many cases per group a pilot needs to detect a change in a rate.
+
+  uv run sample_size.py 0.60 0.75
+Two groups (pilot and comparison) over the same weeks, a two-sided test at 5%, and 80%
+power: an 80% chance of detecting the change if it's real. Smaller changes need much
+bigger samples, which is why the target has to be agreed before the pilot is sized.
+"""
+
+import math
+import sys
+
+Z_ALPHA = 1.96  # two-sided 5%
+Z_POWER = 0.84  # 80% power
+
+
+def per_group(p0: float, p1: float) -> int:
+    p_bar = (p0 + p1) / 2
+    top = Z_ALPHA * math.sqrt(2 * p_bar * (1 - p_bar)) + Z_POWER * math.sqrt(
+        p0 * (1 - p0) + p1 * (1 - p1)
+    )
+    return math.ceil((top / (p1 - p0)) ** 2)
+
+
+if __name__ == "__main__":
+    p0, p1 = float(sys.argv[1]), float(sys.argv[2])
+    print(f"from {p0:.0%} to {p1:.0%}: {per_group(p0, p1):,} cases per group")
+    sign = 1 if p1 > p0 else -1
+    for change in (0.05, 0.10, 0.15, 0.20):
+        if 0 < p0 + sign * change < 1:
+            need = per_group(p0, p0 + sign * change)
+            print(f"  a {change * 100:.0f}-point change would need {need:,}")
+```
+
+```sh
+uv run sample_size.py 0.60 0.75
+```
+
+```txt
+from 60% to 75%: 152 cases per group
+  a 5-point change would need 1,469
+  a 10-point change would need 356
+  a 15-point change would need 152
+  a 20-point change would need 82
+```
+
+Six handlers answer about 300 emails a week, so four weeks give plenty for a
+15-point change. A 5-point change would need nearly 1,500 per group, and the pilot's
+1,200 falls short. The formula treats each email as independent, but emails
+answered by the same handler aren't, so treat these numbers as a minimum. If the
+sponsor would be happy with a 5-point improvement, the pilot needs to be longer, or
+bigger, and you need to know that now.
+
+Set two targets: one for the pilot, which the sample can detect, and the goal for
+production. Dana's goal is 90%. The pilot target is 75% for the pilot handlers. A
+pilot that hits 75% has shown the direction; production adds the remaining
+handlers, the adjuster loop, and the integration.
+
+## Agreeing them in writing
+
+Write the criteria on one page, with the sponsor's name, the baselines, the targets,
+how each is measured, and the decision rule for the end of the pilot:
+
+```md title="defining-success-metrics/success_criteria.md"
+# Success criteria: first-reply assistant, home claims pilot
+
+Agreed by Dana Reyes (claims director) and the FDE team on 2026-11-19.
+
+## The goal
+
+First reply within one working day for 90% of policyholder emails.
+
+## Metrics
+
+| Level | Metric | Baseline | Pilot target | How it's measured |
+| --- | --- | --- | --- | --- |
+| Business | First reply within 8 working hours | 60% in normal weeks (52.7% over 4 weeks with a storm) | 75% for pilot handlers | Inbox export, pilot vs other handlers, same weeks |
+| Operational | Handler minutes per reply | 8 to 10 (estimate) | 5 or less | Time from opening an email to sending, from the panel's logs |
+| Model | Drafts sent as is or with light edits | Not applicable | 70% | Handler rating on each draft, two ratings per week audited |
+| Guardrail | Replies with a factual error about the claim | Not measured | No increase; every one reviewed | Team lead samples 20 sent replies a week |
+| Guardrail | Complaints about replies | 14 a month | No increase | Complaints log |
+
+## Decision rule
+
+At the end of week 4: if the business metric is above target with the pilot
+handlers' interval clear of the comparison group's, and no guardrail is breached,
+we move to production planning. If not, we review together before deciding.
+
+## Not counted
+
+Weeks with more than 1.5 times normal volume (storms) are reported separately.
+```
+
+The decision rule is the most important line. It says in advance what happens with
+each result, so the end of the pilot is a decision, not a negotiation.
+
+<Callout type="in-the-field" title="Let the sponsor choose the number">
+Bring the baseline, the sample sizes, and two or three possible targets, and let the
+sponsor pick. A target they chose is one they'll defend to their own boss. A target
+you chose is one they'll question when the results come in.
+</Callout>
+
+<Callout type="interview-angle">
+  For "how do you define success for an AI project?", say: build a metric tree from
+  business to operational to model metrics, with guardrails; measure the baseline
+  with its spread; compare against a concurrent group; check the pilot can detect
+  the target; and get the criteria and a decision rule agreed in writing.
+</Callout>
+
+<Exercise title="Success metrics for three projects" minutes={35}>
+For each project, write a business metric, an operational metric, a model metric,
+and one guardrail, with where the baseline comes from. Then answer the question for
+project 3 with `sample_size.py`.
+
+1. **Support-ticket triage** for Example Homeware: classify incoming tickets and
+   route them to the right queue, with a suggested reply.
+2. **Internal knowledge assistant** for Example Insurance's underwriters: answers
+   questions from 2,000 underwriting guidelines.
+3. **Garage invoice extraction** from the scoping exercise. Overpayments run at
+   about 2% of invoices. The pilot covers about 1,600 invoices. Can it show that
+   overpayments halve?
+
+  <div slot="hint">
+  For each project, ask what the sponsor would report to their boss, what changes
+  in the daily work, and what the model has to get right. For project 3, run
+  `uv run sample_size.py 0.02 0.01` and compare it with the pilot's size.
+  </div>
+
+  <div slot="solution">
+
+  | Project | Business | Operational | Model | Guardrail | Baseline from |
+  | --- | --- | --- | --- | --- | --- |
+  | Ticket triage | Median time to resolution | Tickets re-routed between queues | Routing accuracy on a labelled set | Customer satisfaction score | Helpdesk export |
+  | Knowledge assistant | Time to quote a policy | Questions sent to senior underwriters | Answers judged correct with a cited guideline | Quotes later corrected for a guideline error | Quote system timestamps; a two-week log of questions to seniors |
+  | Invoice extraction | Payments-team hours on invoices | Minutes of review per invoice | Fields matching PayHub on the eval set | Overpayment rate | PayHub entries and the overpayment recovery log |
+
+  For project 3:
+
+  ```txt
+  from 2% to 1%: 2,316 cases per group
+  ```
+
+  The pilot has about 1,600 invoices in total, so it can't show that overpayments
+  halved: rare events need large samples. Don't use the overpayment rate as a pilot
+  target. Keep it as a guardrail: review every overpayment in the pilot, and check
+  whether any were caused by an extraction error. Measure the rate over several months
+  in production, and say so in the success criteria.
+
+  Notice the knowledge assistant's adoption. Its business case depends on
+  underwriters asking it instead of a colleague, so "questions sent to senior
+  underwriters" falling is the operational signal that it's being used and trusted.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Agree metrics before building, so the end of the pilot is a reading, not a debate.
+- Build a metric tree: business, operational, model, and guardrails, using data
+  the customer already has.
+- Measure the baseline over several weeks with its spread, and compare against a
+  group in the same weeks.
+- Check the pilot can detect the target; rare events become guardrails, not pilot
+  targets.
+- Write the criteria and a decision rule on one page, and let the sponsor choose the
+  number.
+</KeyTakeaways>

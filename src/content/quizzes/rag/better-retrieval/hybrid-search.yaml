@@ -1,0 +1,33 @@
+questions:
+  - prompt: Which query is vector search most likely to get wrong?
+    options:
+      - 'How long do I have to send something back?'
+      - 'LD-2041'
+      - 'Can I put my pan in the dishwasher?'
+      - 'What happens if I miss a delivery?'
+    answer: 1
+    explanation: Embedding models blur identifiers such as part numbers, which all look alike to them. Keyword search matches the exact string.
+  - prompt: Why does reciprocal rank fusion use ranks instead of adding the two retrievers' scores?
+    options:
+      - The retrievers' scores are on different scales, so adding them would let one dominate
+      - Ranks are faster to compute
+      - Scores aren't available from Postgres
+      - Ranks make results deterministic
+    answer: 0
+    explanation: Cosine similarities here run from about 0.4 to 0.8 and keyword scores from 0.01 to 0.1. RRF sums 1 / (60 + rank), which only depends on position.
+  - prompt: Keyword search returns five tied results for "kt200 e4", though the help centre has a KT-200 error-code section. What's the likely cause?
+    options:
+      - The GIN index is missing
+      - The documents write "KT-200", which tokenizes differently from the query's "kt200", so only "e4" matched
+      - Postgres can't search numbers
+      - The OR query is too strict
+    answer: 1
+    explanation: Tokenization decides what keyword search can match. Check identifiers with to_tsvector and handle the ways customers really type them.
+  - prompt: A keyword weight of 0.25 scored best on half your questions. On the other half, it did no better than vector search alone, while the default of 1.0 did. What do you do?
+    options:
+      - Ship 0.25, since it won the tuning
+      - Tune on all the questions instead
+      - Keep the default, since 0.25 was fitted to the tuning questions, and add more labeled questions before tuning again
+      - Drop hybrid search
+    answer: 2
+    explanation: A setting that wins on the questions it was tuned on and loses on held-out ones has been fitted to noise. Small sets favour defaults.

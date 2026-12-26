@@ -1,0 +1,33 @@
+questions:
+  - prompt: The sponsor says a topic is "60 or 70 percent" of email; the data says 47%. What do you do?
+    options:
+      - Use the sponsor's number, since it's their business
+      - Drop the topic from the scope
+      - Use the measured number, note where each came from, and tell the sponsor early and privately
+      - Average the two
+    answer: 2
+    explanation: First-call numbers are honest and from memory. Correct them with data before they reach the sponsor's director.
+  - prompt: Which success metric is ready to go in the scope?
+    options:
+      - At least 50% of plain tracking emails get a first reply within 10 minutes, from 0% in the four weeks before
+      - Faster replies and happier customers
+      - Use AI to improve customer service
+      - Reply times go down
+    answer: 0
+    explanation: A metric needs a baseline from the data, a target, and a way to measure it.
+  - prompt: Why do exception shipments (damaged, held at customs) get no draft?
+    options:
+      - They're too rare to matter
+      - The tracking API can't return them
+      - The model can't read them
+      - Those customers need someone who can act, and a wrong draft there costs the most
+    answer: 3
+    explanation: Build the smallest thing that meets the scope, and send the risky cases to a person with the status attached.
+  - prompt: There's no real team to run the pilot with. What's the honest approach?
+    options:
+      - Report the eval results as pilot results
+      - Simulate it, with fresh emails, an audit of every draft, and a timed comparison, and say exactly how in the report
+      - Skip the pilot report
+      - Estimate the time saved from the model's speed
+    answer: 1
+    explanation: Measured numbers from a stated method beat claimed numbers. Say what was simulated and what it can and can't show.

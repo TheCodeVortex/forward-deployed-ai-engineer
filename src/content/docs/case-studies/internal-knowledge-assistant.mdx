@@ -1,0 +1,253 @@
+---
+title: Internal knowledge assistant
+description: An end-to-end engagement at a manufacturer, building a RAG assistant over 180,000 internal documents. Permissions enforced at retrieval, retrieval improved step by step against an eval set, and an adoption funnel that found three different problems in three departments.
+type: case-study
+status: complete
+level: intermediate
+estimatedTime: 35
+prerequisites:
+  - rag/retrieval-basics/when-to-use-rag
+  - rag/evaluating-rag/retrieval-metrics
+  - security/data-and-compliance/access-control
+objectives:
+  - Follow a RAG project from discovery to production
+  - See how permissions and retrieval quality were handled
+  - Learn how adoption was measured
+tags: [case-studies, rag, permissions, adoption]
+lastUpdated: 2026-12-26
+sidebar:
+  order: 2
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz } from '~/components/mdx';
+
+<Callout type="note" title="A fictional engagement">
+Example Manufacturing is fictional, and this engagement is a composite of common FDE
+projects. Every number in it is simulated, including the outputs of the scripts.
+</Callout>
+
+The analysis script is in the `internal-knowledge-assistant` folder of
+[fde-case-studies.zip](/downloads/fde-case-studies.zip). It needs only the standard
+library.
+
+## The customer and the problem
+
+Example Manufacturing makes industrial pumps and has about 2,000 staff. Its documents
+live in four places: a document store, the engineering wiki, the HR portal, and
+shared drives nobody admits to owning. Ravi, head of digital workplace, put it in one
+sentence: "Nobody can find anything." Field technicians phoned engineering for specs,
+new starters asked HR the same questions every week, and the intranet search returned
+a hundred results for any part number.
+
+Ravi wanted an assistant that answers questions from the company's own documents,
+with a link to the source. That's a classic case for
+[retrieval-augmented generation](/rag/retrieval-basics/when-to-use-rag/).
+
+## Data sources and permissions
+
+Before choosing any technology, the FDE collected 300 real questions: from the IT
+help desk's tickets, engineering's call log, and HR's inbox. They became the eval
+set, and they showed what the assistant had to be good at: about 40% product specs,
+25% procedures, 20% HR policy, and 15% everything else, including pricing.
+
+The documents had permissions, and they mattered:
+
+- HR policies differ by country, and some are restricted to managers.
+- Some engineering drawings are export-controlled.
+- Pricing is restricted to sales leadership and a few people in sales.
+
+The design followed the [access-control lesson](/security/data-and-compliance/access-control/):
+each chunk in the index carries the permission groups of its source document, and
+every search filters on the asking user's groups, taken from the identity provider at
+query time. The model never sees a document the user couldn't open, so it can't leak
+one. Export-controlled documents stayed out of the index entirely in phase one.
+
+A permissions eval ran next to the quality eval: 50 questions asked as users who
+shouldn't see the answer. It passed only with zero leaks, and it ran in CI on every
+change to the indexing code.
+
+## Building and improving retrieval
+
+The first version used vector search over chunks of about 500 tokens. On the 300
+questions, the right document appeared in the top five results for 62% of them. The
+failures had a pattern, and each fix targeted one:
+
+| Change | Why | Right document in top 5 |
+| --- | --- | --- |
+| Vector search, 500-token chunks | Baseline | 62% |
+| [Hybrid search](/rag/better-retrieval/hybrid-search/) with keywords | Part numbers and model codes are exact strings | 74% |
+| [Reranking](/rag/better-retrieval/reranking/) the top 50 | The right chunk was often found but ranked 8th | 80% |
+| [Contextual chunk headers](/rag/better-retrieval/contextual-retrieval/) | "Torque settings" means nothing without the pump model | 84% |
+
+Spec sheets were the hardest. Their tables came out of the PDFs as jumbled text, so
+the team converted each table row into a sentence with its column names. It's not
+elegant, and it fixed most of the spec questions that still failed.
+
+## Evals and the pilot
+
+Answer quality was graded with an [LLM judge](/evals/eval-foundations/llm-as-judge/),
+checked first against two engineers' grades on 100 answers. Every answer had to cite
+its sources, and the assistant was told to say "I couldn't find that" rather than
+guess. A missing answer costs a phone call; a wrong torque setting costs a pump.
+
+The pilot ran for four weeks with 120 people from four departments. Answer quality
+held up, the permissions eval stayed clean, and the pilot users asked for it to stay.
+
+## Rollout and adoption
+
+The rollout invited 950 people across the same four departments. Eight weeks later,
+the funnel by department:
+
+```sh
+uv run simulate_usage.py
+uv run funnel.py usage.csv engineering=300 "field service=400" sales=150 "hr and finance=100"
+```
+
+Simulated data:
+
+```txt
+8 weeks, 950 invited (simulated)
+
+dept             invited  tried  active  retained  questions  no answer
+engineering          300    80%     44%       30%      6,528        23%
+field service        400    22%     12%       10%      2,569        10%
+sales                150    89%      6%        0%      1,291        38%
+hr and finance       100    65%     45%       36%      1,869         8%
+
+active: asked something in the last week; retained: 3 of the last 4 weeks
+```
+
+```python title="internal-knowledge-assistant/funnel.py"
+"""An adoption funnel by department: invited, tried, active now, retained.
+
+  uv run funnel.py usage.csv engineering=300 "field service=400" sales=150 "hr and finance=100"
+After the file, give each department's invited count; people who never asked
+anything aren't in the logs. "Retained" means asking in at least 3 of the last 4
+weeks. Each step down the funnel has a different cause and a different fix.
+"""
+
+import csv
+import sys
+from collections import defaultdict
+
+
+def main(path: str, invited: dict[str, int]) -> None:
+    weeks_by_user: dict[str, set[int]] = defaultdict(set)
+    dept_of: dict[str, str] = {}
+    asked: dict[str, int] = defaultdict(int)
+    missed: dict[str, int] = defaultdict(int)
+    with open(path, encoding="utf-8", newline="") as f:
+        for r in csv.DictReader(f):
+            weeks_by_user[r["user"]].add(int(r["week"]))
+            dept_of[r["user"]] = r["dept"]
+            asked[r["dept"]] += int(r["questions"])
+            missed[r["dept"]] += int(r["no_answer"])
+    last = max(w for weeks in weeks_by_user.values() for w in weeks)
+    recent = set(range(last - 3, last + 1))
+
+    print(f"{last} weeks, {sum(invited.values()):,} invited (simulated)\n")
+    print(
+        f"{'dept':<16}{'invited':>8}{'tried':>7}{'active':>8}{'retained':>10}"
+        f"{'questions':>11}{'no answer':>11}"
+    )
+    for dept, n in invited.items():
+        users = [u for u, d in dept_of.items() if d == dept]
+        active = sum(last in weeks_by_user[u] for u in users)
+        kept = sum(len(weeks_by_user[u] & recent) >= 3 for u in users)
+        rate = missed[dept] / asked[dept] if asked[dept] else 0.0
+        print(
+            f"{dept:<16}{n:>8}{len(users) / n:>7.0%}{active / n:>8.0%}{kept / n:>10.0%}"
+            f"{asked[dept]:>11,}{rate:>11.0%}"
+        )
+    print("\nactive: asked something in the last week; retained: 3 of the last 4 weeks")
+
+
+if __name__ == "__main__":
+    pairs = (arg.split("=") for arg in sys.argv[2:])
+    main(sys.argv[1], {name: int(count) for name, count in pairs})
+```
+
+The total, about 12,000 questions in eight weeks, looked like success. By
+department, it was three different problems:
+
+- **Field service never tried it.** 22% tried it, out of the largest group and the one
+  with the most to gain. Technicians work on site, on tablets, and the assistant was
+  only on the desktop intranet. Nobody had asked where they work.
+- **Sales tried it and left.** 89% tried it, and nobody kept using it. They asked about
+  pricing, the documents were correctly excluded by permissions, and the assistant
+  said "I couldn't find that" to 38% of their questions. To them, it was broken.
+- **Engineering stayed, with complaints.** A 23% no-answer rate, mostly spec tables
+  the conversion still missed.
+
+HR and finance was the quiet success: fewer questions, but more than half of those
+who tried it kept asking, and few questions went unanswered.
+
+## What we'd do differently
+
+- **Ask where people work.** One question in discovery would have put the assistant
+  on tablets from the start, for the largest group of users.
+- **Say what's not included.** "Pricing isn't in this assistant; ask sales operations"
+  is a useful answer. "I couldn't find that" for a question the system was never
+  allowed to answer loses the user.
+- **Report adoption by department from week one.** The total hid all three problems
+  for a month.
+- **Keep the permissions eval.** It caught two indexing bugs during the project, each
+  of which would have exposed restricted HR documents.
+
+<Callout type="interview-angle">
+  For "tell me about a RAG project", say: we built the eval from 300 real questions,
+  enforced permissions at retrieval time with a separate permissions eval in CI, and
+  improved retrieval one measured step at a time. Then the adoption funnel by
+  department showed that the hard problems after launch were access, scope, and
+  communication, not retrieval.
+</Callout>
+
+<Exercise title="The steering group update" minutes={20}>
+Ravi presents to the steering group next week. Using the funnel, write his update: one
+line on overall adoption, and for each department the step where people drop off,
+the likely cause, and the next action with an owner. Then say which two numbers he
+should report every month from now on.
+
+  <div slot="hint">
+
+  Read each department's row left to right and find the biggest drop: invited to
+  tried, tried to active, or active to retained. Each drop has a different kind of
+  cause.
+
+  </div>
+
+  <div slot="solution">
+
+  Overall: "In eight weeks, over half the people we invited have tried the
+  assistant, and about one in six uses it most weeks. Adoption differs a lot by
+  department, for reasons we can fix."
+
+  | Department | Drop-off | Likely cause | Next action |
+  | --- | --- | --- | --- |
+  | Field service | Invited to tried (22%) | No tablet access on site | Tablet access, then a launch with field team leads (IT, in four weeks) |
+  | Sales | Tried to retained (89% to 0%) | Pricing excluded, and the assistant didn't say so | Answer "pricing isn't included" with who to ask; ask the pricing owner whether a public price list can be added (FDE now, sales operations to decide) |
+  | Engineering | Tried to active (80% to 44%) | Spec tables still unanswered (23% no answer) | Fix table conversion for the top 20 spec sheets; rerun the eval (FDE, two weeks) |
+  | HR and finance | Invited to tried (65%) | Working for those who try it (8% no answer) | A reminder from HR team leads; use as the reference case in the next launch |
+
+  The two numbers to report monthly, by department: **retained users** (3 of the last
+  4 weeks), because it measures habit rather than curiosity; and the **no-answer
+  rate**, because it predicts who leaves next. Total questions is the number to stop
+  reporting: it went up while sales left.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Build the eval from real questions before choosing technology; it also tells you
+  what the assistant must be good at.
+- Enforce permissions at retrieval with the user's groups, and test them with a
+  separate eval in CI that passes only with zero leaks.
+- Improve retrieval one measured change at a time, each aimed at a pattern in the
+  failures.
+- Measure adoption as a funnel by group: never tried, tried and left, and stayed with
+  complaints need different fixes.
+- Tell users what's out of scope; "I couldn't find that" for an excluded topic reads
+  as broken.
+</KeyTakeaways>

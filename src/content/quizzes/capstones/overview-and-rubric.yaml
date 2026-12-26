@@ -1,0 +1,33 @@
+questions:
+  - prompt: Which rubric criterion carries the most weight, and must be at least solid?
+    options:
+      - Working system
+      - Communication
+      - Evaluation
+      - Decisions and trade-offs
+    answer: 2
+    explanation: Most portfolio projects show a system that works on the demo; few show how well it works. Measuring it is what makes an FDE project.
+  - prompt: You scored your project 4 for decisions but haven't written any down. How does the scorer count it?
+    options:
+      - As 2, because a high score without evidence a reviewer can check doesn't count
+      - As 4, since it's a self-assessment
+      - As 1
+      - As 3, halfway
+    answer: 0
+    explanation: Every 3 or 4 needs evidence. A reviewer can't see decisions that exist only in your head.
+  - prompt: When should you build the eval set?
+    options:
+      - After the system works well
+      - Only if a reviewer asks for it
+      - On the last weekend, before the demo
+      - In the first week, so you have a baseline to measure improvements against
+    answer: 3
+    explanation: A baseline measured early is what makes later improvements visible, and it shapes what you build.
+  - prompt: Who should the one-page write-up be written for?
+    options:
+      - Other engineers only
+      - The sponsor, someone outside engineering; if they can follow it, it works for everyone
+      - Yourself, as notes
+      - The model you used
+    answer: 1
+    explanation: FDEs explain technical work to customers. A write-up a non-engineer can follow shows that skill directly.

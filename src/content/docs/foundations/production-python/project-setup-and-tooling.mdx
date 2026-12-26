@@ -1,0 +1,339 @@
+---
+title: Project setup and tooling
+description: Set up a Python project the way production teams do, with uv, pyproject.toml, a lockfile, Ruff for linting and formatting, and a type checker.
+type: lesson
+status: complete
+level: beginner
+estimatedTime: 35
+objectives:
+  - Create a project with uv and pyproject.toml
+  - Configure Ruff and a type checker for fast feedback
+  - Pin dependencies with a lockfile so builds are reproducible
+tags: [foundations, python, tooling]
+lastUpdated: 2026-12-25
+lastVerified: 2026-12-25
+sources:
+  - label: uv documentation
+    url: https://docs.astral.sh/uv/
+  - label: Ruff documentation
+    url: https://docs.astral.sh/ruff/
+  - label: ty documentation
+    url: https://docs.astral.sh/ty/
+sidebar:
+  order: 1
+---
+
+import {
+  Callout,
+  Exercise,
+  FileTree,
+  KeyTakeaways,
+  Quiz,
+  TabItem,
+  Tabs,
+} from '~/components/mdx';
+
+As an FDE you'll write code that runs on machines you don't control: a customer's
+laptop, their CI, a VM inside their cloud account. "It works on my machine" isn't a
+good enough answer there. You need projects that anyone can set up with one command,
+that install the same package versions every time, and that catch mistakes before
+the customer sees them.
+
+This lesson sets up that baseline once. Every Python example in later tracks assumes it.
+
+## Why dependency hygiene matters more for FDEs
+
+On a product team, the environment is usually set up for you. On a customer
+engagement, you'll hit problems like these in the first week:
+
+- Their machines have a different Python version, or several.
+- Their network blocks parts of the internet, so every install has to be deliberate.
+- A teammate on their side clones your repo six weeks later and gets newer, broken
+  versions of your dependencies.
+- Their security team asks for a list of every package you ship.
+
+A lockfile and a pinned Python version fix all four. Fast linting and type checking
+catch the bugs that would otherwise reach a demo.
+
+## uv: one tool for Python, environments, and packages
+
+[uv](https://docs.astral.sh/uv/) installs Python versions, creates virtual
+environments, resolves and locks dependencies, and runs your code. It replaces
+`pyenv`, `venv`, `pip`, and `pip-tools` with one fast binary.
+
+<Tabs syncKey="os">
+  <TabItem label="macOS and Linux">
+
+  ```bash
+  curl -LsSf https://astral.sh/uv/install.sh | sh
+  ```
+
+  </TabItem>
+  <TabItem label="Windows">
+
+  ```powershell
+  powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+  ```
+
+  </TabItem>
+</Tabs>
+
+Package managers work too: `brew install uv` on macOS, `winget install astral-sh.uv`
+on Windows. Check it with `uv --version`.
+
+### Create a project
+
+```bash
+uv init support-bot --python 3.14
+cd support-bot
+```
+
+That creates a packaged project with a `src` layout, a Git repository, and a pinned
+Python version:
+
+<FileTree>
+- support-bot/
+  - .git/
+  - .gitignore
+  - .python-version   pins the Python version for this project
+  - pyproject.toml    metadata, dependencies, and tool settings
+  - README.md
+  - src/
+    - support_bot/
+      - \_\_init\_\_.py
+</FileTree>
+
+The `src` layout keeps tests honest: they import your package the way users will,
+not from whatever happens to be in the current directory. If uv doesn't have Python
+3.14 yet, it downloads it. You don't need a system Python at all.
+
+### Add dependencies
+
+```bash
+uv add httpx pydantic         # runtime dependencies
+uv add --dev ruff ty pytest   # tools only developers need
+```
+
+`uv add` updates `pyproject.toml`, resolves every package and its dependencies, and
+writes the exact versions to `uv.lock`. It also creates `.venv` and installs
+everything into it. Your `pyproject.toml` now has two lists:
+
+```toml
+[project]
+dependencies = [
+    "httpx>=0.29.0",
+    "pydantic>=2.14.4",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.8",
+    "ty>=1.5.0",
+]
+```
+
+`pyproject.toml` says what's allowed. `uv.lock` says exactly what was installed, with
+hashes. **Commit both.**
+
+### Run code
+
+```bash
+uv run support-bot              # the entry point uv init created
+uv run python -c "import httpx; print(httpx.__version__)"
+```
+
+`uv run` checks that `.venv` matches the lockfile, syncs it if it doesn't, then runs
+the command inside it. You never have to activate the environment. Anyone who clones
+the repo runs `uv sync` once, or just `uv run`, and gets the same versions you have.
+
+<Callout type="tip" title="Locking in CI">
+  In CI, run `uv sync --locked`. It fails if `uv.lock` is out of date with
+  `pyproject.toml`, instead of quietly resolving new versions. That catches the
+  "I added a dependency but forgot to commit the lockfile" mistake before it merges.
+</Callout>
+
+## Ruff: linting and formatting
+
+[Ruff](https://docs.astral.sh/ruff/) is a linter and formatter. It replaces Flake8,
+isort, Black and dozens of plugins, and it checks a large codebase in well under a
+second. Configure it in `pyproject.toml`:
+
+```toml title="pyproject.toml (excerpt)"
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = [
+    "E", "W",  # pycodestyle errors and warnings
+    "F",       # Pyflakes: unused imports, undefined names
+    "I",       # import sorting
+    "B",       # flake8-bugbear: likely bugs
+    "UP",      # pyupgrade: modern syntax for your Python version
+    "S",       # flake8-bandit: security issues, such as hardcoded passwords
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106"]  # asserts and dummy secrets are fine in tests
+```
+
+```bash
+uv run ruff check --fix   # lint, and fix what can be fixed safely
+uv run ruff format        # format every file
+```
+
+Start with a small rule set like this one and add rules when they'd have caught a
+real bug. Turning on everything at once buries the useful warnings in noise.
+
+## Type checking
+
+Type hints are optional at runtime, so you need a checker to get value from them.
+There are three good choices:
+
+| Checker | Made by | Notes |
+| ------- | ------- | ----- |
+| **ty** | Astral (makers of uv and Ruff) | Very fast. Fits a uv and Ruff setup. |
+| **pyright** | Microsoft | Mature, powers Pylance in VS Code. Needs Node.js, or the `pyright` PyPI package. |
+| **mypy** | The Python community | The original. Common in older codebases. |
+
+This wiki uses ty. If a customer's codebase already uses mypy or pyright, use theirs.
+
+```bash
+uv run ty check
+```
+
+```text
+error[invalid-explicit-return]: Return type does not match returned value
+ --> src/support_bot/routing.py:2:12
+  |
+1 | def queue_for(priority: int) -> str:
+  |                                 --- Expected `str` because of return type
+2 |     return priority
+  |            ^^^^^^^^ expected `str`, found `int`
+
+Found 1 diagnostic
+```
+
+The checker found a bug that would otherwise surface as a confusing error somewhere
+far from this line. The next lesson, [Typing and Pydantic](/foundations/production-python/typing-and-pydantic/),
+covers how to write hints that catch real bugs like this.
+
+<Callout type="note">
+  uv also has an experimental `uv check` command that runs ty for you. While it's
+  experimental its behavior can change, so this wiki calls `ty check` directly.
+</Callout>
+
+## One command before every push
+
+Put the checks in one place so you and your CI run the same thing. A short script
+in the repo works on every OS:
+
+```bash title="scripts/check.sh"
+#!/usr/bin/env sh
+set -e
+uv sync --locked
+uv run ruff format --check
+uv run ruff check
+uv run ty check
+uv run pytest
+```
+
+<Callout type="in-the-field">
+  Keep the customer's conventions when you work in their repository, even if you'd
+  choose differently. If their Python services use Poetry and mypy, a new service with
+  uv and ty is one more thing their team has to learn after you leave. Bring your
+  tooling to new repositories, and suggest changes to existing ones in writing.
+</Callout>
+
+## Common problems
+
+| Symptom | Cause | Fix |
+| ------- | ----- | --- |
+| `ModuleNotFoundError` for a package you installed | Running the system `python`, not the project's | Use `uv run python …`, or select `.venv` as the interpreter in your editor |
+| `uv sync --locked` fails in CI | `pyproject.toml` changed without a new `uv.lock` | Run `uv lock` locally and commit the lockfile |
+| Installs fail inside the customer's network | A proxy or private package index | Set `UV_DEFAULT_INDEX` (or `[[tool.uv.index]]`) to their mirror, and `UV_SYSTEM_CERTS=1` to trust the corporate certificate store |
+| Editor shows errors the checker doesn't | The editor uses a different interpreter | Point the editor at `.venv` |
+
+<Exercise title="A project template you'll reuse" minutes={25}>
+  Build a template for every Python service you'll start in this wiki:
+
+  1. Create a project called `fde-template` with Python 3.14.
+  2. Add `httpx` and `pydantic` as dependencies, and `ruff`, `ty`, and `pytest` as dev
+     dependencies.
+  3. Add the Ruff configuration from this lesson.
+  4. Add a function `def greet(name: str) -> str` in `src/fde_template/__init__.py`,
+     and a test for it in `tests/test_greet.py`.
+  5. Add a GitHub Actions workflow that runs the checks on every push.
+  6. Run every check locally and make them all pass.
+
+  <div slot="hint">
+    The `astral-sh/setup-uv` action installs uv in CI. After that, the workflow runs
+    the same commands as `scripts/check.sh`.
+  </div>
+
+  <div slot="solution">
+
+  ```bash
+  uv init fde-template --python 3.14
+  cd fde-template
+  uv add httpx pydantic
+  uv add --dev ruff ty pytest
+  ```
+
+  ```python title="src/fde_template/__init__.py"
+  def greet(name: str) -> str:
+      return f"Hello, {name}!"
+
+
+  def main() -> None:
+      print(greet("FDE"))
+  ```
+
+  ```python title="tests/test_greet.py"
+  from fde_template import greet
+
+
+  def test_greet() -> None:
+      assert greet("Ada") == "Hello, Ada!"
+  ```
+
+  ```yaml title=".github/workflows/check.yml"
+  name: check
+  on: [push, pull_request]
+
+  jobs:
+    check:
+      runs-on: ubuntu-latest
+      steps:
+        - uses: actions/checkout@v7
+        - uses: astral-sh/setup-uv@v10
+        - run: uv sync --locked
+        - run: uv run ruff format --check
+        - run: uv run ruff check
+        - run: uv run ty check
+        - run: uv run pytest
+  ```
+
+  Then add the `[tool.ruff]` sections to `pyproject.toml` and run the checks:
+
+  ```bash
+  uv run ruff format --check && uv run ruff check && uv run ty check && uv run pytest
+  ```
+
+  uv reads `.python-version`, so CI installs the same Python version you use
+  locally.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Use uv to install Python, create environments, and manage dependencies with one tool.
+- `pyproject.toml` lists what's allowed. `uv.lock` records exactly what's installed.
+  Commit both, and run `uv sync --locked` in CI.
+- Ruff lints and formats in one fast pass. Start with a small rule set.
+- A type checker (ty, pyright, or mypy) turns type hints into caught bugs.
+- Run the same checks locally and in CI, and follow the customer's conventions in
+  their repositories.
+</KeyTakeaways>

@@ -1,0 +1,33 @@
+questions:
+  - prompt: Where do most portfolio project pages lose a reviewer?
+    options:
+      - The choice of programming language
+      - The diagram
+      - How do you know it works? They claim quality instead of showing an eval with numbers
+      - The length of the README
+    answer: 2
+    explanation: '"It works well" is a claim. A pass rate on a stated eval set, with its interval, is evidence.'
+  - prompt: Which set of projects covers the FDE role best?
+    options:
+      - One retrieval project, one agent or integration project, and one showing the customer side
+      - Ten small tutorial projects
+      - Three chatbots with different models
+      - One very large project
+    answer: 0
+    explanation: Two or three strong projects that cover building and the customer side beat many small ones.
+  - prompt: You built something at work that people used. Can you include it?
+    options:
+      - Yes, with the customer's data, since it's yours too
+      - No, only personal projects count
+      - Only if you rename the company
+      - Yes, keeping only what you're allowed to share; never publish customer or employer data or code without written permission
+    answer: 3
+    explanation: Real users beat any capstone, but only share what you're allowed to. A fictional company with the same problem is fine.
+  - prompt: How should you prepare to walk through a project in an interview?
+    options:
+      - Prepare slides for every project
+      - A two-minute version and a ten-minute version of one project, with the numbers behind each decision
+      - Memorize the code
+      - Read the README aloud
+    answer: 1
+    explanation: Give the short version first, then go deeper where they ask. The decisions section answers "why not X?".

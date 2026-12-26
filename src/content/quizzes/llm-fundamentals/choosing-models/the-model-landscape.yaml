@@ -1,0 +1,33 @@
+questions:
+  - prompt: A feature labels a million short tickets a month with a fixed set of categories. Which tier do you start measuring with?
+    options:
+      - The most capable model, to be safe
+      - A small, fast model such as Claude Haiku 5.5, compared against a mid-tier model
+      - An open-weight model you fine-tune first
+      - Whichever model tops a public leaderboard
+    answer: 1
+    explanation: High volume and simple labels make cost and speed dominant. Start small and compare against one tier up on real tickets.
+  - prompt: A customer says they must self-host because their data can't leave their cloud. What do you check first?
+    options:
+      - Which GPUs to buy
+      - Whether Claude through their existing cloud platform, in their region, meets the requirement
+      - Which open-weight model is largest
+      - Whether they can anonymize all data by hand
+    answer: 1
+    explanation: Bedrock, Vertex AI, and Foundry often answer data-location concerns without the cost of running inference yourself.
+  - prompt: Your retrieval pipeline needs vectors for semantic search. Which kind of model produces them?
+    options:
+      - Claude Opus 5.6, through the Messages API
+      - An embedding model from a separate provider
+      - A reranker
+      - A speech-to-text model
+    answer: 1
+    explanation: Claude models generate text, not embeddings. Anthropic's embeddings guide covers choosing an embedding provider.
+  - prompt: How should code find out a model's context window and capabilities?
+    options:
+      - Hard-code them from a blog post
+      - Query the Models API, which reports limits, capabilities, and lifecycle status
+      - Ask the model in a prompt
+      - Guess from the model id
+    answer: 1
+    explanation: The Models API stays current as models change. Keep model ids in configuration and rerun your eval set before switching.

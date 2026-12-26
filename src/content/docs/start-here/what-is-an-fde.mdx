@@ -1,0 +1,147 @@
+---
+title: What is a Forward Deployed AI Engineer?
+description: The role in one sentence, where it came from, what an engagement looks like from first call to handoff, and why AI made it one of the most in-demand engineering jobs.
+type: lesson
+status: complete
+level: beginner
+estimatedTime: 25
+objectives:
+  - Define the Forward Deployed AI Engineer role in one or two sentences
+  - Describe the phases of a typical customer engagement
+  - Explain why LLM projects need engineers embedded with the customer
+  - List what an FDE delivers besides code
+tags: [orientation, role]
+lastUpdated: 2026-12-25
+sidebar:
+  order: 2
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz, Term } from '~/components/mdx';
+
+A Forward Deployed AI Engineer works directly with a customer to get an AI system from
+idea to production in that customer's environment. They write the code, and they also
+own whether it solves the customer's problem.
+
+"Forward deployed" is borrowed from the military sense of being positioned close to
+the action. Instead of building a product at headquarters and hoping it fits, you sit
+with the customer, learn how they actually work, and build what they need with their
+data, their systems, and their constraints.
+
+## Where the role came from
+
+Palantir made the title well known in the 2010s. Its software only produced value once
+someone connected it to a customer's messy data and workflows, so it sent engineers to
+do that work on site. The company learned that this work needed engineers, not
+consultants: people who could write production code and change the product.
+
+LLMs made the same gap far wider. A model can draft, classify, extract, and reason
+across almost any domain, but turning that into a reliable system inside a bank, a
+hospital, or a logistics company takes work most customers can't do alone:
+
+- Their data is spread across systems the model can't reach yet.
+- Their workflow has exceptions nobody wrote down.
+- Their security, legal, and compliance teams need answers before anything ships.
+- Model output is probabilistic, so "it works" has to be measured, not asserted.
+
+AI labs and AI-native software companies now hire forward deployed engineers to close
+that gap. Many enterprises hire for the same skills under titles like applied AI
+engineer or AI solutions engineer.
+
+## What an engagement looks like
+
+Every customer is different, but most engagements move through the same phases. Each
+phase ends with something concrete.
+
+```mermaid title="The shape of a typical engagement"
+flowchart LR
+    A[Discovery] --> B[Scoping] --> C[Prototype] --> D[Pilot] --> E[Production] --> F[Handoff]
+    D -. rescope .-> B
+```
+
+1. **Discovery.** Find out what problem is worth solving. Who has it, how they handle
+   it today, what it costs, and what data and systems are involved.
+2. **Scoping.** Agree on what you'll build, what "good" means as a number, and what's
+   out of scope. This is where most failed projects went wrong without anyone noticing.
+3. **Prototype.** Build something that works on the customer's real data, fast. A demo
+   on clean sample data proves little.
+4. **Pilot.** Put it in front of real users with an <Term id="eval">eval</Term> suite and
+   metrics. Expect the results to change the plan.
+5. **Production.** Harden it: error handling, monitoring, cost controls, security
+   review, and access control.
+6. **Handoff.** Make sure the customer's team can run and change it without you.
+
+<Callout type="in-the-field">
+  The loop from pilot back to scoping is normal, not a failure. The first pilot almost
+  always shows that users want something slightly different from what they asked for.
+  Plan for one round of rescoping, and tell the customer up front that it's coming.
+</Callout>
+
+## What an FDE delivers
+
+Code is only part of it. By the end of an engagement, a good FDE has delivered:
+
+- **A working system**, running in the customer's environment, with monitoring.
+- **An eval suite** that shows how well it works and catches regressions.
+- **Written decisions**: what was built, why, what was ruled out, and the known limits.
+- **A trained owner** on the customer's side who can operate and extend it.
+- **Feedback to your own product team**: what customers needed that the product
+  couldn't do. This field-to-product loop is a big part of why companies pay for FDEs.
+
+## What the job is not
+
+- **Not pre-sales only.** You may help win a deal, but you're measured on what ships
+  and what it changes for the customer.
+- **Not consulting slides.** Recommendations come with working code.
+- **Not research.** You use the best available models and techniques. You don't train
+  new models, and you rarely fine-tune.
+- **Not a ticket queue.** Nobody hands you a spec. Working out the spec is part of the job.
+
+<Callout type="interview-angle">
+  "Why do you want to be an FDE?" is nearly always asked. Strong answers point to a
+  specific time you enjoyed both sides: talking to the people with the problem *and*
+  building the fix. Answers about only one side ("I love coding" or "I love customers")
+  suggest a different role would fit better.
+</Callout>
+
+<Exercise title="Take apart a job posting" minutes={15}>
+  Find two current job postings with "forward deployed" in the title, from any
+  companies. Sort each responsibility into one of three groups:
+
+  1. **Build:** writing and running software
+  2. **Customer:** discovery, communication, scoping, training
+  3. **Product:** feedback to the company's own product and engineering teams
+
+  Which group has the most items? Which items would you struggle with today?
+
+  <div slot="hint">
+    Some lines belong in two groups. "Prototype solutions with customers" is both
+    Build and Customer. Put it in both and note the overlap.
+  </div>
+
+  <div slot="solution">
+    A typical posting sorts out like this:
+
+    | Responsibility                                                   | Group             |
+    | ---------------------------------------------------------------- | ----------------- |
+    | Build and deploy LLM applications in customer environments       | Build             |
+    | Lead technical discovery with customer engineering teams         | Customer          |
+    | Design evaluations to measure system quality                     | Build             |
+    | Scope projects and set success criteria with stakeholders        | Customer          |
+    | Turn field learnings into product requirements                   | Product           |
+    | Create reusable tools and reference implementations              | Build, Product    |
+    | Train customer teams to own and extend solutions                 | Customer          |
+
+    Build usually has the most lines, but Customer lines tend to decide who gets hired.
+    Your list of items you'd struggle with is your first draft of a study plan. You'll
+    make it precise in [The FDE skills matrix](/start-here/skills-matrix/).
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- An FDE builds AI systems inside a customer's environment and owns whether they solve the problem.
+- Engagements run discovery, scoping, prototype, pilot, production, and handoff, often with one loop back to scoping.
+- LLMs widened the gap between what models can do and what customers can deploy, which drives demand for the role.
+- Deliverables include evals, written decisions, a trained owner, and product feedback, not just code.
+</KeyTakeaways>

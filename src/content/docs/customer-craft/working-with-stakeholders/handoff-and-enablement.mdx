@@ -1,0 +1,401 @@
+---
+title: Handoff and enablement
+description: Hand off a system the customer's team can run and extend. Name the owner on day one, write a README and runbooks for a new owner, check them for gaps automatically, train by pairing, and confirm readiness with drills instead of explanations.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 45
+prerequisites:
+  - customer-craft/proposing-and-building/from-pilot-to-production
+  - production/operating/incident-response
+objectives:
+  - Plan a handoff from the start of the project
+  - Write documentation and runbooks people use
+  - Train an owner and confirm they're ready
+tags: [customer-craft, handoff, documentation, runbooks]
+lastUpdated: 2026-12-26
+lastVerified: 2026-12-26
+sources:
+  - label: Models overview (Claude docs)
+    url: https://platform.claude.com/docs/en/about-claude/models/overview
+sidebar:
+  order: 4
+---
+
+import { Callout, Checklist, Exercise, KeyTakeaways, Quiz, Term } from '~/components/mdx';
+
+An FDE project is judged six months after you leave. If the claims assistant is
+still running, still improving, and nobody calls you, the <Term id="handoff">handoff</Term>
+worked. If it breaks the first time the sync job fails at 3 a.m., everything before
+it is forgotten. This lesson is about making the second outcome unlikely.
+
+The code is in the `handoff-and-enablement` folder of
+[fde-customer-craft.zip](/downloads/fde-customer-craft.zip). It needs only the
+standard library. The `claims-assistant` folder in it holds the documentation of a
+handoff, not the service itself, so commands such as `uv run serve` in it are part
+of the example.
+
+## Handoff starts on day one
+
+The handoff isn't the last two weeks. It's a set of choices from the start:
+
+- **Name the owner early.** For the claims assistant, that was a blocking item on the
+  readiness list: "Named owner for prompt changes after the FDE leaves". The owner
+  joins design reviews from the first month, so nothing is new to them at the end.
+- **Build on their stack.** Their cloud, their CI, their monitoring, their language
+  if you can. A system that only runs on tools you chose has one operator: you.
+- **Prefer boring to clever.** Every unusual choice is something the owner has to
+  learn. Make one only when it earns its place, and record why.
+- **Write as you go.** The README, the runbooks, and the decision records grow with
+  the system. Written in the last week, they describe what you remember.
+
+## Documentation and runbooks
+
+Two documents do most of the work. The README is for someone who's new to the
+system and has a day to learn it:
+
+```md title="handoff-and-enablement/claims-assistant/README.md"
+# Claims assistant
+
+Drafts first replies to policyholder emails for the home claims team. A handler
+reads every draft and sends, edits, or discards it. Nothing is sent automatically.
+
+## Architecture
+
+- The inbox panel calls the drafting service when a handler opens an email.
+- The drafting service reads the claim from ClaimsHub (read-only), builds the prompt,
+  and calls the Claude API.
+- A nightly job syncs claim summaries from ClaimsHub into the cache the service reads.
+- Every draft is logged with the prompt version, model, tokens, and the handler's
+  rating. Logs are deleted after 90 days.
+
+## Setup
+
+1. Copy `.env.example` to `.env` and fill it in from the team vault.
+2. `uv sync`
+3. `uv run pytest` runs the eval set of 200 emails against a recorded model.
+4. `uv run serve` starts the service on port 8080.
+
+## Configuration
+
+| Variable | What it is |
+| --- | --- |
+| ANTHROPIC_API_KEY | API key for the Console organization `example-insurance-claims` |
+| CLAIMSHUB_URL | ClaimsHub API base URL |
+| CLAIMSHUB_TOKEN | Read-only service token, rotated every 90 days |
+| DRAFT_MODEL | Model id, `claude-opus-5-6`; see the decision record before changing it |
+| PAYMENT_DRAFTS | `off` until payment query drafts pass the eval set |
+
+## Owners
+
+See `OWNERS.toml`.
+
+## Costs
+
+About $1,500 a year in API use at 1,200 emails a week. A daily cost alert fires
+above $20. The monthly report goes to Dana Reyes.
+```
+
+The runbook is for someone handling an alert, possibly at night, possibly for the
+first time. One section per alert, each with three steps: how to check what's wrong,
+how to fix the common causes, and who to escalate to and when.
+
+```md title="handoff-and-enablement/claims-assistant/RUNBOOK.md"
+# Runbook: claims assistant
+
+Handlers can always write replies without drafts. Nothing here is an emergency for
+policyholders; it is for the handlers' time.
+
+## Draft error rate above 5%
+
+### Check
+
+1. Open the dashboard's "Errors" panel and look at the error types.
+2. Check the Claude status page for an incident.
+3. Check whether ClaimsHub is answering: `uv run check-claimshub`.
+
+### Fix
+
+- Rate limit or overloaded errors: the service retries with backoff. If it lasts
+  more than 30 minutes, set `DRAFT_MODEL=claude-sonnet-5-6` and restart; switch back
+  when it clears.
+- ClaimsHub errors: raise a ticket with the ClaimsHub team.
+- Anything else: turn drafting off with the `drafts` feature flag. The panel shows
+  "Drafts are paused".
+
+### Escalate
+
+To the owner in `OWNERS.toml` if not fixed within two hours.
+
+## Draft latency above 15 s
+
+### Check
+
+1. Look at the dashboard's "Latency" panel: is it the model or ClaimsHub?
+2. Look at input tokens per draft: a jump means a prompt or data change.
+
+### Fix
+
+- Model latency: wait 30 minutes; if it continues, follow the steps for error rate.
+- ClaimsHub latency: raise a ticket with the ClaimsHub team.
+
+## Daily cost above $20
+
+### Check
+
+1. Look at tokens per draft and drafts per hour on the cost dashboard.
+2. Compare with last week. A rise in drafts is fine; a rise in tokens per draft
+   is not.
+
+### Fix
+
+- Tokens per draft up: check the last prompt change and roll it back.
+- Drafts per hour far above normal: check for a retry loop in the logs.
+
+### Escalate
+
+To the owner of prompt changes in `OWNERS.toml`, the same day.
+```
+
+Write commands that can be copied and run. Say what's safe to do. Start with what
+matters to the person reading: here, that handlers can always work without drafts,
+so nothing is an emergency.
+
+Docs drift. A check that runs in CI catches the gaps people miss when reading:
+
+```python title="handoff-and-enablement/handoff_check.py"
+"""Check a handoff folder for the gaps that hurt after the FDE leaves.
+
+  uv run handoff_check.py claims-assistant
+Checks that the README has the sections a new owner needs, that every variable in
+.env.example is documented, that every alert has a runbook entry with Check, Fix,
+and Escalate, and that every part has an owner and a backup. Exits 1 on any gap.
+"""
+
+import re
+import sys
+import tomllib
+from pathlib import Path
+
+README_SECTIONS = ["Architecture", "Setup", "Configuration", "Owners", "Costs", "Known issues"]
+RUNBOOK_STEPS = ["Check", "Fix", "Escalate"]
+
+
+def sections(text: str, level: int) -> dict[str, str]:
+    """Map each heading at this level to the text under it."""
+    marks = "#" * level
+    parts = re.split(rf"^{marks} (.+)$", text, flags=re.MULTILINE)
+    return {parts[i].strip(): parts[i + 1] for i in range(1, len(parts) - 1, 2)}
+
+
+def main(folder: str) -> int:
+    root = Path(folder)
+    gaps: list[str] = []
+
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    present = sections(readme, 2)
+    gaps += [f"README: no '{s}' section" for s in README_SECTIONS if s not in present]
+
+    env = (root / ".env.example").read_text(encoding="utf-8")
+    names = re.findall(r"^([A-Z][A-Z0-9_]*)=", env, flags=re.MULTILINE)
+    config = present.get("Configuration", "")
+    gaps += [f"README: {n} is in .env.example but not documented" for n in names if n not in config]
+
+    with open(root / "alerts.toml", "rb") as f:
+        alerts = [a["name"] for a in tomllib.load(f)["alert"]]
+    runbook = sections((root / "RUNBOOK.md").read_text(encoding="utf-8"), 2)
+    for alert in alerts:
+        if alert not in runbook:
+            gaps.append(f"RUNBOOK: no entry for alert '{alert}'")
+            continue
+        steps = sections(runbook[alert], 3)
+        gaps += [f"RUNBOOK: '{alert}' has no {s} step" for s in RUNBOOK_STEPS if s not in steps]
+
+    with open(root / "OWNERS.toml", "rb") as f:
+        parts = tomllib.load(f)["part"]
+    for p in parts:
+        if not p.get("owner"):
+            gaps.append(f"OWNERS: '{p['name']}' has no owner")
+        if not p.get("backup"):
+            gaps.append(f"OWNERS: '{p['name']}' has no backup")
+
+    print(f"{root.name}: {len(alerts)} alerts, {len(names)} variables, {len(parts)} parts")
+    for gap in gaps:
+        print(f"  - {gap}")
+    print(f"{len(gaps)} gaps" if gaps else "no gaps")
+    return 1 if gaps else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1]))
+```
+
+```sh
+uv run handoff_check.py claims-assistant
+```
+
+```txt
+claims-assistant: 4 alerts, 6 variables, 4 parts
+  - README: no 'Known issues' section
+  - README: PAYHUB_URL is in .env.example but not documented
+  - RUNBOOK: 'Draft latency above 15 s' has no Escalate step
+  - RUNBOOK: no entry for alert 'ClaimsHub sync stopped'
+  - OWNERS: 'Prompt changes and the eval set' has no backup
+5 gaps
+```
+
+Each gap is a real failure waiting to happen. The sync job is the one you restarted
+by hand during the pilot, and it still has no runbook entry. Sam is the only person
+who can change the prompt. And nobody will know what `PAYHUB_URL` is for once you've
+gone.
+
+## Training and pairing
+
+People learn to run a system by running it. Pair in three stages, and move on when
+the owner is ready, not when the calendar says so:
+
+| Stage | You | The owner |
+| --- | --- | --- |
+| I do | Do the task, explaining as you go | Watches, asks, takes notes |
+| We do | Watch and prompt | Does the task |
+| You do | Are available, but not in the room | Does the task alone |
+
+Run it for each task the owner will face: a deploy, a prompt change through the eval
+set, each alert, the monthly cost report. Each audience needs different training:
+
+| Who | Learns | How |
+| --- | --- | --- |
+| Lena and IT's on-call | Deploys, alerts, runbooks | Pairing, then a drill per alert |
+| Sam, owner of the prompt | Prompt changes, the eval set, reading ratings | Pairing on two real changes |
+| New handlers | Using drafts, giving feedback | One hour, run by pilot handlers |
+| Dana | The cost report, what to ask about | One walk-through |
+
+When the owner asks a question during pairing, answer it, then add the answer to the
+docs. The questions they ask are the gaps in the docs.
+
+## Confirming readiness
+
+Explaining something isn't the same as the owner being able to do it. Confirm
+readiness with drills, done without you:
+
+<Checklist
+  id="handoff-readiness"
+  title="The owner is ready when they have, without help:"
+  items={[
+    'Deployed a change and rolled it back',
+    'Made a prompt change, run the eval set, and decided whether to ship it',
+    'Handled each alert from the runbook, in a drill in a test environment',
+    'Explained the monthly costs to the sponsor and what would make them rise',
+    'Found something in the docs that was wrong, and fixed it',
+  ]}
+/>
+
+The last item matters. An owner who edits the docs has taken ownership of them.
+
+Agree a support period after you leave: say, four weeks in which the owner can ask
+questions, with a call at the end of it. Then stop. A support period that never ends
+means the handoff never happened.
+
+<Callout type="in-the-field" title="Run the drill on a real failure">
+If something breaks during the "you do" stage, don't step in. Sit on your hands, let
+the owner follow the runbook, and debrief afterwards. It's the most useful hour of
+the handoff, and it's how you find out whether the runbook works.
+</Callout>
+
+<Callout type="interview-angle">
+  For "how do you hand off a system to a customer team?", say: name the owner on day
+  one and involve them from the start, build on their stack, write the README,
+  runbooks, and decision records as we go, check them for gaps automatically, train
+  by pairing through I do, we do, you do, and confirm readiness with drills done
+  without me.
+</Callout>
+
+<Exercise title="A handoff plan and checklist" minutes={40}>
+Fix the five gaps in the `claims-assistant` folder, using what you know from the
+pilot retro in [From pilot to production](/customer-craft/proposing-and-building/from-pilot-to-production/).
+Then write a four-week handoff plan for Lena and Sam, starting 15 March, with the
+drills that will show they're ready.
+
+  <div slot="hint">
+
+  The retro said payment drafts are off because of wrong payment dates, and tokens
+  per draft rose about 40%: both belong in "Known issues". For the sync job's
+  runbook entry, what would you check first, and is rerunning it safe? For the
+  backup owner of the prompt, think about who already knows the drafts best.
+
+  </div>
+
+  <div slot="solution">
+
+  The additions:
+
+  ```md title="README.md, Configuration table and a new section"
+  | PAYHUB_URL | PayHub API base URL; read only when payment drafts are on |
+
+  ## Known issues
+
+  - Payment query drafts are off (`PAYMENT_DRAFTS=off`) after two wrong payment dates
+    in the pilot. The fix reads the release date from PayHub and isn't built yet.
+  - Tokens per draft rose about 40% when the full claim history was added. Watch
+    tokens per draft on the cost dashboard after any prompt change.
+  ```
+
+  ```md title="RUNBOOK.md, the missing step and entry"
+  ### Escalate
+
+  To the owner in `OWNERS.toml` if it lasts more than two hours.
+
+  ## ClaimsHub sync stopped
+
+  ### Check
+
+  1. Read the sync job's log for last night's run.
+  2. Check whether ClaimsHub is answering: `uv run check-claimshub`.
+
+  ### Fix
+
+  - Rerun the sync: `uv run sync --since yesterday`. It's safe to run twice.
+  - Until it finishes, drafts use yesterday's claim summaries. Tell the team lead.
+
+  ### Escalate
+
+  To Lena (IT) if it fails twice in a week.
+  ```
+
+  ```toml title="OWNERS.toml"
+  owner = "Sam Okafor"
+  backup = "Aisha (pilot handler)"
+  ```
+
+  ```txt
+  claims-assistant: 4 alerts, 6 variables, 4 parts
+  no gaps
+  ```
+
+  The plan:
+
+  | Week | Lena (IT) | Sam (prompt owner) |
+  | --- | --- | --- |
+  | 15 March | I do: the FDE deploys wave 1 while Lena watches; walk through each alert | I do: the FDE makes one prompt change through the eval set |
+  | 22 March | We do: Lena deploys a fix; drill on "Draft error rate" in the test environment | We do: Sam makes a change, with Aisha, the FDE watching |
+  | 29 March | You do: Lena deploys wave 2; drills on the other three alerts, without the FDE | You do: Sam decides on a change from the ratings, alone |
+  | 5 April | Support only: questions by message; Friday call to close | Support only; Sam presents the monthly costs with Dana |
+
+  Done when every item on the readiness checklist has happened without help, and
+  `handoff_check.py` runs in CI and passes. If a drill fails, repeat that stage the
+  next week; the date moves, not the bar.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- The handoff starts on day one: name the owner early, build on their stack, keep
+  things boring, and write docs as you go.
+- A README for a new owner, and a runbook entry per alert with Check, Fix, and
+  Escalate; check both for gaps in CI.
+- Train by pairing: I do, we do, you do, for each task the owner will face.
+- Confirm readiness with drills done without you, and end the support period on a
+  set date.
+</KeyTakeaways>

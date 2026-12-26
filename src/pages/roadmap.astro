@@ -1,0 +1,33 @@
+---
+/** /roadmap/: the whole curriculum on one page, with the reader's progress. */
+import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
+
+import Roadmap from '~/components/roadmap/Roadmap.astro';
+import { ROADMAP_META } from '~/lib/site';
+---
+
+<StarlightPage
+  frontmatter={{
+    title: ROADMAP_META.title,
+    description: ROADMAP_META.description,
+    template: 'splash',
+    type: 'reference',
+    pagefind: false,
+    tableOfContents: false,
+  }}
+>
+  <p class="fp-roadmap-lead">
+    Fourteen tracks, in the order they build on each other. Work through them top to bottom, or jump
+    to what your next customer needs. Mark lessons complete as you go and this page keeps count.
+  </p>
+  <Roadmap />
+</StarlightPage>
+
+<style>
+  .fp-roadmap-lead {
+    max-width: 62ch;
+    color: var(--fp-text-muted);
+    font-size: var(--fp-text-lg);
+    line-height: 1.6;
+  }
+</style>

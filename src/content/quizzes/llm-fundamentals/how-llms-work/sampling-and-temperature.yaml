@@ -1,0 +1,33 @@
+questions:
+  - prompt: Why can the same prompt produce different answers on two runs?
+    options:
+      - The model is retrained between requests
+      - Each token is sampled from a probability distribution, so runs can diverge, especially when the task is ambiguous
+      - The API randomly picks a different model
+      - Caching returns stale answers
+    answer: 1
+    explanation: Generation samples one token at a time. Once one token differs, the rest of the answer is conditioned on different text.
+  - prompt: An inherited script sets temperature=0 for consistent labels. What happens on Claude Opus 5.6 with a current SDK?
+    options:
+      - The labels become fully deterministic
+      - The setting is silently ignored
+      - It fails; current models and the current API version reject sampling parameters, and the SDK no longer has them
+      - It works, but costs more
+    answer: 2
+    explanation: Remove these settings from old code, and get consistency from the task design and the system around the model instead.
+  - prompt: Labels for one kind of ticket flip between billing and bug. What should you try first?
+    options:
+      - Run each ticket ten times and average
+      - Write the rule that decides between the two into the instructions
+      - Switch to a larger model
+      - Lower the max_tokens
+    answer: 1
+    explanation: Inconsistency usually means the instructions left a decision open. Stating the rule removes the guess.
+  - prompt: Three runs of a high-stakes classification return three different labels. What's the best response?
+    options:
+      - Pick the first answer
+      - Retry until two match
+      - Treat the case as ambiguous and send it to a person for review
+      - Ignore it; it's rare
+    answer: 2
+    explanation: Low agreement is a confidence signal. Those are the inputs where human review adds the most value.

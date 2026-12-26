@@ -1,0 +1,251 @@
+---
+title: Tokens and tokenization
+description: What tokens are, how text becomes tokens, and why token counts drive cost, limits, and some odd model behavior.
+type: lesson
+status: complete
+level: beginner
+estimatedTime: 30
+objectives:
+  - Explain what a token is and why counts differ by model
+  - Count tokens before you send a request
+  - Relate tokens to cost and context limits
+  - Recognize behavior caused by tokenization
+tags: [llm-fundamentals, tokens, cost]
+lastUpdated: 2026-12-25
+lastVerified: 2026-12-25
+sources:
+  - label: Token counting
+    url: https://platform.claude.com/docs/en/build-with-claude/token-counting
+  - label: Pricing
+    url: https://platform.claude.com/docs/en/about-claude/pricing
+  - label: Models overview
+    url: https://platform.claude.com/docs/en/about-claude/models/overview
+sidebar:
+  order: 1
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz, TabItem, Tabs, Term } from '~/components/mdx';
+
+A language model never sees your text. It sees **tokens**: integers that each
+stand for a piece of text. Everything you'll budget on a customer project is
+measured in them: the price per request, the size of the context window, the
+length of an answer, and the rate limits.
+
+## From text to tokens
+
+A **tokenizer** splits text into pieces from a fixed vocabulary, usually tens of
+thousands of entries, and maps each piece to an integer. Common words are often a
+single token. Rarer words, names, and long numbers split into several. Spaces and
+punctuation are part of the pieces too.
+
+Roughly, as a rule of thumb rather than a rule:
+
+- **English prose** packs the most characters into each token.
+- **Other languages** usually need more tokens for the same meaning, and scripts
+  such as Japanese, Arabic, or Hindi need many more.
+- **Code, JSON, and tables** use more tokens than prose of the same length,
+  because of symbols, indentation, and repeated keys.
+- **Identifiers** such as invoice numbers, UUIDs, and hashes are expensive, since
+  they don't match common pieces.
+
+**Each model family has its own tokenizer**, so the same text has different counts
+on different models. Claude Opus 5.6 uses the tokenizer introduced with Claude
+Opus 4.7, which produces up to about 35% more tokens for the same text than the
+tokenizer of earlier models. When a customer moves from an older model, their token
+counts, costs, and limits all change, even if the price per token doesn't.
+
+## Count tokens before you send
+
+Don't guess, and don't use another vendor's tokenizer library: OpenAI's
+`tiktoken`, for example, undercounts Claude tokens by roughly 15 to 20% on typical
+text, and by much more on code and non-English text. Ask the API instead. The
+token counting endpoint takes the same `model`, `system`, `messages`, and `tools`
+as a real request, and returns the input token count without running the model:
+
+<Tabs>
+<TabItem label="Python">
+
+```python title="count_tokens.py"
+import anthropic
+
+client = anthropic.Anthropic()
+
+text = "The customer says invoice INV-20481 from 3 December was charged twice."
+count = client.messages.count_tokens(
+    model="claude-opus-5-6",
+    messages=[{"role": "user", "content": text}],
+)
+print(f"{len(text)} characters, {count.input_tokens} tokens")
+```
+
+</TabItem>
+<TabItem label="TypeScript">
+
+```ts title="count-tokens.ts"
+import Anthropic from "@anthropic-ai/sdk";
+
+const client = new Anthropic();
+
+const text = "The customer says invoice INV-20481 from 3 December was charged twice.";
+const count = await client.messages.countTokens({
+  model: "claude-opus-5-6",
+  messages: [{ role: "user", content: text }],
+});
+console.log(`${String(text.length)} characters, ${String(count.input_tokens)} tokens`);
+```
+
+</TabItem>
+</Tabs>
+
+These examples use the SDK setup from
+[Setup and authentication](/claude-api/api-essentials/setup-and-authentication/).
+Token counting doesn't run the model, so it's fast, and it has its own rate limits,
+separate from message requests. Use it freely while you design prompts. The CLI
+does the same for a file:
+
+```sh
+ant messages count-tokens --model claude-opus-5-6 \
+  --message '{role: user, content: "@./contract.txt"}' \
+  --transform input_tokens -r
+```
+
+The count includes a few tokens of message formatting on top of your text, so a
+tiny input reports slightly more tokens than its words alone.
+
+## Tokens, cost, and limits
+
+You pay per token, at separate prices for input and output. For Claude Opus 5.6,
+that's $4 per million input tokens and $20 per million output tokens. A request
+with a 3,000-token prompt and a 500-token answer costs:
+
+```text
+3,000 × $4 / 1,000,000  = $0.012   input
+  500 × $20 / 1,000,000 = $0.010   output
+                          $0.022   per request
+```
+
+At 50,000 requests a day, that's $1,100 a day, so small changes to prompt length
+matter. Three things are easy to miss:
+
+- **Output is five times the price of input**, and thinking counts as output.
+  Asking for a shorter answer often saves more than trimming the prompt.
+- **Everything you send counts as input on every request**: the system prompt, tool
+  definitions, the whole conversation history, and any documents. A chat's input
+  grows each turn. <Term id="prompt-caching" /> makes repeated input much cheaper,
+  and [Track 3](/claude-api/) covers it.
+- **Limits are in tokens too.** Claude Opus 5.6 has a 1M-token context window and
+  up to 128K output tokens per request, and your organization's rate limits count
+  tokens per minute. [Context windows](/llm-fundamentals/how-llms-work/context-windows/)
+  covers planning within them.
+
+Every response reports what was actually used in `usage.input_tokens` and
+`usage.output_tokens`. Log both on every request. When the customer asks what the
+pilot costs, those logs are the answer.
+
+## Quirks caused by tokenization
+
+Some model behavior that looks strange makes sense once you remember the model
+reads pieces, not characters:
+
+- **Counting letters or characters** ("how many r's in this word?", "is this under
+  160 characters?") is unreliable, because the model never saw the individual
+  characters. Count in code.
+- **Long numbers and arithmetic** are split into arbitrary chunks. Current models
+  are good at math, but for anything that must be exact, such as totals on an
+  invoice, compute it in code or give the model a tool.
+- **Exact string operations** like reversing text, or copying a 40-character ID
+  perfectly, fail occasionally. Validate IDs the model returns against your data.
+- **Character limits** in prompts ("answer in under 280 characters") are followed
+  loosely. Ask for sentences or words instead, and enforce hard limits in code.
+
+<Callout type="in-the-field">
+  Customers often ask "how much text can we send?" in pages or words. Count tokens
+  on a sample of their real documents in the first week, and answer in their units:
+  "a typical contract is about 18,000 tokens, so a request with three contracts and
+  your instructions fits easily and costs about 25 cents." Real numbers end the
+  guessing early.
+</Callout>
+
+<Exercise title="Measure tokens across document types" minutes={20}>
+  Collect five to ten short files that look like the data a customer would send:
+  an English email, the same email in another language, a JSON record, a CSV
+  table, a code file, and a page from a contract or manual. Put them in a
+  `samples/` folder.
+
+  Write a script that prints, for each file, its characters, tokens, characters per
+  token, and the input cost on Claude Opus 5.6. Then answer:
+
+  1. Which kinds of content are the most expensive per character?
+  2. How many tokens would 10,000 of the customer's emails be, and what would one
+     pass over them cost as input?
+
+  <div slot="hint">
+    Call `client.messages.count_tokens` once per file with the file's text as a
+    user message, and divide characters by the token count. For question 2,
+    multiply the email's token count by 10,000 and by the price per token.
+  </div>
+
+  <div slot="solution">
+
+  ```python title="measure_tokens.py"
+  """Count the tokens in every file in a folder, and estimate what each costs as input."""
+
+  import sys
+  from pathlib import Path
+
+  import anthropic
+
+  MODEL = "claude-opus-5-6"
+  INPUT_PRICE_PER_MTOK = 4.00  # Claude Opus 5.6, in USD. Check current pricing.
+
+  client = anthropic.Anthropic()
+
+
+  def count_tokens(text: str) -> int:
+      result = client.messages.count_tokens(model=MODEL, messages=[{"role": "user", "content": text}])
+      return result.input_tokens
+
+
+  folder = Path(sys.argv[1] if len(sys.argv) > 1 else "samples")
+  print(f"{'file':<24}{'chars':>8}{'tokens':>8}{'chars/token':>13}{'cost (USD)':>12}")
+  for path in sorted(p for p in folder.iterdir() if p.is_file()):
+      text = path.read_text(encoding="utf-8")
+      tokens = count_tokens(text)
+      cost = tokens * INPUT_PRICE_PER_MTOK / 1_000_000
+      print(f"{path.name:<24}{len(text):>8}{tokens:>8}{len(text) / tokens:>13.2f}{cost:>12.5f}")
+  ```
+
+  ```sh
+  uv run measure_tokens.py samples
+  ```
+
+  The output is a table with one row per file. What you should see:
+
+  - English prose has the most characters per token. The same email in French or
+    German needs noticeably more tokens, and in Japanese or Arabic many more.
+  - JSON, CSV, and code have fewer characters per token than prose. Repeated JSON
+    keys are paid for on every record, which is one reason to send compact formats
+    or only the fields you need.
+  - Each count includes a few tokens of message formatting, so very short files
+    look slightly more expensive than they are.
+
+  For question 2: if an email is 120 tokens, 10,000 emails are 1.2 million tokens,
+  and one pass costs 1.2 × $4 = $4.80 in input, plus the output you ask for. That
+  kind of estimate is what a customer needs before approving a backfill.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Models read tokens, not characters. English prose is the cheapest per
+  character, and other languages, code, JSON, and IDs cost more.
+- Token counts are model-specific. Count with the API's token counting endpoint
+  for the model you'll use, never with another vendor's tokenizer.
+- You pay per input and output token, output costs more, and everything you send
+  counts as input on every request.
+- Context windows, output limits, and rate limits are all measured in tokens.
+- Do character counting, exact arithmetic, and ID handling in code, not in the
+  model.
+</KeyTakeaways>

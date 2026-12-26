@@ -1,0 +1,434 @@
+---
+title: Communicating trade-offs
+description: Explain technical trade-offs to non-engineers so they can decide quickly and well. Options stated in the sponsor's units, uncertainty as a likely range in plain words, and a decision record that says what would change the decision.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 45
+prerequisites:
+  - customer-craft/working-with-stakeholders/stakeholder-mapping
+  - customer-craft/proposing-and-building/demos-and-pocs
+objectives:
+  - Frame trade-offs as options with consequences
+  - Explain uncertainty without jargon
+  - Get a decision and record it
+tags: [customer-craft, trade-offs, decisions, communication]
+lastUpdated: 2026-12-26
+lastVerified: 2026-12-26
+sources:
+  - label: Pricing (Claude docs)
+    url: https://platform.claude.com/docs/en/about-claude/pricing
+sidebar:
+  order: 2
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz } from '~/components/mdx';
+
+Many of the decisions on a project belong to the customer: what to build first, how
+much to spend, how much risk to accept. Your job is to make each one easy to make
+well. That means turning "Sonnet scores three points lower on our eval" into
+something Dana can weigh in a minute: what each choice costs her, what it gets her,
+and how sure you are.
+
+The code is in the `communicating-trade-offs` folder of
+[fde-customer-craft.zip](/downloads/fde-customer-craft.zip). It needs only the
+standard library.
+
+## Decisions need options
+
+A single recommendation invites "what else did you look at?". A list of options with
+no recommendation hands the work back to the sponsor. Bring both:
+
+- **Two to four options**, each one a real choice you'd be willing to carry out.
+  Include "keep things as they are" when it's realistic.
+- **The consequences of each**, in the sponsor's terms.
+- **Your recommendation**, and why, said once, after the options.
+- **The decision you need**, from whom, and by when.
+
+Separate the decision from the details. "Which model drafts the replies?" is Dana's
+decision because it trades her budget against her team's time. How the prompt is
+structured is yours.
+
+## Framing trade-offs
+
+State each option as consequences, not features. "Haiku has lower accuracy" says
+nothing a sponsor can weigh. "Haiku would cost about $1,500 a year less, and
+handlers would spend about 1,000 more hours a year rewriting bad drafts" says what
+the choice means.
+
+The script below does that conversion for the model decision: eval results to "out
+of 100", tokens and prices to dollars a year, failures to staff hours. The eval
+results are simulated; the prices are real.
+
+```toml title="communicating-trade-offs/options_drafts.toml"
+# Which model drafts the replies? Eval results are simulated; prices are the
+# December 2026 prices per million tokens: input, cache write (5 min), cache read, output.
+decision = "Which model drafts first replies"
+passes_mean = "drafts usable"
+requests_per_year = 62400          # 1,200 emails a week
+minutes_per_failure = 6            # reading a bad draft, then writing from scratch
+staff_cost_per_hour = 40
+eval_size = 200
+
+cached_tokens = 6000
+uncached_tokens = 3400
+output_tokens = 400
+cache_write_share = 0.05
+
+[[option]]
+model = "claude-opus-5-6"
+prices = [4.00, 5.00, 0.20, 20.00]
+passes = 156
+p90_seconds = 9
+
+[[option]]
+model = "claude-sonnet-5-6"
+prices = [2.00, 2.50, 0.10, 10.00]
+passes = 150
+p90_seconds = 5
+
+[[option]]
+model = "claude-haiku-5-5"
+prices = [0.10, 0.125, 0.01, 0.50]
+passes = 122
+p90_seconds = 2
+```
+
+```python title="communicating-trade-offs/options.py"
+"""Turn eval results, prices, and latency into options a sponsor can choose between.
+
+  uv run options.py options_drafts.toml
+Each option is stated in the sponsor's units: out of 100, dollars a year, hours of
+staff time, seconds of waiting. Quality differences the eval can't separate are said
+plainly, instead of ranking options on noise.
+"""
+
+import math
+import sys
+import tomllib
+
+
+def wilson(hits: int, n: int, z: float = 1.96) -> tuple[float, float]:
+    p = hits / n
+    centre = (p + z * z / (2 * n)) / (1 + z * z / n)
+    half = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / (1 + z * z / n)
+    return centre - half, centre + half
+
+
+def same_quality(a: int, b: int, n: int) -> bool:
+    """True if a two-proportion z-test can't tell a/n from b/n at the 5% level."""
+    pooled = (a + b) / (2 * n)
+    se = math.sqrt(2 * pooled * (1 - pooled) / n)
+    return se == 0 or abs(a - b) / n / se < 1.96
+
+
+def api_cost(c: dict, prices: list[float]) -> float:
+    inp, write, read, out = (p / 1e6 for p in prices)
+    share = c["cache_write_share"]
+    per_request = (
+        c["cached_tokens"] * (read * (1 - share) + write * share)
+        + c["uncached_tokens"] * inp
+        + c["output_tokens"] * out
+    )
+    return c["requests_per_year"] * per_request
+
+
+def main(path: str) -> None:
+    with open(path, "rb") as f:
+        c = tomllib.load(f)
+    n = c["eval_size"]
+    rows = []
+    for o in c["option"]:
+        failures = c["requests_per_year"] * (1 - o["passes"] / n)
+        hours = failures * c["minutes_per_failure"] / 60
+        api = api_cost(c, o["prices"])
+        staff = hours * c["staff_cost_per_hour"]
+        rows.append((o, api, hours, api + staff))
+    best = min(rows, key=lambda r: r[3])
+
+    print(f"{c['decision']} (eval of {n}, simulated results)\n")
+    for o, api, hours, total in rows:
+        low, high = wilson(o["passes"], n)
+        print(o["model"])
+        print(
+            f"  {c['passes_mean']}: about {round(100 * o['passes'] / n)} in 100"
+            f" (likely {low:.0%} to {high:.0%})"
+        )
+        print(f"  API: ${api:,.0f} a year; slowest 1 in 10 takes {o['p90_seconds']} s")
+        print(f"  failures cost {hours:,.0f} staff hours a year")
+        print(f"  total: ${total:,.0f} a year")
+    print(f"\nlowest total: {best[0]['model']}")
+    for o, api, _hours, total in rows:
+        if o is best[0]:
+            continue
+        tie = same_quality(o["passes"], best[0]["passes"], n)
+        quality = "quality can't be told apart on this eval" if tie else "measurably lower quality"
+        api_diff = api - best[1]
+        cheaper = "less" if api_diff < 0 else "more"
+        print(f"  {o['model']}: {quality}")
+        print(f"    API ${abs(api_diff):,.0f} a year {cheaper}, total ${total - best[3]:,.0f} more")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])
+```
+
+```sh
+uv run options.py options_drafts.toml
+```
+
+Simulated data:
+
+```txt
+Which model drafts first replies (eval of 200, simulated results)
+
+claude-opus-5-6
+  drafts usable: about 78 in 100 (likely 72% to 83%)
+  API: $1,513 a year; slowest 1 in 10 takes 9 s
+  failures cost 1,373 staff hours a year
+  total: $56,425 a year
+claude-sonnet-5-6
+  drafts usable: about 75 in 100 (likely 69% to 80%)
+  API: $756 a year; slowest 1 in 10 takes 5 s
+  failures cost 1,560 staff hours a year
+  total: $63,156 a year
+claude-haiku-5-5
+  drafts usable: about 61 in 100 (likely 54% to 67%)
+  API: $40 a year; slowest 1 in 10 takes 2 s
+  failures cost 2,434 staff hours a year
+  total: $97,384 a year
+
+lowest total: claude-opus-5-6
+  claude-sonnet-5-6: quality can't be told apart on this eval
+    API $756 a year less, total $6,732 more
+  claude-haiku-5-5: measurably lower quality
+    API $1,473 a year less, total $40,959 more
+```
+
+Three things to say to Dana:
+
+- **The model isn't the cost.** The API bills run from $40 to $1,500 a year. Bad
+  drafts cost the team from about 1,400 to 2,400 hours a year.
+- **Haiku is clearly worse here.** The saving is $1,473 a year; the cost is about
+  1,060 more handler hours.
+- **Opus and Sonnet can't be told apart on 200 emails.** The $6,732 total difference
+  rests on a quality gap the eval can't confirm. What's certain is that Sonnet costs
+  $756 a year less.
+
+Prices change; check the [pricing page](https://platform.claude.com/docs/en/about-claude/pricing)
+before you present costs.
+
+## Explaining uncertainty
+
+Every number from an eval is an estimate. Say how sure you are in words people
+already use:
+
+| Instead of | Say |
+| --- | --- |
+| 78% accuracy, 95% CI 72–83% | About 78 in 100, likely between 72 and 83 |
+| Not statistically significant | 200 emails can't tell these two apart |
+| p < 0.05 | The difference is unlikely to be chance |
+| The model hallucinated | The draft stated a payment date that isn't in the claim |
+| Underpowered | We'd need about 3,100 emails per model to know, and we have 200 |
+
+Use "in 100" rather than percentages where you can; people reason about counts
+better. Say what would reduce the uncertainty and what it would cost: "telling Opus
+and Sonnet apart would take about 3,100 rated emails per model, over 300 hours of
+handlers' time". Then let the sponsor decide whether knowing is worth that. For a
+$756 a year difference, it isn't.
+
+Don't hide uncertainty to sound confident, and don't drown the decision in it. One
+sentence per option on how sure you are is usually enough.
+
+## Recording decisions
+
+Write the decision down the same day and send it to everyone it affects. Six months
+later nobody remembers why, and a decision nobody can explain gets reopened every
+time someone new joins.
+
+```md title="communicating-trade-offs/decision_model.md"
+# Decision: which model drafts first replies
+
+Decided by Dana Reyes on 24 February 2027, in the weekly 1:1. Written up by the FDE
+the same day and sent to Dana, Sam, Lena, and Raj.
+
+## Decision
+
+Draft replies with Claude Opus 5.6.
+
+## Options
+
+| Option | Drafts usable, of 100 | API a year | Staff hours a year on bad drafts |
+| --- | --- | --- | --- |
+| Claude Opus 5.6 | about 78 (likely 72 to 83) | $1,513 | 1,373 |
+| Claude Sonnet 5.6 | about 75 (likely 69 to 80) | $756 | 1,560 |
+| Claude Haiku 5.5 | about 61 (likely 54 to 67) | $40 | 2,434 |
+
+From the eval of 200 past emails, with prices as of December 2026.
+
+## Why
+
+- The model is a small part of the cost. Bad drafts cost far more in handler time
+  than any of the API bills.
+- Haiku is clearly worse on this task: about 1,000 more handler hours a year.
+- Sonnet may be as good as Opus; 200 emails can't tell them apart. Choosing Opus
+  costs $756 a year more, which Dana judged worth paying to avoid a possible drop in
+  quality during the rollout.
+
+## What would change it
+
+- A larger eval, or production ratings, showing Sonnet matches Opus: switch to Sonnet.
+- Volume or prices changing enough that the API bill passes $10,000 a year: rerun the
+  options.
+- Handlers finding drafts too slow. The slowest 1 in 10 takes about 9 seconds today.
+
+## Review
+
+At the three-month review in June 2027, using production ratings.
+```
+
+The section that matters most is "what would change it". It turns a future argument
+into a check: when volume grows or a better eval exists, anyone can see whether the
+condition is met.
+
+<Callout type="in-the-field" title="Ask for the decision in the meeting">
+End the discussion with "So we're going with Opus, and we'll review it in June. Is
+that right?" and wait for the yes. A decision that's "probably fine, let me think"
+at the end of the meeting usually comes back as a question three weeks later.
+</Callout>
+
+<Callout type="interview-angle">
+  For "how do you explain a technical trade-off to a non-technical stakeholder?",
+  say: give two to four real options with consequences in their units, such as
+  dollars, hours, or wait time, say how sure you are in plain words, recommend one,
+  ask for the decision, and record it with what would change it.
+</Callout>
+
+<Exercise title="Present a cost-versus-quality decision" minutes={35}>
+Example Insurance wants to route every incoming email, about 40,000 a week, to one
+of 12 queues. Run the options for this decision, then write what you'd say to the
+sponsor in under 150 words, and the decision record's "Why" and "What would change
+it".
+
+```toml title="options_routing.toml"
+# Routing every incoming email at Example Insurance to one of 12 queues.
+# Eval results are simulated; prices are the December 2026 prices per million tokens.
+decision = "Which model routes incoming email"
+passes_mean = "emails routed correctly"
+requests_per_year = 2080000        # 40,000 emails a week
+minutes_per_failure = 1            # someone spots it and moves it to the right queue
+staff_cost_per_hour = 40
+eval_size = 500
+
+cached_tokens = 1500
+uncached_tokens = 800
+output_tokens = 20
+cache_write_share = 0.01
+
+[[option]]
+model = "claude-opus-5-6"
+prices = [4.00, 5.00, 0.20, 20.00]
+passes = 481
+p90_seconds = 3
+
+[[option]]
+model = "claude-sonnet-5-6"
+prices = [2.00, 2.50, 0.10, 10.00]
+passes = 479
+p90_seconds = 2
+
+[[option]]
+model = "claude-haiku-5-5"
+prices = [0.10, 0.125, 0.01, 0.50]
+passes = 477
+p90_seconds = 1
+```
+
+  <div slot="hint">
+
+  ```sh
+  uv run options.py options_routing.toml
+  ```
+
+  Look at which differences are certain and which rest on the eval. Then check how
+  many emails it would take to settle the quality question, using `sample_size.py`
+  from [Defining success metrics](/customer-craft/discovery-and-scoping/defining-success-metrics/).
+
+  </div>
+
+  <div slot="solution">
+
+  ```txt
+  Which model routes incoming email (eval of 500, simulated results)
+
+  claude-opus-5-6
+    emails routed correctly: about 96 in 100 (likely 94% to 98%)
+    API: $8,262 a year; slowest 1 in 10 takes 3 s
+    failures cost 1,317 staff hours a year
+    total: $60,955 a year
+  claude-sonnet-5-6
+    emails routed correctly: about 96 in 100 (likely 94% to 97%)
+    API: $4,131 a year; slowest 1 in 10 takes 2 s
+    failures cost 1,456 staff hours a year
+    total: $62,371 a year
+  claude-haiku-5-5
+    emails routed correctly: about 95 in 100 (likely 93% to 97%)
+    API: $222 a year; slowest 1 in 10 takes 1 s
+    failures cost 1,595 staff hours a year
+    total: $64,009 a year
+
+  lowest total: claude-opus-5-6
+    claude-sonnet-5-6: quality can't be told apart on this eval
+      API $4,131 a year less, total $1,416 more
+    claude-haiku-5-5: quality can't be told apart on this eval
+      API $8,040 a year less, total $3,054 more
+  ```
+
+  ```sh
+  uv run ../defining-success-metrics/sample_size.py 0.962 0.954
+  ```
+
+  ```txt
+  from 96% to 95%: 9,857 cases per group
+    a 5-point change would need 370
+    a 10-point change would need 125
+    a 15-point change would need 69
+    a 20-point change would need 46
+  ```
+
+  The cheapest total is Opus again, but this time the answer is different. All
+  three models route about 95 or 96 emails in 100, and 500 emails can't tell them
+  apart; settling it would take about 10,000 emails per model. The $3,054 total
+  difference rests on that unconfirmed gap. The $8,040 API saving is certain.
+
+  What to say: "All three models route about 95 in 100 emails correctly, and our
+  test can't tell them apart. Haiku costs about $8,000 a year less than Opus and is
+  the fastest, which matters because every email waits for it. I recommend Haiku. We
+  can't prove it's as good, and proving it would mean rating 10,000 emails per
+  model, so instead we'll track misroutes from the queue logs every week and switch
+  if they pass 5 in 100. Can we agree on that today?"
+
+  Why: quality differences are within what the eval can't separate; the saving and
+  the speed are certain; misroutes cost a minute each and are caught by the next
+  person, so a small rise is cheap and quick to spot.
+
+  What would change it: misroutes above 5 in 100 for two weeks running; a new queue
+  type that needs harder judgement; a much more expensive kind of failure, such as
+  complaints routed to the wrong team.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Bring two to four real options, the consequences of each, a recommendation, and
+  the decision you need.
+- State consequences in the sponsor's units: dollars a year, hours of staff time,
+  seconds of waiting, or counts out of 100.
+- Say how sure you are in plain words, and say which differences the evidence can't
+  separate.
+- Separate what's certain from what rests on noisy measurements; the same tool can
+  point to different answers at different volumes.
+- Get the decision in the meeting, and record it with why and what would change it.
+</KeyTakeaways>

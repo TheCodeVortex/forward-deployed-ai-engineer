@@ -1,0 +1,33 @@
+questions:
+  - prompt: How does Claude receive each page of a PDF?
+    options:
+      - As extracted text only
+      - As an image only
+      - As the page's extracted text plus an image of the page
+      - As a link the model downloads
+    answer: 2
+    explanation: Because the model sees the page image too, it can read tables, charts, and layout, not just the words.
+  - prompt: The model keeps misreading the fine print in large photos of delivery notes. What should you try first?
+    options:
+      - Ask the model to read more carefully
+      - Crop the image to the region with the fine print before sending it
+      - Convert the photo to GIF
+      - Send the same photo three times
+    answer: 1
+    explanation: Large images are downscaled before the model sees them, so small text can become unreadable. Cropping keeps the detail.
+  - prompt: An invoice extractor sometimes misreads a digit in an amount. Which check catches most of these?
+    options:
+      - Asking the model whether it is sure
+      - Checking that quantity times price equals each line amount, and that lines add up to the total
+      - Running a spell checker on the vendor name
+      - Lowering max_tokens
+    answer: 1
+    explanation: Misread digits almost always break the arithmetic. Flag failures for a person instead of trusting or discarding them.
+  - prompt: About how many input tokens does a 4K screenshot use on Claude 4.7 and later models?
+    options:
+      - About 50
+      - About 4,800, after it's scaled to fit 2,576 pixels on the long edge
+      - About 8 million, one per pixel
+      - Images are free
+    answer: 1
+    explanation: Images are scaled to fit the high-resolution limits, which caps them at 4,784 visual tokens. Measure with token counting.

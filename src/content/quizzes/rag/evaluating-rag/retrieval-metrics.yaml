@@ -1,0 +1,33 @@
+questions:
+  - prompt: Why label each question with the sentence that answers it, rather than the ID of the chunk that contains it?
+    options:
+      - Sentences are shorter to store
+      - Chunk IDs change whenever the chunker changes, and the sentence doesn't, so the same labels can compare different chunkers
+      - Chunk IDs can't be stored in JSON
+      - Models can only grade sentences
+    answer: 1
+    explanation: Text labels survive re-chunking and re-indexing. That's what lets one question set compare fixed-size chunks, chunks by heading, and contextualized chunks.
+  - prompt: Your pipeline sends the top five passages to the model. Which retrieval number best predicts whether the model can answer?
+    options:
+      - Recall at 5
+      - Recall at 1
+      - Precision at 20
+      - Time per query
+    answer: 0
+    explanation: If the answer is anywhere in the five passages, the model has what it needs. R@1 and MRR matter for order, and for designs that send fewer passages.
+  - prompt: A change improves 7 questions and makes 1 worse; another improves 6 and makes 4 worse. What does a sign test say?
+    options:
+      - Both are clearly real improvements
+      - Neither means anything
+      - The first split is unlikely by chance (p about 0.07), while the second is a coin toss (p about 0.75)
+      - The second is better because more questions changed
+    answer: 2
+    explanation: The sign test asks how likely a split at least that uneven is if the two were equally good. 7 to 1 is suggestive; 6 to 4 is noise.
+  - prompt: Every retriever misses "Can I swap my toaster for a different colour?" because they return toaster pages, while the answer is a general returns sentence about exchanges. What's the best first fix?
+    options:
+      - A larger embedding model
+      - Raise k to 30
+      - Remove the question from the eval set
+      - Change the document to use the words customers use, such as "swap" and "different colour", and check nothing else gets worse
+    answer: 3
+    explanation: It's a vocabulary gap in the document. One added sentence moved the answer from 16th to 4th with no other changes, and it helps human readers too.

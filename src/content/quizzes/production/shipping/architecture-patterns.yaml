@@ -1,0 +1,33 @@
+questions:
+  - prompt: A customer uploads 6,000 return forms at once. What should POST /documents do?
+    options:
+      - Call the model for each form and return all the results in one response
+      - Store each form as a job and return 202 with a status URL, while workers process the queue
+      - Stream the results of every form over one SSE connection
+      - Reject uploads of more than 100 forms
+    answer: 1
+    explanation: Bulk work belongs in a queue. The caller gets a job ID straight away, and the workers' failures and retries stay off the request path.
+  - prompt: The client times out and sends the same upload again with the same Idempotency-Key. What happens?
+    options:
+      - A second job is created and the form is extracted twice
+      - The API returns 409 and the client must give up
+      - The queue returns the existing job's ID, so the form is processed once
+      - The first job is cancelled and replaced
+    answer: 2
+    explanation: The unique idempotency key makes enqueue return the job that already exists, so client retries are safe.
+  - prompt: A worker gets a 400 invalid_request_error for a job. What should it do?
+    options:
+      - Mark the job dead at once, because retrying the same request can't fix it
+      - Put the job back with a 30-second delay
+      - Retry immediately until it succeeds
+      - Delete the job so the queue stays clean
+    answer: 0
+    explanation: Rate limits and 5xx errors can pass, so those are retried with growing delays. A 400 means the request itself is wrong, and the dead state keeps it for a person to inspect.
+  - prompt: Why stream /ask instead of returning the whole answer at the end?
+    options:
+      - Streaming makes the model generate faster
+      - Streaming is cheaper per token
+      - Streamed responses can't fail
+      - The first words arrive in about a second, which is what a person waiting notices
+    answer: 3
+    explanation: The full answer takes as long either way. Streaming moves the first words forward, and that is what a reader feels.

@@ -1,0 +1,33 @@
+questions:
+  - prompt: A reply takes 9.6 minutes of work and waits 10.3 hours. The customer's goal is a first reply within one working day. What does that tell you?
+    options:
+      - Faster drafting alone meets the goal
+      - The goal depends mostly on the queue, so drafting helps only if it frees handlers to clear it, and you should measure the queue
+      - The workflow can't be improved
+      - The handlers are too slow
+    answer: 1
+    explanation: Work is 2% of the elapsed time. Shortening the work matters for the goal only through its effect on the waiting.
+  - prompt: Why write the workflow as a table of steps instead of only drawing a diagram?
+    options:
+      - Diagrams aren't allowed in proposals
+      - Tables are shorter
+      - Customers prefer spreadsheets
+      - You can compute on it, such as work, waiting, handoffs, and hours a week, and update it as you learn
+    answer: 3
+    explanation: The diagram helps the conversation; the table makes the analysis repeatable, and it becomes the baseline for the pilot.
+  - prompt: The analysis gives an upper bound of 109 hours a week saved. How should you present it?
+    options:
+      - As "up to 109 hours", next to the AI-fit assumptions it depends on, which the pilot will measure
+      - As the forecast saving
+      - As 109 hours rounded up to 120
+      - Not at all, because it's uncertain
+    answer: 0
+    explanation: The fits are starting guesses. An upper bound is useful for sizing, as long as it's labelled as one and the assumptions are visible.
+  - prompt: In the end-to-end claims map, what would do the most for the time a claim takes?
+    options:
+      - Drafting the policyholder emails with AI
+      - Automating the settlement decision
+      - Shortening the waits for the policyholder's documents and the adjuster's visit, which may not need AI at all
+      - Removing the team lead's approval
+    answer: 2
+    explanation: A claim waits about 130 hours, mostly for documents and adjuster visits. A clearer request with an upload link could cut days; an FDE should say so.

@@ -1,0 +1,459 @@
+---
+title: Structured outputs
+description: Get JSON that always matches your schema with output_config.format, parse it into Pydantic or Zod types, handle the rare failure, and choose between JSON outputs and strict tools.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 45
+prerequisites:
+  - claude-api/tool-use/defining-tools
+  - foundations/production-python/typing-and-pydantic
+objectives:
+  - Request structured output with a JSON schema
+  - Parse responses with the SDK helpers and handle failures
+  - Design schemas that don't invite made-up values
+  - Choose between JSON outputs and strict tools
+tags: [claude-api, structured-outputs, extraction]
+lastUpdated: 2026-12-25
+lastVerified: 2026-12-25
+sources:
+  - label: Structured outputs (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/structured-outputs
+  - label: Structured outputs schema rules (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/structured-outputs/schema-rules
+  - label: Structured outputs SDK helpers (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/structured-outputs/sdk-helpers
+  - label: Troubleshooting structured outputs (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/structured-outputs/troubleshooting
+sidebar:
+  order: 4
+---
+
+import {
+  Callout,
+  Exercise,
+  KeyTakeaways,
+  Quiz,
+  TabItem,
+  Tabs,
+  Term,
+} from '~/components/mdx';
+
+Most AI features end in code, not in a chat window: a ticket gets routed, an invoice gets
+booked, a lead goes into the CRM. That code needs data in a fixed shape. Asking for "JSON
+please" in the prompt works most of the time, and "most of the time" is how pipelines
+break at 2 a.m. on the one email where the model added a friendly sentence before the
+brace.
+
+<Term id="structured-outputs" /> fix this at the source. You give the API a JSON schema,
+and it constrains generation so the response **is** JSON that matches it: no extra text,
+no missing required fields, no wrong types.
+
+## output_config.format and a JSON schema
+
+Put the schema in `output_config.format`. The answer arrives as JSON in the response's
+text block.
+
+```python title="raw_schema.py"
+"""Ask for JSON that matches a schema, with output_config.format and no SDK helpers."""
+
+import json
+
+import anthropic
+
+SCHEMA: dict[str, object] = {
+    "type": "object",
+    "properties": {
+        "company": {"type": "string"},
+        "contact_email": {"type": ["string", "null"]},
+        "seats": {"type": ["integer", "null"]},
+        "wants_demo": {"type": "boolean"},
+    },
+    "required": ["company", "contact_email", "seats", "wants_demo"],
+    "additionalProperties": False,
+}
+
+EMAIL = (
+    "Hi, I'm Priya from Calder Freight (priya.n@calderfreight.example). We're looking at "
+    "your routing product for about 40 dispatchers. Could someone walk us through it?"
+)
+
+client = anthropic.Anthropic()
+response = client.messages.create(
+    model="claude-opus-5-6",
+    max_tokens=4000,
+    messages=[{"role": "user", "content": f"Extract the lead details from this email:\n\n{EMAIL}"}],
+    output_config={"format": {"type": "json_schema", "schema": SCHEMA}},
+)
+
+if response.stop_reason != "end_turn":
+    raise RuntimeError(f"No complete answer: {response.stop_reason}")
+text = next(block.text for block in response.content if block.type == "text")
+lead = json.loads(text)
+print(lead)
+```
+
+The same rules as strict tools apply, because both use the same machinery:
+`additionalProperties: false` on every object, the supported subset of JSON Schema (no
+numeric limits, no `oneOf`, no recursion), and a compile step the first time the API sees
+a schema. [Defining tools](/claude-api/tool-use/defining-tools/#input-schemas-and-strict-mode)
+lists them.
+
+Notice `contact_email` and `seats`: they're **required but nullable**. That's the
+pattern to use for anything the input might not contain. If a field is required and not
+nullable, Claude has to put *something* there, and it might make up a value. If it's
+optional, Claude might skip it even when the input has it. Required plus null gives it
+an honest way to say "not stated".
+
+## Parsing with Pydantic and Zod
+
+Writing schemas by hand gets old fast. The SDKs build the schema from your types, send
+it, and parse the answer back into them with `messages.parse()`. You've seen the basics
+in [Typing and Pydantic](/foundations/production-python/typing-and-pydantic/) and
+[Types and Zod](/foundations/production-typescript/types-and-zod/); here's the
+production version, with the failure handling.
+
+<Tabs syncKey="lang">
+  <TabItem label="Python">
+
+  ```python title="parse_ticket.py"
+  """Classify a support ticket into a Pydantic model with messages.parse()."""
+
+  from typing import Literal
+
+  import anthropic
+  from pydantic import BaseModel, Field, ValidationError
+
+
+  class Triage(BaseModel):
+      category: Literal["delivery", "damaged_item", "billing", "account", "other"]
+      urgency: Literal["low", "normal", "high"]
+      order_number: str | None = Field(description="The order number if the customer gave one.")
+      summary: str = Field(description="One sentence, under 25 words, for the agent.")
+      confidence: float = Field(ge=0, le=1, description="How sure you are of the category.")
+
+
+  PROMPT = (
+      "Triage this customer email for the support team. Use null for order_number if the "
+      "email doesn't contain one; don't guess.\n\n<email>\n{email}\n</email>"
+  )
+
+
+  def triage(client: anthropic.Anthropic, email: str) -> Triage | None:
+      for _attempt in range(2):  # one retry: a failed attempt is rare and usually random
+          try:
+              response = client.messages.parse(
+                  model="claude-opus-5-6",
+                  max_tokens=4000,
+                  messages=[{"role": "user", "content": PROMPT.format(email=email)}],
+                  output_format=Triage,
+              )
+          except ValidationError as exc:  # JSON that doesn't validate, such as confidence > 1
+              print(f"  output didn't validate: {exc.error_count()} error(s)")
+              continue
+          if response.stop_reason == "end_turn":
+              return response.parsed_output
+          print(f"  no complete answer: {response.stop_reason}")
+      return None
+
+
+  if __name__ == "__main__":
+      email = "My lamp (order SO-104233) arrived with a cracked base. I need it for Friday!"
+      result = triage(anthropic.Anthropic(), email)
+      print(result.model_dump_json(indent=2) if result else "Send to a person")
+  ```
+
+  </TabItem>
+  <TabItem label="TypeScript">
+
+  ```ts title="parse-ticket.ts"
+  // Classify a support ticket into a Zod schema with messages.parse().
+  import Anthropic, { AnthropicError } from "@anthropic-ai/sdk";
+  import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
+  import { z } from "zod";
+
+  const Triage = z.object({
+    category: z.enum(["delivery", "damaged_item", "billing", "account", "other"]),
+    urgency: z.enum(["low", "normal", "high"]),
+    order_number: z.string().nullable().describe("The order number if the customer gave one."),
+    summary: z.string().describe("One sentence, under 25 words, for the agent."),
+    confidence: z.number().min(0).max(1).describe("How sure you are of the category."),
+  });
+  type Triage = z.infer<typeof Triage>;
+
+  const client = new Anthropic();
+
+  async function triage(email: string): Promise<Triage | null> {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const response = await client.messages.parse({
+          model: "claude-opus-5-6",
+          max_tokens: 4000,
+          messages: [
+            {
+              role: "user",
+              content:
+                "Triage this customer email for the support team. Use null for order_number " +
+                `if the email doesn't contain one; don't guess.\n\n<email>\n${email}\n</email>`,
+            },
+          ],
+          output_config: { format: zodOutputFormat(Triage) },
+        });
+        if (response.stop_reason === "end_turn" && response.parsed_output) {
+          return response.parsed_output;
+        }
+        console.log(`  no complete answer: ${response.stop_reason}`);
+      } catch (err) {
+        // parse() throws AnthropicError when the output doesn't match the schema.
+        if (!(err instanceof AnthropicError) || err instanceof Anthropic.APIError) throw err;
+        console.log(`  output didn't validate: ${err.message.split("\n")[0]}`);
+      }
+    }
+    return null;
+  }
+
+  const result = await triage(
+    "My lamp (order SO-104233) arrived with a cracked base. I need it for Friday!",
+  );
+  console.log(result ?? "Send to a person");
+  ```
+
+  </TabItem>
+</Tabs>
+
+Two things happen behind `parse()` that are worth knowing:
+
+- **The SDK transforms your schema.** `confidence` has `ge=0, le=1` (or `.min(0).max(1)`),
+  which the API doesn't support. The SDK removes the constraint from the schema it sends,
+  adds it to the field's description so Claude knows about it, and adds
+  `additionalProperties: false` to every object.
+- **It validates the answer against your original type**, constraints included. If
+  Claude returns `confidence: 1.2`, the JSON matches the schema the API saw, but not your
+  model, so `parse()` raises (Pydantic's `ValidationError`, or an `AnthropicError` in
+  TypeScript).
+
+### When the output doesn't match
+
+On current models this is rare, but it happens, and your code must expect it:
+
+| What you see | What it means | What to do |
+| --- | --- | --- |
+| `stop_reason: "schema_enforcement_failed"` | The API couldn't make the output match | Discard it and retry once |
+| `parse()` raises a validation error | The JSON matches the sent schema, but not a constraint in your type | Retry once, or relax the constraint |
+| `stop_reason: "max_tokens"` | The JSON was cut off | Raise `max_tokens`; allow about twice the expected output |
+| `stop_reason: "refusal"` | The model declined | Don't retry blindly; log it and send it to a person |
+
+If a retry fails too, don't loop. Send the item to a person or a review queue, and log
+the input: a schema and a prompt that ask for different things are the usual cause.
+
+## Designing schemas that work
+
+The schema is a prompt as much as a contract. A few habits make extraction more accurate:
+
+- **Describe fields that need judgment.** "One sentence, under 25 words, for the agent"
+  says more than the name `summary`. The API doesn't enforce `maxLength`, so put length
+  limits in the description, and check them in code if they matter.
+- **Use enums for categories** and add `other`, so Claude doesn't have to force a bad fit.
+- **Required and nullable** for anything that might be missing, as above.
+- **List every key.** A free-form dictionary (`dict[str, str]`, `z.record()`) comes
+  back empty, because the schema can't allow keys it doesn't list. If you don't know the
+  keys, use a list of `{key, value}` objects.
+- **Ask for evidence, not reasoning.** A `quote` field with the sentence the answer came
+  from is useful for review. A "think step by step" field isn't, and can trigger a
+  refusal on current models.
+- **Put the long free-text field before a short one.** In a list of items whose last
+  property is a long note, Claude can sometimes stop after the first item. Make the note
+  required and follow it with a short required property.
+
+<Callout type="warning">
+  The schema guarantees the format, not the facts. An invoice total that parses as a
+  number can still be the wrong number. For anything that moves money or data, add
+  checks in code (do the line items add up?) and route failures to a person. The
+  exercise does exactly that.
+</Callout>
+
+## JSON outputs or strict tools?
+
+Both give you schema-valid JSON. The question is what the JSON is *for*:
+
+| Use | When | Example |
+| --- | --- | --- |
+| JSON outputs (`output_config.format`) | The answer itself is data for your code | Extract fields, classify, score, produce a report |
+| Strict tools (`strict: true`) | Claude decides to take an action, and the input must be valid | Look up an order, create a ticket, run a query |
+
+You can use both in one request. Then Claude might call a tool first (a `tool_use`
+block) or answer with the JSON (a text block), so check each block's type.
+
+Two limits to know: JSON outputs can't be combined with citations (the request returns
+a 400 error), and you can't prefill the response. And on data handling: the prompts and outputs follow your
+normal retention, but the API caches the compiled **schema** for up to 24 hours. Keep
+customer data out of schemas, including in enum values and descriptions.
+
+<Callout type="in-the-field">
+  Before you write a schema, get ten real examples from the customer, including the ugly
+  ones: the scanned invoice, the email with three orders in it, the form in German. Write
+  the schema to handle those, and you'll avoid the most common rework, which is
+  discovering in the pilot that a field you made required is missing on a third of real
+  documents.
+</Callout>
+
+<Callout type="interview-angle">
+  "How do you make LLM output reliable enough for a pipeline?" Layer it: structured
+  outputs for the format, required-and-nullable fields so the model can say "not
+  stated", business-rule checks in code, a retry for rare failures, a human review queue
+  for what still fails, and an eval set that measures field-level accuracy over time.
+</Callout>
+
+<Exercise title="Extract invoice fields to a schema" minutes={45}>
+  An accounts-payable team receives invoices as email text in different formats:
+  a formal UK invoice, a German parts supplier's bilingual invoice, and a fuel company's
+  chatty email. Create three `.txt` files with invoices like that, then write a script
+  that:
+
+  1. Extracts vendor, invoice number, issue and due dates, currency, PO number, line
+     items, subtotal, tax, and total into a Pydantic model.
+  2. Checks the arithmetic: each line's quantity times unit price, the sum of lines
+     against the subtotal, and subtotal plus tax against the total.
+  3. Writes one JSON line per invoice, flagging any with problems for review.
+
+  For PDFs and scans, the [Multimodal inputs](/llm-fundamentals/choosing-models/multimodal-inputs/)
+  lesson shows how to send the file; the schema and checks stay the same.
+
+  <div slot="hint">
+    Tell Claude to copy numbers exactly as printed instead of correcting them. If it
+    "fixes" a vendor's arithmetic mistake, your check can't catch the mistake. And think
+    about "Due on receipt": that's a real answer, but it isn't a date.
+  </div>
+
+  <div slot="solution">
+
+  ```python title="extract_invoices.py"
+  """Extract invoice fields from text into a schema, and check the arithmetic (exercise solution).
+
+  Usage: python extract_invoices.py invoices/   (writes one JSON line per invoice to stdout)
+  """
+
+  import sys
+  from datetime import date
+  from pathlib import Path
+  from typing import Literal
+
+  import anthropic
+  from pydantic import BaseModel, Field, ValidationError
+
+  TOLERANCE = 0.02  # rounding differences, in the invoice's currency
+
+
+  class LineItem(BaseModel):
+      description: str
+      quantity: float
+      unit_price: float = Field(description="Price per unit, before tax.")
+      amount: float = Field(description="The line total as printed on the invoice.")
+
+
+  class Invoice(BaseModel):
+      vendor: str
+      invoice_number: str = Field(description="The vendor's invoice or reference number.")
+      issue_date: date
+      due_date: date | None = Field(description="Null if no due date is given, or 'on receipt'.")
+      currency: Literal["GBP", "EUR", "USD"]
+      po_number: str | None = Field(description="The buyer's purchase order number, if printed.")
+      line_items: list[LineItem]
+      subtotal: float = Field(description="Total before tax.")
+      tax: float = Field(description="Total tax. 0 if the invoice says there's none.")
+      total: float
+
+
+  class Result(BaseModel):
+      file: str
+      invoice: Invoice | None
+      problems: list[str]
+
+
+  PROMPT = """Extract the fields of this invoice. Copy numbers exactly as printed; don't
+  correct them, because a separate check compares them. Use null for anything the invoice
+  doesn't state.
+
+  <invoice>
+  {text}
+  </invoice>"""
+
+
+  def check(invoice: Invoice) -> list[str]:
+      """Business rules the schema can't express."""
+      problems = []
+      for item in invoice.line_items:
+          if abs(item.quantity * item.unit_price - item.amount) > TOLERANCE:
+              problems.append(f"line '{item.description}': quantity x unit price != amount")
+      if abs(sum(item.amount for item in invoice.line_items) - invoice.subtotal) > TOLERANCE:
+          problems.append("line amounts don't add up to the subtotal")
+      if abs(invoice.subtotal + invoice.tax - invoice.total) > TOLERANCE:
+          problems.append("subtotal + tax != total")
+      if invoice.due_date and invoice.due_date < invoice.issue_date:
+          problems.append("due date is before the issue date")
+      return problems
+
+
+  def extract(client: anthropic.Anthropic, path: Path) -> Result:
+      prompt = PROMPT.format(text=path.read_text(encoding="utf-8"))
+      for _attempt in range(2):
+          try:
+              response = client.messages.parse(
+                  model="claude-opus-5-6",
+                  max_tokens=8000,  # about twice the expected output, for headroom
+                  messages=[{"role": "user", "content": prompt}],
+                  output_format=Invoice,
+              )
+          except ValidationError:
+              continue
+          if response.stop_reason == "end_turn" and response.parsed_output is not None:
+              invoice = response.parsed_output
+              return Result(file=path.name, invoice=invoice, problems=check(invoice))
+      return Result(file=path.name, invoice=None, problems=["extraction failed twice"])
+
+
+  def main() -> None:
+      client = anthropic.Anthropic()
+      folder = Path(sys.argv[1])
+      for path in sorted(folder.glob("*.txt")):
+          result = extract(client, path)
+          status = "needs review" if result.problems else "ok"
+          print(f"{path.name}: {status} {result.problems or ''}", file=sys.stderr)
+          print(result.model_dump_json())
+
+
+  if __name__ == "__main__":
+      main()
+  ```
+
+  Run it with `python extract_invoices.py invoices/ > results.jsonl`. The status lines go
+  to stderr so the JSON output stays clean.
+
+  Choices worth noticing:
+
+  - `due_date` and `po_number` are required but nullable, with a description saying
+    when to use null.
+  - `currency` is an enum of the currencies the team actually pays. An invoice in another
+    currency fails validation and lands in review, which is what you want.
+  - The arithmetic check is the real safety net. With correct extraction, the UK invoice
+    passes (849.00 + 169.80 = 1,018.80); change one number in the file and it's flagged.
+  - The fuel email has no line-item table. A good extraction still produces two lines
+    (diesel and the card fee) and `tax: 0`, because the email says there's no tax.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- `output_config.format` with a JSON schema makes the response valid JSON for that
+  schema.
+- `messages.parse()` builds the schema from Pydantic or Zod, sends it, and validates
+  the answer against your type, constraints included.
+- Handle the rare failure: discard `schema_enforcement_failed` and validation errors,
+  retry once, then send to a person.
+- Make fields required but nullable when the input might not contain them, so Claude
+  doesn't make up values.
+- Use JSON outputs when the answer is data, strict tools when Claude takes an action.
+  Check facts in code either way.
+</KeyTakeaways>

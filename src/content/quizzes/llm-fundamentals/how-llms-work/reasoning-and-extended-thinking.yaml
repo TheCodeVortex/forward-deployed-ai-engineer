@@ -1,0 +1,33 @@
+questions:
+  - prompt: How is thinking billed?
+    options:
+      - It's free; only the final answer is billed
+      - As output tokens, at the output price, and it counts toward max_tokens
+      - As input tokens on the next request
+      - At a flat fee per request
+    answer: 1
+    explanation: Thinking tokens are output tokens. On Claude Opus 5.6, 5,000 thinking tokens cost $0.10 before the answer starts.
+  - prompt: Inherited code sends thinking with type enabled and budget_tokens set to 8000 to Claude Opus 5.6. What should you change?
+    options:
+      - Nothing; budget_tokens still controls thinking depth
+      - Raise budget_tokens above max_tokens
+      - 'Remove it: use adaptive thinking with an explicit effort level, and lower max_tokens if you need a hard ceiling'
+      - Set thinking type to disabled to save cost
+    answer: 2
+    explanation: Current models reject fixed thinking budgets with a 400. On Claude Opus 5.6, disabling thinking is also rejected; effort is the control.
+  - prompt: A chat UI shows a long silence before hard answers appear. Thinking display is left at its default. What helps most?
+    options:
+      - Set display to summarized and stream the thinking summary, or show a thinking indicator
+      - Raise max_tokens
+      - Switch to a non-streaming request
+      - Strip thinking blocks from the conversation history
+    answer: 0
+    explanation: The default, omitted, returns empty thinking blocks, so the user sees nothing while the model reasons. Display changes visibility, not cost.
+  - prompt: A ticket classifier runs on Claude Opus 5.6 at high effort and is too slow. What is the best first step?
+    options:
+      - Switch to the smallest model straight away
+      - Turn thinking off
+      - Measure quality, tokens, and time at low and medium effort on real tickets, and pick the lowest level that holds quality
+      - Raise effort to xhigh so answers come faster
+    answer: 2
+    explanation: Effort is the cheapest lever, and lower effort on a strong model often matches a weaker model at higher effort. Measure before you change.

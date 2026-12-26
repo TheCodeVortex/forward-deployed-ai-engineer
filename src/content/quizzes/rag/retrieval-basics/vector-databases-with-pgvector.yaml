@@ -1,0 +1,33 @@
+questions:
+  - prompt: Your search fetches the top 5 chunks by similarity, then removes staff-only chunks in Python before returning results to a customer. What's wrong with that?
+    options:
+      - Nothing, as long as the filter code is tested
+      - Python is too slow for filtering
+      - Restricted chunks leave the database, the filter can be forgotten in one code path, and fewer than 5 results come back when some are removed
+      - pgvector can't filter on text columns
+    answer: 2
+    explanation: Put the permission filter in the SQL query, so restricted rows never leave the database and the index scan keeps going until it has k allowed rows.
+  - prompt: Which query can pgvector's HNSW index accelerate?
+    options:
+      - SELECT * FROM chunks WHERE embedding <=> $1 < 0.3
+      - SELECT * FROM chunks ORDER BY embedding <=> $1 LIMIT 5
+      - SELECT count(*) FROM chunks WHERE embedding IS NOT NULL
+      - SELECT * FROM chunks ORDER BY id LIMIT 5
+    answer: 1
+    explanation: Approximate indexes are used for ORDER BY distance with a LIMIT. A plain distance condition in WHERE scans every row.
+  - prompt: You built an HNSW index with vector_cosine_ops but query with the <-> operator. What happens?
+    options:
+      - The query is rejected
+      - The index is used and results are identical
+      - The index isn't used, because it was built for cosine distance, so Postgres scans every row
+      - The results are cosine-ranked anyway
+    answer: 2
+    explanation: An index serves the distance it was built for. Use <=> with vector_cosine_ops, <-> with vector_l2_ops, and <#> with vector_ip_ops.
+  - prompt: After upgrading to pgvector 1.0, filtered searches return more results and take slightly longer, with no code changes. Why?
+    options:
+      - pgvector 1.0 turns on HNSW iterative index scans by default, so scans continue until enough rows pass the filter
+      - pgvector 1.0 removed HNSW indexes
+      - The upgrade re-embedded the vectors
+      - Postgres 19 disables indexes on text columns
+    answer: 0
+    explanation: Version 1.0 changed defaults, including iterative scans and IVFFlat probes. Rerun your retrieval eval and latency checks after an upgrade.

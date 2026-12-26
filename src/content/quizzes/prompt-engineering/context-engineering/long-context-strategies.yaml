@@ -1,0 +1,33 @@
+questions:
+  - prompt: You ask many questions about the same 150-page report. Where should the report go in each request?
+    options:
+      - After the question, so the model knows what to look for
+      - At the top, with the instructions and the question at the end
+      - In the system prompt, rewritten for each question
+      - Split across several user messages
+    answer: 1
+    explanation: Long documents at the top and the query at the end works better in Anthropic's tests, and the unchanged document prefix can be cached and read by every later question.
+  - prompt: Clause 5.2 sets a 60-day notice period and clause 18.4 amends it to 90 days. The model answers "60 days", quoting clause 5.2 correctly. What change most directly prevents this?
+    options:
+      - Raise max_tokens
+      - Put the question before the document
+      - Tell the model how to resolve conflicts, such as following a later clause that amends an earlier one, and test with trap cases
+      - Turn off citations
+    answer: 2
+    explanation: The quote was right and the answer still wrong, because nothing told the model how amendments work. State the conflict rule in the instructions, and keep trap cases in the eval set.
+  - prompt: You need answers with citations about a PDF, and you planned to use structured outputs for the response. What happens?
+    options:
+      - The request returns a 400 error; ask for quotes in tags and parse them, or drop structured outputs
+      - Citations are added inside the JSON automatically
+      - The citations are silently dropped
+      - It works only with Haiku
+    answer: 0
+    explanation: Citations and structured outputs can't be combined in one request. Prompted quotes in tags give you something similar that you can parse and check.
+  - prompt: A 150,000-token document gets 50 questions an hour on Claude Opus 5.6 ($4/M input, $8/M one-hour cache write, $0.20/M cache read). Roughly what does the input cost with the one-hour cache, against no cache?
+    options:
+      - About the same either way
+      - About $2.67 against $30
+      - About $0.80 against $2.67
+      - About $30 against $60
+    answer: 1
+    explanation: One write at $1.20 plus 49 reads at $0.03 is about $2.67. Without the cache every question pays $0.60, which is $30 for 50.

@@ -1,0 +1,33 @@
+questions:
+  - prompt: Why should an integration convert the customer's records into your own model in a single adapter?
+    options:
+      - It makes the API calls faster
+      - When the customer renames a field or adds a status, you change one mapping instead of code all over the project
+      - SaaS vendors require it in their terms of service
+      - It removes the need to validate the data
+    answer: 1
+    explanation: The adapter keeps the customer's field names, custom fields and status codes in one place. Everything else in your code sees only your own model, so their changes stay contained.
+  - prompt: The helpdesk admin adds a new status, and your mapping has no entry for it. What is the best default behavior?
+    options:
+      - Map it to "open" so nothing is lost
+      - Stop the whole sync until someone fixes the mapping
+      - Fail on that record, skip it with a logged reason, and keep syncing the others
+      - Drop the record silently
+    answer: 2
+    explanation: Failing loudly on the one record shows the problem the first time it happens, and skipping it keeps the rest of the sync working. Guessing a status quietly misfiles tickets.
+  - prompt: Your incremental sync saves the newest updated_at it saw and asks for records updated after it next time. What problem does a short overlap window solve?
+    options:
+      - Records updated in the same second as the last one, or committed slightly late, would otherwise be skipped
+      - It reduces the number of API calls
+      - It removes the need for upserts
+      - It protects against expired OAuth tokens
+    answer: 0
+    explanation: Timestamp boundaries are fuzzy. Re-requesting the last couple of minutes catches the edge cases, and upserts make processing a record twice harmless.
+  - prompt: Which combination do most production integrations use?
+    options:
+      - Webhooks only, because they're real-time
+      - Polling every few seconds, because it's simplest
+      - A nightly full export only
+      - A bulk export to backfill, webhooks for freshness, and periodic incremental polling as a safety net
+    answer: 3
+    explanation: Each strategy covers the others' weak spots. Webhooks are fast but miss events while you're down, polling catches what they missed, and the bulk export loads history.

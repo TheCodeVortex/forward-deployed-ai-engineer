@@ -1,0 +1,38 @@
+---
+/**
+ * The lessons of a module (or of a track without modules), each with its completion
+ * mark. Planned lessons that have no page yet are counted at the end.
+ */
+import type { LessonRef } from '~/lib/curriculum';
+
+interface Props {
+  lessons: LessonRef[];
+  total: number;
+  /** Compact rows for the roadmap. */
+  compact?: boolean;
+}
+
+const { lessons, total, compact = false } = Astro.props;
+const missing = total - lessons.length;
+---
+
+<ol class:list={['fp-lessons', { 'fp-lessons--compact': compact }]} role="list">
+  {lessons.map((lesson) => (
+    <li class="fp-lessons__item" data-fp-lesson={lesson.id}>
+      <span class="fp-check" aria-hidden="true" />
+      <a href={lesson.href} aria-current={Astro.url.pathname === lesson.href ? 'page' : undefined}>
+        {lesson.title}
+      </a>
+      <span class="fp-lessons__done sr-only">(completed)</span>
+      {lesson.status === 'stub' && <span class="fp-pill fp-pill--quiet">Coming soon</span>}
+    </li>
+  ))}
+  {missing > 0 && (
+    <li class="fp-lessons__item fp-lessons__item--planned">
+      <span class="fp-check fp-check--planned" aria-hidden="true" />
+      <span>
+        {missing} more {missing === 1 ? 'lesson' : 'lessons'} planned
+      </span>
+    </li>
+  )}
+</ol>

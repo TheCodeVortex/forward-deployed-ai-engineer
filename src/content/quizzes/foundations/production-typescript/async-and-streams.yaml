@@ -1,0 +1,36 @@
+questions:
+  - prompt: You call Promise.all on 50 requests and one rejects. What happens to the other 49?
+    options:
+      - They're cancelled automatically
+      - They keep running, but Promise.all has already rejected and their results are lost
+      - Promise.all waits for all of them, then rejects
+      - Promise.all retries the failed one
+    answer: 1
+    explanation: Promise.all rejects on the first failure and doesn't cancel anything. Use Promise.allSettled to collect every result, and an AbortSignal to actually stop work.
+
+  - prompt: What's wrong with `await Promise.all(tickets.map(syncTicket))` for 5,000 tickets?
+    options:
+      - Nothing
+      - It starts all 5,000 requests at once, which can hit rate limits or overload the API
+      - Promise.all only accepts 100 promises
+      - map doesn't work with async functions
+    answer: 1
+    explanation: Every promise starts as soon as map creates it. Cap concurrency with a small limiter or a package like p-limit.
+
+  - prompt: You want a request to stop when the user cancels or after 30 seconds, whichever comes first. What do you pass as the signal?
+    options:
+      - AbortSignal.timeout(30_000)
+      - AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)])
+      - controller.signal
+      - A setTimeout that throws
+    answer: 1
+    explanation: AbortSignal.any aborts when any of its signals aborts, so it covers both the user's cancel and the timeout.
+
+  - prompt: Why does an SSE or line parser need a buffer when reading a stream?
+    options:
+      - To make it faster
+      - Chunks split wherever the network did, so an event or line can arrive in two pieces
+      - Streams only work with buffers
+      - To decode UTF-8
+    answer: 1
+    explanation: Keep the incomplete end of each chunk and prepend it to the next. TextDecoderStream handles split characters, but not split lines or events.

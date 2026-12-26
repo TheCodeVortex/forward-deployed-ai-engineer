@@ -1,0 +1,112 @@
+---
+/**
+ * The landing page's roadmap preview: all 14 tracks on one line. Each node is a ring
+ * that fills with the reader's progress in that track. Links to the track, or to its
+ * place on the roadmap while it has no pages.
+ */
+import Meter from '~/components/progress/Meter.astro';
+import { getCurriculum, trackTitle } from '~/lib/curriculum';
+
+const { tracks } = await getCurriculum();
+---
+
+<ol class="fp-path" role="list">
+  {tracks.map((track) => (
+    <Meter
+      as="li"
+      class="fp-path__step"
+      lessons={track.lessons}
+      total={track.total}
+      available={track.available}
+    >
+      <a class="fp-path__link" href={track.entryHref ?? `/roadmap/#${track.slug}`}>
+        <span class="fp-path__node fp-state" aria-hidden="true">
+          <span>{track.number}</span>
+        </span>
+        <span class="fp-path__label">{track.short}</span>
+        <span class="sr-only">
+          {trackTitle(track)}:{' '}
+          <span data-fp-state-label>{track.available > 0 ? 'Not started' : 'Coming soon'}</span>
+        </span>
+      </a>
+    </Meter>
+  ))}
+</ol>
+
+<style>
+  .fp-path {
+    --node: 2.25rem;
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(4rem, 1fr);
+    margin: 0;
+    padding: 0.25rem 0 0.75rem;
+    list-style: none;
+    overflow-x: auto;
+    scroll-snap-type: x proximity;
+    scrollbar-width: thin;
+  }
+  .fp-path__step {
+    position: relative;
+    scroll-snap-align: start;
+  }
+  /* The line between nodes, drawn from each node to the next one. */
+  .fp-path__step:not(:last-child)::after {
+    content: '';
+    position: absolute;
+    top: calc(var(--node) / 2 + 0.25rem);
+    left: calc(50% + var(--node) / 2 + 0.25rem);
+    right: calc(-50% + var(--node) / 2 + 0.25rem);
+    height: 2px;
+    border-radius: 1px;
+    background: var(--fp-border);
+  }
+  .fp-path__step[data-fp-state='done']:not(:last-child)::after {
+    background: var(--fp-tip);
+  }
+  .fp-path__link {
+    display: grid;
+    justify-items: center;
+    gap: 0.5rem;
+    padding: 0.25rem 0.125rem;
+    border-radius: var(--fp-radius-sm);
+    color: var(--fp-text-muted);
+    text-decoration: none;
+    text-align: center;
+  }
+  .fp-path__node.fp-state {
+    --size: var(--node);
+    place-items: center;
+    transition: transform var(--fp-duration) var(--fp-ease);
+  }
+  .fp-path__node > span {
+    position: relative;
+    z-index: 1;
+    color: var(--fp-text-strong);
+    font-size: var(--fp-text-sm);
+    font-weight: 650;
+    font-variant-numeric: tabular-nums;
+  }
+  [data-fp-state='done'] .fp-path__node > span {
+    /* The check replaces the number once a track is complete. */
+    visibility: hidden;
+  }
+  [data-fp-state='soon'] .fp-path__node > span {
+    color: var(--fp-text-subtle);
+  }
+  .fp-path__label {
+    font-size: var(--fp-text-xs);
+    font-weight: 500;
+    line-height: 1.3;
+  }
+  .fp-path__link:hover {
+    color: var(--fp-text-strong);
+  }
+  .fp-path__link:hover .fp-path__node {
+    transform: translateY(-2px);
+  }
+  [data-fp-state='doing'] .fp-path__label,
+  [data-fp-state='done'] .fp-path__label {
+    color: var(--fp-text-strong);
+  }
+</style>

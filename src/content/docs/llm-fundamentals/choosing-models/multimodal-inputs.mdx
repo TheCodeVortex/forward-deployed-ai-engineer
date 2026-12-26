@@ -1,0 +1,395 @@
+---
+title: Multimodal inputs
+description: What models can do with images, PDFs, and other non-text inputs, and where they fall short.
+type: lesson
+status: complete
+level: beginner
+estimatedTime: 45
+prerequisites:
+  - llm-fundamentals/how-llms-work/tokens-and-tokenization
+objectives:
+  - Describe what multimodal models can read, and send images and PDFs to the API
+  - Pick tasks where image and PDF input works well
+  - Spot failure cases like small text and complex tables, and check for them in code
+  - Measure what visual input costs
+tags: [llm-fundamentals, multimodal, vision, pdf, extraction]
+lastUpdated: 2026-12-25
+lastVerified: 2026-12-25
+sources:
+  - label: Vision
+    url: https://platform.claude.com/docs/en/build-with-claude/vision
+  - label: PDF support
+    url: https://platform.claude.com/docs/en/build-with-claude/pdf-support
+  - label: Files API
+    url: https://platform.claude.com/docs/en/build-with-claude/files
+  - label: Structured outputs
+    url: https://platform.claude.com/docs/en/build-with-claude/structured-outputs
+sidebar:
+  order: 4
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz, Term } from '~/components/mdx';
+
+A lot of customer data isn't text: scanned invoices, screenshots attached to support
+tickets, photos of delivery notes, slide decks, charts in quarterly reports. Current
+Claude models are <Term id="multimodal" />: they read images and PDFs directly,
+alongside your text. That opens up whole categories of projects, as long as you know
+what works reliably and what needs checking.
+
+## What models can read
+
+- **Images**: JPEG, PNG, GIF, and WebP. That covers screenshots, photos, scans,
+  charts, diagrams, and handwriting. Animated GIFs use only the first frame.
+- **PDFs**: each page is sent as its extracted text plus an image of the page, so
+  the model sees both the words and the layout, tables, and charts.
+- **Several at once**: one request can hold many images and documents, to compare
+  versions or read the pages of a scan in order. Label each one in the text
+  ("Image 1:", "Image 2:") so you can refer to them.
+
+Other formats are converted first: a Word file becomes a PDF or text, a slide deck
+becomes PDF pages, and audio goes through a speech-to-text model.
+
+## Sending an image
+
+An image is a content block next to your text in the user message:
+
+```python title="screenshot.py"
+"""Ask Claude what's wrong in a screenshot of an error."""
+
+import base64
+import sys
+from pathlib import Path
+
+import anthropic
+
+client = anthropic.Anthropic()
+image = Path(sys.argv[1] if len(sys.argv) > 1 else "error.png")
+
+response = client.messages.create(
+    model="claude-opus-5-6",
+    max_tokens=2_000,
+    output_config={"effort": "low"},
+    messages=[
+        {
+            "role": "user",
+            "content": [
+                {
+                    "type": "image",
+                    "source": {
+                        "type": "base64",
+                        "media_type": "image/png",
+                        "data": base64.standard_b64encode(image.read_bytes()).decode(),
+                    },
+                },
+                {
+                    "type": "text",
+                    "text": "A customer sent this screenshot. Quote the exact error text, "
+                    "then say in two sentences what most likely caused it.",
+                },
+            ],
+        }
+    ],
+)
+print("".join(b.text for b in response.content if b.type == "text"))
+```
+
+```sh
+uv add anthropic
+uv run screenshot.py error.png
+```
+
+The image is sent base64-encoded. For files you reuse across many requests, upload
+them once with the Files API and refer to them by id instead. Authenticate with
+`ant auth login` or `ANTHROPIC_API_KEY`, as in
+[Secrets and configuration](/foundations/data-and-infrastructure/secrets-and-configuration/).
+
+## PDFs and scanned documents
+
+A PDF goes in a `document` block, as in the extraction script below. Current limits
+on the Claude API:
+
+- **600 pages per request**, or 100 when the request's context window is under
+  1 million tokens.
+- **128 MB per request**, everything included. Other platforms have their own
+  limits; Amazon Bedrock, for example, caps each image at 5 MB.
+- **Standard PDFs only**: no passwords or encryption.
+
+Dense documents can fill the context window well before the page limit. A scanned
+PDF has no text layer, so the model works from the page images alone, which makes
+scan quality matter much more.
+
+## Strengths and weak spots
+
+Multimodal input works well for:
+
+- **Screenshots** of errors, dashboards, and forms, read exactly enough to quote.
+- **Documents with a known structure**, such as invoices, receipts, IDs, and
+  forms, extracted into fields.
+- **Charts and diagrams**, for their overall message and labeled values.
+- **Mixed documents** where the layout carries meaning, such as a table next to the
+  text that explains it.
+
+It needs care with:
+
+- **Small text in large images.** Large images are downscaled before the model sees
+  them, so fine print can become unreadable. Crop to the region that matters.
+- **Low-quality, rotated, or very small images** (under about 200 pixels). Accuracy
+  drops, and the model may guess. Rotate and enlarge before sending.
+- **Complex tables** with merged cells, multi-row headers, or tables that span
+  pages. Values can end up in the wrong column, so check totals in code.
+- **Precise counting and positions.** Counts of many small objects are approximate,
+  and coordinates are approximate too.
+- **People.** Claude doesn't identify people from images.
+
+<Callout type="in-the-field">
+  Demo documents are clean PDFs. Production documents are phone photos taken at an
+  angle, faxes of faxes, and scans with coffee stains. Ask the customer for 20 to 50
+  real documents in the first week, including the worst ones, and test on those.
+  Agree first how they'll be handled: invoices and forms are full of names,
+  addresses, and account numbers.
+</Callout>
+
+## Structured extraction, checked in code
+
+The most common multimodal project is extraction: turn documents into records your
+systems can use. Use <Term id="structured-outputs" /> so every answer has the same
+shape, then check what the model read wherever the document lets you:
+
+```python title="extract_invoice.py"
+"""Extract an invoice from a PDF or image into a typed record, then check it."""
+
+import base64
+import sys
+from pathlib import Path
+
+import anthropic
+from anthropic.types import DocumentBlockParam, ImageBlockParam
+from pydantic import BaseModel, ValidationError
+
+MODEL = "claude-opus-5-6"
+client = anthropic.Anthropic()
+
+PROMPT = """Extract this invoice. Copy the vendor name and invoice number exactly
+as printed. Use ISO dates (YYYY-MM-DD). Amounts are numbers without currency symbols.
+If a field isn't on the document, use null rather than guessing."""
+
+
+class LineItem(BaseModel):
+    description: str
+    quantity: float
+    unit_price: float
+    amount: float
+
+
+class Invoice(BaseModel):
+    vendor: str
+    invoice_number: str | None
+    invoice_date: str | None
+    currency: str | None
+    line_items: list[LineItem]
+    total: float
+
+
+def content_block(path: Path) -> DocumentBlockParam | ImageBlockParam:
+    data = base64.standard_b64encode(path.read_bytes()).decode()
+    match path.suffix.lower():
+        case ".pdf":
+            return {
+                "type": "document",
+                "source": {"type": "base64", "media_type": "application/pdf", "data": data},
+            }
+        case ".png":
+            return {
+                "type": "image",
+                "source": {"type": "base64", "media_type": "image/png", "data": data},
+            }
+        case ".jpg" | ".jpeg":
+            return {
+                "type": "image",
+                "source": {"type": "base64", "media_type": "image/jpeg", "data": data},
+            }
+        case other:
+            raise ValueError(f"unsupported file type: {other}")
+
+
+def extract(path: Path) -> Invoice:
+    try:
+        response = client.messages.parse(
+            model=MODEL,
+            max_tokens=16_000,
+            output_config={"effort": "low"},
+            output_format=Invoice,
+            messages=[
+                {"role": "user", "content": [content_block(path), {"type": "text", "text": PROMPT}]}
+            ],
+        )
+    except ValidationError as exc:  # rare: the output didn't match the schema
+        raise ValueError(f"{path.name}: output didn't match the schema") from exc
+    if response.stop_reason != "end_turn" or response.parsed_output is None:
+        raise ValueError(f"{path.name}: no structured output (stop: {response.stop_reason})")
+    return response.parsed_output
+
+
+def problems(invoice: Invoice) -> list[str]:
+    """Checks in code that catch misread numbers. An empty list means it passed."""
+    found = []
+    for item in invoice.line_items:
+        if abs(item.quantity * item.unit_price - item.amount) > 0.01:
+            found.append(f"line {item.description!r}: quantity x price != amount")
+    lines_total = sum(item.amount for item in invoice.line_items)
+    if abs(lines_total - invoice.total) > 0.01:
+        found.append(f"line items sum to {lines_total:.2f}, total says {invoice.total:.2f}")
+    if invoice.invoice_number is None:
+        found.append("no invoice number")
+    return found
+
+
+if __name__ == "__main__":
+    path = Path(sys.argv[1] if len(sys.argv) > 1 else "invoice.pdf")
+    invoice = extract(path)
+    print(invoice.model_dump_json(indent=2))
+    for problem in problems(invoice):
+        print(f"CHECK FAILED: {problem}")
+```
+
+```sh
+uv add anthropic pydantic
+uv run extract_invoice.py invoice.pdf
+```
+
+Three habits make extraction reliable:
+
+- **Allow null.** Fields the document doesn't have should come back empty, not
+  invented. The prompt says so, and the schema allows it.
+- **Check the arithmetic.** Quantity times price should equal the line amount, and
+  lines should add up to the total. Misread digits almost always break one of these.
+- **Route failures to a person.** A failed check doesn't mean the extraction is
+  wrong, only that someone should look. That's
+  <Term id="human-in-the-loop" /> review where it's needed, not everywhere.
+
+## What visual input costs
+
+Visual input is billed as input tokens:
+
+- **Images.** On Claude 4.7 and later models, images are scaled to fit within 2,576
+  pixels on the long edge and 4,784 visual tokens. A 4K screenshot (3840 × 2160) is
+  scaled to 2576 × 1449 and uses 4,784 tokens: about $0.02 at Claude Opus 5.6's
+  $4 per million input tokens. Smaller images use fewer tokens.
+- **PDFs.** Each page costs its text, typically 1,500 to 3,000 tokens depending on
+  density, plus its page image, at most 1,568 tokens. A one-page invoice is a few
+  thousand tokens; a 100-page report can be a few hundred thousand.
+
+Measure real documents with token counting, which accepts the same content blocks.
+If only the text of a PDF matters, extracting the text yourself and sending that
+costs less than sending the pages as images.
+
+<Callout type="interview-angle">
+  Asked to design invoice processing, cover the whole pipeline: real samples first,
+  structured output with nullable fields, arithmetic checks in code, a review queue
+  for failures, a cost estimate per document, and the Batch API for overnight
+  volume. The model call is one step of six.
+</Callout>
+
+<Exercise title="Extract data from five real documents" minutes={45}>
+  Collect five real documents of one kind, such as invoices, receipts, or delivery
+  notes. Include at least one photo or scan, not only clean PDFs. Remove or redact
+  anything sensitive. Then write a script that, for each file in a folder:
+
+  1. Counts the input tokens it will use.
+  2. Extracts it with `extract_invoice.py`'s `extract` function.
+  3. Runs the checks, and keeps going if one document fails.
+  4. Writes one row per document to a CSV: the file, its tokens, the key fields, and
+     whether the checks passed.
+
+  Then open each document next to its row, and note every field the model got wrong
+  and whether a check caught it.
+
+  <div slot="hint">
+    `client.messages.count_tokens` takes the same `model` and `messages` as a real
+    request, including document and image blocks. Wrap each extraction in
+    `try`/`except`, so one unreadable file doesn't stop the batch.
+  </div>
+
+  <div slot="solution">
+
+  Put this next to `extract_invoice.py`, which it imports, and put the documents in
+  a `documents` folder:
+
+  ```python title="batch_extract.py"
+  """Extract every invoice in a folder, check each one, and write a CSV for review."""
+
+  import csv
+  import sys
+  from pathlib import Path
+
+  from extract_invoice import MODEL, PROMPT, client, content_block, extract, problems
+
+  folder = Path(sys.argv[1] if len(sys.argv) > 1 else "documents")
+  files = sorted(p for p in folder.iterdir() if p.suffix.lower() in {".pdf", ".png", ".jpg", ".jpeg"})
+
+  with open("invoices.csv", "w", newline="", encoding="utf-8") as out:
+      writer = csv.writer(out)
+      writer.writerow(["file", "input_tokens", "vendor", "number", "date", "total", "status"])
+      for path in files:
+          tokens = client.messages.count_tokens(
+              model=MODEL,
+              messages=[
+                  {"role": "user", "content": [content_block(path), {"type": "text", "text": PROMPT}]}
+              ],
+          ).input_tokens
+          try:
+              invoice = extract(path)
+          except Exception as exc:  # one bad document shouldn't stop the batch
+              writer.writerow([path.name, tokens, "", "", "", "", f"error: {exc}"])
+              print(f"{path.name}: error: {exc}")
+              continue
+          issues = problems(invoice)
+          status = "; ".join(issues) or "ok"
+          writer.writerow(
+              [
+                  path.name,
+                  tokens,
+                  invoice.vendor,
+                  invoice.invoice_number,
+                  invoice.invoice_date,
+                  invoice.total,
+                  status,
+              ]
+          )
+          print(f"{path.name}: {tokens:,} input tokens, {status}")
+  ```
+
+  ```sh
+  uv run batch_extract.py documents
+  ```
+
+  The script prints one line per document and writes `invoices.csv` for review.
+  What to look for when you compare the results with the documents:
+
+  - **Clean PDFs** usually extract correctly. Errors there are usually ambiguity, such
+    as which of two dates is the invoice date. Fix those in the prompt.
+  - **Photos and scans** show the weak spots: misread digits and missing line items.
+    Most of these break the arithmetic, so the checks flag them.
+  - **Errors no check caught**, such as a wrong vendor name or date, tell you which
+    check to add next: a lookup against the customer's vendor list, or a date range.
+
+  Note the token counts as well. Multiply by the input price, add the output, and you
+  have the cost per document for your estimate.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Current models read JPEG, PNG, GIF, and WebP images and PDFs. Each PDF page is
+  sent as extracted text plus a page image.
+- They work well on screenshots, structured documents, and charts, and need care
+  with small text, poor scans, complex tables, and precise counts.
+- Extract into a schema with nullable fields, and check what you can in code:
+  arithmetic, totals, and lookups. Send failures to a person.
+- Images and pages are billed as input tokens: up to 4,784 per image on current
+  models, and text plus up to 1,568 per PDF page. Measure with token counting.
+- Test on the customer's real documents, including the worst ones, from the first
+  week.
+</KeyTakeaways>

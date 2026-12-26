@@ -1,0 +1,470 @@
+---
+title: Demos and PoCs
+description: Build demos and proofs of concept that answer the customer's real question, on their real data. A PoC question with a decision attached, a frozen prompt and a rating sheet, and results by segment with intervals, verdicts, and failures shown.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 50
+prerequisites:
+  - customer-craft/proposing-and-building/writing-technical-proposals
+  - customer-craft/discovery-and-scoping/defining-success-metrics
+objectives:
+  - Define the question a PoC must answer
+  - Build fast on real data
+  - Present results honestly, including limits
+tags: [customer-craft, poc, demos, measurement]
+lastUpdated: 2026-12-26
+lastVerified: 2026-12-26
+sources:
+  - label: Models overview (Claude docs)
+    url: https://platform.claude.com/docs/en/about-claude/models/overview
+sidebar:
+  order: 2
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz, Term } from '~/components/mdx';
+
+The proposal for the claims assistant was approved. Its first weeks are a
+<Term id="poc">proof of concept</Term> in all but name: draft replies to 200 past
+emails and have handlers rate them, before the inbox panel is worth building. Done well, it ends with a decision everyone
+expected to make. Done badly, it ends with a demo everyone liked and nobody can act on.
+
+The code is in the `demos-and-pocs` folder of
+[fde-customer-craft.zip](/downloads/fde-customer-craft.zip). `draft_replies.py` calls
+Claude, using the setup from [Running discovery calls](/customer-craft/discovery-and-scoping/running-discovery-calls/#get-the-code).
+The other scripts need only the standard library.
+
+## Demos versus PoCs
+
+| | Demo | PoC |
+| --- | --- | --- |
+| Answers | What could this look like? | Does it work well enough, here? |
+| Data | Sample or hand-picked | The customer's real data, sampled at random |
+| Ends with | Interest, and a next meeting | A yes or no on a stated question |
+| Length | Hours to a few days | One to three weeks |
+| Risk | Promising what the PoC can't show | Answering a question nobody asked |
+
+Both are useful. A demo early in discovery helps people imagine the change and tells
+you what they react to. The mistake is letting a demo stand in for a PoC. Five
+hand-picked emails that work perfectly say nothing about the five hundred that
+arrive next week, and customers who've seen a vendor demo fail on real data
+remember it.
+
+## Defining the question
+
+Write the question before you write any code, in this form:
+
+> Can **[approach]** reach **[threshold]** on **[metric]** for **[scope]**, on
+> **[data]**, within **[constraints]**? If yes, **[decision]**; if no, **[decision]**.
+
+For the claims assistant:
+
+> Can Claude draft first replies that handlers would send as is or with light edits,
+> for at least 70% of emails of each main type, on 200 past emails rated by two
+> handlers, using only read access to claim facts? For each type that clears it, the
+> pilot goes ahead; for a type that doesn't, handlers keep writing those replies.
+
+Each part closes an argument before it starts. The threshold comes from the success
+criteria, so nobody sets it after seeing the results. "Each type" stops a good
+average from hiding a type the drafts can't handle. The decision makes the PoC worth
+running: if no answer would change what happens next, don't run it.
+
+Agree the question with the sponsor in writing, along with how a draft gets rated:
+
+| Rating | Meaning |
+| --- | --- |
+| As is | You'd send it unchanged |
+| Light edit | A few words changed; under a minute |
+| Heavy edit | Right idea, but you'd rewrite much of it |
+| Unusable | Faster to write from scratch, or wrong |
+
+## Building fast
+
+A PoC is a script, not a product. Skip the interface, the integration, and the
+login. Keep the parts that decide whether the answer is true: real data, the real
+prompt, and the claim facts the production system would have.
+
+```python title="demos-and-pocs/draft_replies.py"
+"""Draft a first reply to each past email, and write a rating sheet for handlers.
+
+  uv run --env-file ../.env draft_replies.py emails_sample.jsonl > rating_sheet.csv
+The prompt stays frozen for the whole PoC: change it and the ratings so far describe a
+different system. Each row records the prompt version, so the report can check.
+"""
+
+import csv
+import json
+import sys
+
+import anthropic
+
+MODEL = "claude-opus-5-6"
+PROMPT_VERSION = "v3"
+SYSTEM = """You draft first replies to policyholder emails for the home claims team at
+Example Insurance. A claims handler reads every draft and sends it, edits it, or
+discards it.
+Use only the claim facts given. If the email asks something the facts don't answer,
+say the handler will confirm it, and don't guess.
+Never promise a payment, an amount, or a date that isn't in the facts.
+Write plainly and warmly, in under 150 words. Sign off as "The home claims team"."""
+
+
+def draft(client: anthropic.Anthropic, email: dict) -> str:
+    facts = "\n".join(f"{key}: {value}" for key, value in email["claim"].items())
+    response = client.messages.create(
+        model=MODEL,
+        max_tokens=1000,
+        system=SYSTEM,
+        messages=[
+            {
+                "role": "user",
+                "content": f"<claim>\n{facts}\n</claim>\n<email>\n{email['email']}\n</email>",
+            }
+        ],
+    )
+    if response.stop_reason != "end_turn":
+        return f"[no draft: stop_reason {response.stop_reason}]"
+    return "".join(block.text for block in response.content if block.type == "text")
+
+
+def main(path: str) -> None:
+    client = anthropic.Anthropic()
+    out = csv.writer(sys.stdout)
+    out.writerow(["id", "type", "prompt_version", "email", "draft", "rating", "reason"])
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            email = json.loads(line)
+            reply = draft(client, email)
+            out.writerow(
+                [email["id"], email["type"], PROMPT_VERSION, email["email"], reply, "", ""]
+            )
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])
+```
+
+The input is one email a line, with the claim facts from the ClaimsHub export. Three
+fictional examples come in the zip:
+
+```json title="demos-and-pocs/emails_sample.jsonl" wrap=false
+{"id": "E001", "type": "status update", "email": "Hi, I reported the leak under my kitchen sink two weeks ago and haven't heard anything. Is someone coming to look at it?", "claim": {"claim": "HC-20417", "status": "loss adjuster visit booked", "visit": "Thursday 10 December, morning", "handler": "Sam Okafor"}}
+{"id": "E002", "type": "payment query", "email": "When will I get the money for the ceiling repair? The builder wants paying.", "claim": {"claim": "HC-20388", "status": "settlement agreed", "amount": "2,140.00", "payment": "not yet released", "handler": "Sam Okafor"}}
+{"id": "E003", "type": "document request", "email": "You asked for photos. I've attached them, is there anything else you need?", "claim": {"claim": "HC-20452", "status": "waiting for documents", "still_needed": "repair estimate", "handler": "Sam Okafor"}}
+```
+
+```sh
+uv run --env-file ../.env draft_replies.py emails_sample.jsonl > rating_sheet.csv
+```
+
+Expect output of this shape:
+
+```txt wrap=false
+id,type,prompt_version,email,draft,rating,reason
+E001,status update,v3,"Hi, I reported the leak…","<draft text>",,
+E002,payment query,v3,When will I get the money…,"<draft text>",,
+E003,document request,v3,"You asked for photos…","<draft text>",,
+```
+
+<Callout type="note" title="Not run against the API">
+`draft_replies.py` was type-checked and run against a local mock of the Messages API,
+which returns placeholder text. Run it on the sample first and read every draft
+before handing the sheet to anyone.
+</Callout>
+
+Three rules keep the answer honest:
+
+- **Sample at random, by type.** Ask for an export of past emails and draw the 200
+  at random within each type. Don't let anyone pick "good examples", including you.
+- **Tune on different emails from the ones you rate.** Adjust the prompt on 20 to 30
+  emails you then set aside. Tuning on the rated set measures how well you fit those
+  emails, not how well it works.
+- **Freeze the prompt before rating starts.** The sheet records the version, and the
+  report refuses to mix versions.
+
+The emails are real customer data. Handle them as the
+[PII lesson](/security/data-and-compliance/handling-pii/) describes, under the
+data-processing terms the customer has signed, before the first one leaves their
+systems.
+
+## Presenting results
+
+Handlers rate the sheet in a spreadsheet. Here is a sample of what they might send
+back, generated so the report has something to show:
+
+```sh
+uv run simulate_ratings.py
+```
+
+```txt
+wrote ratings.csv: 200 rows (simulated)
+```
+
+The report gives each type an interval and a verdict, and lists why drafts failed:
+
+```python title="demos-and-pocs/poc_report.py"
+"""Report a PoC's ratings by email type, with intervals and a verdict for each.
+
+  uv run poc_report.py ratings.csv 0.70
+A draft counts as usable if a handler sent it as is or with light edits. The verdict
+uses the 95% interval, not the point estimate: "can't tell" is an honest answer, and
+the report says how many more emails would settle it.
+"""
+
+import csv
+import math
+import sys
+from collections import Counter, defaultdict
+
+from margin import n_for_margin
+
+USABLE = {"as is", "light edit"}
+
+
+def wilson(hits: int, n: int, z: float = 1.96) -> tuple[float, float]:
+    p = hits / n
+    centre = (p + z * z / (2 * n)) / (1 + z * z / n)
+    half = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / (1 + z * z / n)
+    return centre - half, centre + half
+
+
+def verdict(hits: int, n: int, target: float) -> str:
+    low, high = wilson(hits, n)
+    if low >= target:
+        return "meets target"
+    if high < target:
+        return "below target"
+    rate = hits / n
+    if rate == target:
+        return "can't tell"
+    more = max(1, n_for_margin(rate, abs(rate - target)) - n)
+    return f"can't tell: about {more:,} more"
+
+
+def main(path: str, target: float) -> None:
+    with open(path, encoding="utf-8", newline="") as f:
+        rows = list(csv.DictReader(f))
+    versions = sorted({r["prompt_version"] for r in rows})
+    if len(versions) > 1:
+        raise SystemExit(f"ratings from prompt versions {', '.join(versions)}: report each alone")
+    by_type: dict[str, list[bool]] = defaultdict(list)
+    for r in rows:
+        by_type[r["type"]].append(r["rating"] in USABLE)
+    by_type = dict(sorted(by_type.items(), key=lambda item: -len(item[1])))
+    by_type["all"] = [r["rating"] in USABLE for r in rows]
+
+    print(f"{len(rows)} rated drafts, prompt {versions[0]}, target {target:.0%} usable\n")
+    print(f"{'type':<18}{'n':>4}{'usable':>9}   {'95% CI':<17}verdict")
+    for kind, marks in by_type.items():
+        hits, n = sum(marks), len(marks)
+        low, high = wilson(hits, n)
+        ci = f"{low:.0%} to {high:.0%}"
+        print(f"{kind:<18}{n:>4}{hits / n:>9.1%}   {ci:<17}{verdict(hits, n, target)}")
+
+    reasons = Counter(r["reason"] for r in rows if r["reason"])
+    print(f"\nwhy drafts needed heavy edits or were discarded ({sum(reasons.values())}):")
+    for reason, count in reasons.most_common():
+        print(f"  {reason:<20}{count:>3}")
+    invented = Counter(r["type"] for r in rows if r["reason"] == "invented fact")
+    if invented:
+        where = ", ".join(f"{kind} {count}" for kind, count in invented.most_common())
+        print(f"\ninvented facts: {sum(invented.values())} ({where})")
+        print("show each one in the results, with the email and the draft")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1], float(sys.argv[2]))
+```
+
+It uses `margin.py`, which you'll use again to plan:
+
+```python title="demos-and-pocs/margin.py"
+"""How many rated examples you need for a given margin of error on a proportion.
+
+  uv run margin.py 0.75 0.08
+Expected rate, then the margin you want (0.08 is plus or minus 8 points). Uses the
+normal approximation, which is close enough for planning above about 30 examples.
+"""
+
+import math
+import sys
+
+Z = 1.96  # 95% confidence
+
+
+def n_for_margin(rate: float, margin: float) -> int:
+    return math.ceil(Z * Z * rate * (1 - rate) / (margin * margin))
+
+
+def main(rate: float, margin: float) -> None:
+    print(f"{n_for_margin(rate, margin)} per group for ±{margin * 100:g} points at {rate:.0%}\n")
+    print(f"{'margin':<12}per group")
+    for m in (0.05, 0.08, 0.10, 0.15):
+        print(f"{f'±{m * 100:g} points':<12}{n_for_margin(rate, m):>9}")
+
+
+if __name__ == "__main__":
+    main(float(sys.argv[1]), float(sys.argv[2]))
+```
+
+```sh
+uv run poc_report.py ratings.csv 0.70
+```
+
+Simulated data:
+
+```txt
+200 rated drafts, prompt v3, target 70% usable
+
+type                 n   usable   95% CI           verdict
+status update       70    85.7%   76% to 92%       meets target
+document request    50    74.0%   60% to 84%       can't tell: about 412 more
+payment query       40    67.5%   52% to 80%       can't tell: about 1,309 more
+complaint           25    40.0%   23% to 59%       below target
+new information     15    80.0%   55% to 93%       can't tell: about 47 more
+all                200    73.0%   66% to 79%       can't tell: about 642 more
+
+why drafts needed heavy edits or were discarded (54):
+  wrong tone           20
+  missing detail       20
+  wrong claim status   10
+  invented fact         4
+
+invented facts: 4 (payment query 3, complaint 1)
+show each one in the results, with the email and the draft
+```
+
+Read it the way you'll present it:
+
+- **Status updates clear the bar.** Even the low end of the interval is above 70%.
+  That's the pilot's starting point.
+- **Complaints don't.** Even the high end is below 70%, and the main reason is tone.
+  Recommend handlers keep writing these; it's a useful result, not a failure.
+- **"Can't tell" is an answer.** Document requests look good at 74%, but 50 emails
+  can't separate 74% from 70%. Payment queries sit so close to the target that it
+  would take about 1,300 more emails to settle it. Don't chase that: ask the sponsor
+  whether "about 70%" is good enough, or include them in the pilot as a measured
+  trial.
+- **The average hides all of this.** 73% overall would have sent complaints into the
+  pilot.
+- **Invented facts get shown, one by one.** Three of the four are payment queries, the
+  type where a wrong date costs trust. Show the email and the draft, say what you'll
+  change, and say how the pilot will check for it.
+
+Present in that order: the question, the answer per type, the failures with
+examples, what you'd do next. Put the limits on the same page as the results: 200
+emails from one quarter, two raters, ratings of drafts rather than outcomes. A
+sponsor who finds a limit you didn't mention stops trusting the rest.
+
+<Callout type="in-the-field" title="Put real replies in the rating sheet">
+Mix 10% of the replies handlers actually sent into the sheet, unlabelled. If raters
+mark a quarter of their own team's replies as heavy edits, the bar is stricter than
+anyone thought, and you'll want to know before you report that drafts fall short.
+</Callout>
+
+<Callout type="interview-angle">
+  For "how do you run a PoC?", say: agree the question, the threshold, and the
+  decision each answer leads to before building; use the customer's real data,
+  sampled at random; tune and rate on different sets with a frozen prompt; report by
+  segment with intervals, treat "can't tell" as an answer, and show the failures.
+</Callout>
+
+<Exercise title="Plan a two-week PoC" minutes={40}>
+Priya, head of motor claims, wants a PoC before she asks for budget. Write the PoC
+question, the sample size, and a day-by-day plan for her two weeks.
+
+```txt title="motor_poc_brief.txt"
+From Priya (head of motor claims), after the home claims proposal:
+
+Before I ask for budget, I want to know whether drafted replies would work for motor
+emails. You have two weeks, Monday 4 January to Friday 15 January.
+
+Our email types, per week:
+  repair status          180
+  hire car               120
+  total loss valuation    60
+  injury                  20   (legal says injury replies use a solicitor-approved
+                                template, so leave these out)
+
+Marcus can ask IT for an export of past emails with the replies we sent. IT takes
+three working days. Claim facts come from ClaimsHub, the same export as home claims.
+
+Three of Marcus's handlers can each give you an hour a day. Sam says rating a draft
+takes about three minutes.
+
+My bar: drafts we'd send as is or with light edits, for at least 70% of emails. I'd
+fund a pilot for any type that clears it.
+
+One more thing. Last year a vendor showed us a demo that "worked perfectly" on five
+emails they picked. It fell over on real ones. Marcus remembers.
+```
+
+  <div slot="hint">
+
+  Size the sample for each type, then check it against the rating time:
+
+  ```sh
+  uv run margin.py 0.75 0.08
+  ```
+
+  Three handlers at an hour a day and three minutes a rating is 60 ratings a day. And
+  the export takes three days: when does it need to be asked for?
+
+  </div>
+
+  <div slot="solution">
+
+  **The question.** "Can Claude draft first replies that motor handlers would send as
+  is or with light edits, for at least 70% of repair status, hire car, and total
+  loss emails, judged by three of Marcus's handlers on a random sample of past
+  emails? For each type that clears it, Priya funds a pilot." Injury is out, as
+  legal asked.
+
+  **The sample.** `margin.py` gives 113 emails per type for ±8 points at an expected
+  75%, so about 120 per type and 360 in all. At 60 ratings a day, that's six days of
+  rating. Add 10% real replies as a control (36 more) if there's room.
+
+  ```txt
+  113 per group for ±8 points at 75%
+
+  margin      per group
+  ±5 points         289
+  ±8 points         113
+  ±10 points         73
+  ±15 points         33
+  ```
+
+  **The plan.** Six rating days plus building plus reporting doesn't fit in ten days
+  if the export arrives on day 3, so ask Marcus to request it before the PoC starts.
+
+  | Day | Work |
+  | --- | --- |
+  | Before 4 Jan | Marcus requests the export; agree the question and the rating scale with Priya in writing |
+  | Mon 4 | Export arrives. Draw 120 per type at random, and a separate 30 for tuning |
+  | Tue 5 | Adapt the home claims prompt on the tuning set; freeze it at the end of the day |
+  | Wed 6 | Generate drafts; brief the raters on the scale with five worked examples |
+  | Thu 7 to Thu 14 | Rating, 60 a day (six days); check progress and agreement daily |
+  | Fri 15 | Run the report; present the answer per type, the failures, and the limits |
+
+  **The vendor demo.** Say on day one how this differs: emails drawn at random, the
+  results for every type, and the failures shown with examples. Then do it.
+
+  If the export can't come early, cut the sample, not the rigour: 73 per type gives
+  ±10 points and saves two days of rating. Say so in the question.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- A demo shows what could be; a PoC answers a stated question on real data and ends
+  in a decision.
+- Write the question with its threshold, scope, data, and the decision each answer
+  leads to, and agree it before building.
+- Build a script, not a product: real data sampled at random, tuning and rating on
+  separate sets, a frozen prompt.
+- Report by segment with intervals; "can't tell" is a result, and an average can hide
+  a segment that fails.
+- Show failures with examples and state the limits next to the results.
+</KeyTakeaways>

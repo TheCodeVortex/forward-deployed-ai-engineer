@@ -1,0 +1,58 @@
+---
+/** Mobile menu footer: the primary nav (hidden in the header on small screens) and the theme toggle. */
+import ThemeSelect from './ThemeSelect.astro';
+import { getNavLinks } from '~/lib/curriculum';
+
+const navLinks = await getNavLinks();
+---
+
+<div class="mobile-footer">
+  <nav aria-label="Site">
+    <ul>
+      {navLinks.map((link) => (
+        <li>
+          <a href={link.href}>{link.label}</a>
+        </li>
+      ))}
+    </ul>
+  </nav>
+  <div class="prefs">
+    <span>Theme</span>
+    <ThemeSelect />
+  </div>
+</div>
+
+<style>
+  .mobile-footer {
+    border-top: 1px solid var(--fp-border);
+    padding-block: 0.75rem;
+    display: grid;
+    gap: 0.75rem;
+  }
+  ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    display: grid;
+    gap: 0.125rem;
+  }
+  a {
+    display: block;
+    padding: 0.5rem;
+    border-radius: var(--fp-radius-sm);
+    color: var(--fp-text-strong);
+    font-weight: 500;
+    text-decoration: none;
+  }
+  a:hover {
+    background: var(--fp-surface-2);
+  }
+  .prefs {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-inline: 0.5rem;
+    color: var(--fp-text-muted);
+    font-size: var(--fp-text-sm);
+  }
+</style>

@@ -1,0 +1,33 @@
+questions:
+  - prompt: Romanian requests are recommended for approval 6.9 points less often than English ones, with a 95% interval from -14.0 to +0.7. What should the review say?
+    options:
+      - The model is fair to Romanian requests
+      - The model is biased against Romanian requests
+      - There isn't enough data to tell yet, so keep monitoring and check other measures such as the review rate
+      - The test is broken because intervals can't cross zero
+    answer: 2
+    explanation: An interval that crosses zero means the data can't tell a real gap from chance. That's neither fair nor unfair. The review rate showed a clear gap for the same group.
+  - prompt: Staff agree with the model's recommendation 97% of the time. What does that tell you about human oversight?
+    options:
+      - Nothing on its own, because a good model and a rubber stamp both produce high agreement, so seeded audit cases are needed
+      - Oversight works, because staff and the model agree
+      - Oversight is failing, because agreement should be below 80%
+      - The model is 97% accurate
+    answer: 0
+    explanation: Seeded cases with a known-wrong recommendation tell the two apart. In the pilot, staff caught only 21 of 40, which is automation bias.
+  - prompt: Why does the counterfactual test send each request in fluent and in plainer English with small mistakes?
+    options:
+      - To test the model's spelling correction
+      - To make the test cheaper
+      - Because the EU AI Act requires two styles
+      - Because writing style is a proxy for language background, disability, and more, and a model that rewards fluency penalises those customers
+    answer: 3
+    explanation: The facts are identical, so any change in the recommendation comes from the style. That's unequal treatment even if no protected attribute appears.
+  - prompt: Which disclosure is best for staff using the refund triage assistant?
+    options:
+      - A paragraph about AI in the staff handbook
+      - '"AI recommendation" next to each suggestion, with its one-line reason'
+      - '"AI-powered fair decisions" on the login page'
+      - No disclosure, since staff make the final decision
+    answer: 1
+    explanation: Disclosure works where the decision happens, and the reason lets staff check the recommendation against the policy. "Fair decisions" is a claim you'd have to prove.

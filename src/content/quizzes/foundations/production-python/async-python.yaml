@@ -1,0 +1,36 @@
+questions:
+  - prompt: An async function calls `requests.get(url)` (a blocking library) inside a loop of 50 tasks. What happens?
+    options:
+      - The 50 requests run concurrently
+      - Each call blocks the event loop, so the tasks effectively run one at a time
+      - Python raises an error
+      - requests switches to async mode automatically
+    answer: 1
+    explanation: Blocking calls never hand control back to the loop. Use an async client like httpx.AsyncClient, or move the call to a thread with asyncio.to_thread.
+
+  - prompt: You process 500 documents and want every result you can get, even if a few fail. Which should you use?
+    options:
+      - asyncio.TaskGroup
+      - asyncio.gather with return_exceptions=True, then check each result
+      - A for loop with await
+      - asyncio.timeout
+    answer: 1
+    explanation: A TaskGroup cancels everything when one task fails. gather with return_exceptions=True collects successes and failures side by side.
+
+  - prompt: Your code catches CancelledError, logs it, and returns normally. What breaks?
+    options:
+      - Nothing
+      - Timeouts and shutdown, because the task no longer stops when it's cancelled
+      - Only logging
+      - The semaphore
+    answer: 1
+    explanation: Cancellation is how asyncio.timeout and shutdown stop tasks. If you catch CancelledError, re-raise it after logging.
+
+  - prompt: A bulk job sends 500 requests at once and gets throttled. What's the simplest fix?
+    options:
+      - Create a new HTTP client per request
+      - Cap the requests in flight with an asyncio.Semaphore
+      - Add time.sleep(1) between requests
+      - Use threads instead of async
+    answer: 1
+    explanation: A semaphore limits how many requests run at once while keeping the rest of the code unchanged. time.sleep would block the whole event loop.

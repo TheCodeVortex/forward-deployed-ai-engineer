@@ -1,0 +1,33 @@
+questions:
+  - prompt: Why bucket the support assistant's flags by tenant rather than by request?
+    options:
+      - Tenants are easier to hash
+      - One customer's whole team, and each conversation, then gets the same prompt and model
+      - Per-request bucketing costs more API calls
+      - Flags can't see request IDs
+    answer: 1
+    explanation: Per-request bucketing would switch versions mid-conversation and give the same customer different behaviour on each request. The unit is whatever must see consistent behaviour.
+  - prompt: A flag goes from 10% to 25%. What happens to the tenants who were already on it?
+    options:
+      - They are reshuffled, and about 10% of them stay on
+      - They move back to stable until the next deploy
+      - They stay on, because each tenant's bucket for a flag never changes
+      - It depends on the time of day
+    answer: 2
+    explanation: The bucket is a hash of the flag name and the tenant ID, so raising the percentage only adds tenants. Nobody flips back and forth between versions.
+  - prompt: "The canary's thumbs-down rate is 14.3% against stable's 9.1%, with 84 rated answers and z = 1.5. What does the check do?"
+    options:
+      - Treats it as within chance, so thumbs down doesn't block the step, and watches it at the next step
+      - Rolls back at once
+      - Holds forever
+      - Ignores feedback entirely
+    answer: 0
+    explanation: Feedback is sparse, so a gap that size on 84 ratings is within what chance produces. Above the threshold, a worse feedback score holds the rollout for a person to read examples. It never rolls back on its own.
+  - prompt: "An A/B test shows v4 resolving +1.9 points more, with a 95% interval from -0.6 to +4.3. What's the right conclusion?"
+    options:
+      - Ship v4, because it's better
+      - Keep v3, because v4 is worse
+      - The test is broken, because the interval is too wide
+      - Not settled. Run to the sample size decided in advance, or stop and keep the cheaper version
+    answer: 3
+    explanation: The interval includes zero, so the data is consistent with no lift at all. Decide the sample size and stopping rule before the test; stopping when it looks good inflates false wins.

@@ -1,0 +1,33 @@
+questions:
+  - prompt: Which way of stating an option helps a sponsor decide?
+    options:
+      - '"Haiku has lower accuracy on our eval."'
+      - '"Haiku scores 61% versus 78%, p < 0.05."'
+      - '"Haiku would cost about $1,500 a year less, and handlers would spend about 1,000 more hours a year rewriting drafts."'
+      - '"Haiku is the smallest model."'
+    answer: 2
+    explanation: Consequences in the sponsor's units, dollars and hours, let them weigh the choice. Accuracy figures and model sizes leave the translation to them.
+  - prompt: Two models score 78 and 75 out of 100 on a 200-email eval, and the test can't tell them apart. How do you say it?
+    options:
+      - '"Our test can''t tell these two apart; settling it would take about 3,100 emails per model."'
+      - '"The first model is 3 points better."'
+      - '"The result is not statistically significant at the 5% level."'
+      - Leave the quality comparison out
+    answer: 0
+    explanation: Say what the evidence can and can't separate, in plain words, and what it would cost to know. Then the sponsor can decide whether knowing is worth it.
+  - prompt: What's the most useful part of a decision record later on?
+    options:
+      - The list of attendees
+      - The date
+      - The length of the discussion
+      - What would change the decision, so anyone can check whether that condition is met
+    answer: 3
+    explanation: Without it, the decision gets reopened every time someone new asks why. With it, a later debate becomes a check against a stated condition.
+  - prompt: The cheapest total cost favours one model, but only because of a quality gap the eval can't confirm. The API saving of another model is certain. What do you do?
+    options:
+      - Recommend the cheapest total, since that's what the numbers say
+      - Separate what's certain from what rests on noise, recommend, and say how you'll monitor quality after the switch
+      - Present all three options without a recommendation
+      - Run evals until one model is clearly ahead, whatever it costs
+    answer: 1
+    explanation: A total built on an unconfirmed difference isn't a firm answer. State the certain saving, the uncertain quality, your recommendation, and the check that would make you change course.

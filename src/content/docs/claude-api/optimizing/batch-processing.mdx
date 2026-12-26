@@ -1,0 +1,518 @@
+---
+title: Batch processing
+description: Run large volumes of requests through the Message Batches API at half price, collect the results, and handle the failures, with a pipeline you can stop and resume.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 45
+prerequisites:
+  - claude-api/tool-use/structured-outputs
+  - claude-api/optimizing/prompt-caching
+objectives:
+  - Decide when batch processing fits a workload
+  - Submit a batch and collect its results
+  - Handle failed, refused, and expired items with retries
+  - Build a batch pipeline that survives restarts
+tags: [claude-api, batch, cost]
+lastUpdated: 2026-12-25
+lastVerified: 2026-12-25
+sources:
+  - label: Batch processing (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/batch-processing
+  - label: Pricing (Claude docs)
+    url: https://platform.claude.com/docs/en/about-claude/pricing
+sidebar:
+  order: 2
+---
+
+import {
+  Callout,
+  Exercise,
+  KeyTakeaways,
+  Quiz,
+  Term,
+} from '~/components/mdx';
+
+Plenty of AI work has no one waiting for it: labelling last year's tickets, summarizing
+a document archive, scoring an eval set, enriching a product catalog overnight. For that
+work, <Term id="batch-processing" /> is the obvious choice. You submit up to 100,000
+requests at once, the API processes them in the background, usually within an hour and
+always within 24, and **every token costs half price**.
+
+## When results can wait
+
+Use a batch when all of these are true:
+
+- **No user is waiting.** Results within an hour (or a day) are fine.
+- **The requests are independent.** Each one can run without the others' answers. A
+  multi-step agent loop doesn't fit; a thousand separate classifications do.
+- **The volume is worth it.** Below a few hundred requests, the savings rarely justify
+  the extra code.
+
+Batches stack with <Term id="prompt-caching" />, so a large shared system prompt is
+cheaper still. Batch prices for the current models, per million tokens:
+
+| Model | Batch input | Batch output |
+| --- | --- | --- |
+| Claude Opus 5.6 | $2.00 | $10.00 |
+| Claude Sonnet 5.6 | $1.00 | $5.00 |
+| Claude Haiku 5.5 (up to 100K tokens) | $0.05 | $0.25 |
+
+What you give up: streaming, fast mode, and server-side fallbacks aren't available in a
+batch. On Claude Opus 5.6 and Sonnet 5.6, a batched request is limited to 128,000 output
+tokens. And batch processing isn't eligible for zero data retention, which matters for
+some customers.
+
+## Creating a batch
+
+A batch is a list of requests. Each has a `custom_id` that you choose (1 to 64 letters,
+digits, `-`, or `_`) and the normal Messages API `params`.
+
+```python title="submit.py"
+"""Submit a batch of ticket classifications. Writes the batch ID to batch_id.txt.
+
+Usage: python submit.py tickets.jsonl
+"""
+
+import json
+import sys
+from pathlib import Path
+from typing import Literal
+
+import anthropic
+from anthropic import transform_schema
+from anthropic.types.messages.batch_create_params import Request
+from pydantic import BaseModel
+
+
+class Label(BaseModel):
+    category: Literal["delivery", "damaged_item", "billing", "returns", "account", "other"]
+    urgent: bool
+
+
+SYSTEM = (
+    "Classify the customer's support ticket. Categories: delivery (where is it, missed or "
+    "late delivery), damaged_item, billing (charges, refunds, discount codes), returns "
+    "(returning or cancelling), account (login, details), other. urgent is true only for "
+    "safety problems, a customer who says they'll leave, or money taken in error."
+)
+
+
+def request(ticket: dict[str, str]) -> Request:
+    return {
+        "custom_id": ticket["id"],  # 1-64 letters, digits, - or _; used to match results
+        "params": {
+            "model": "claude-opus-5-6",
+            "max_tokens": 1000,
+            "system": SYSTEM,
+            "messages": [{"role": "user", "content": f"<ticket>{ticket['text']}</ticket>"}],
+            "output_config": {"format": {"type": "json_schema", "schema": transform_schema(Label)}},
+        },
+    }
+
+
+def main() -> None:
+    lines = Path(sys.argv[1]).read_text(encoding="utf-8").splitlines()
+    tickets = [json.loads(line) for line in lines if line.strip()]
+    client = anthropic.Anthropic()
+    batch = client.messages.batches.create(requests=[request(t) for t in tickets])
+    Path("batch_id.txt").write_text(batch.id, encoding="utf-8")
+    print(f"submitted {batch.id} with {len(tickets)} requests, status {batch.processing_status}")
+
+
+if __name__ == "__main__":
+    main()
+```
+
+There's no `parse()` in a batch, so the script builds the JSON schema with the SDK's
+`transform_schema`, the same transformation `parse()` does, and validates the answers
+when it collects them.
+
+## Polling and collecting results
+
+The batch starts `in_progress` and moves to `ended` when every request has finished.
+Poll it every minute or so; there's no benefit to polling faster. Then stream the
+results:
+
+```python title="collect.py"
+"""Wait for a batch to finish, then save the results and list what needs a retry.
+
+Usage: python collect.py   (reads batch_id.txt; set POLL_SECONDS to change the interval)
+Needs submit.py, for the Label model, in the same folder.
+"""
+
+import json
+import os
+import time
+from pathlib import Path
+
+import anthropic
+from pydantic import ValidationError
+
+from submit import Label
+
+POLL_SECONDS = float(os.environ.get("POLL_SECONDS", "60"))
+
+client = anthropic.Anthropic()
+batch_id = Path("batch_id.txt").read_text(encoding="utf-8").strip()
+
+while (batch := client.messages.batches.retrieve(batch_id)).processing_status != "ended":
+    counts = batch.request_counts
+    print(f"{batch.processing_status}: {counts.processing} still processing")
+    time.sleep(POLL_SECONDS)
+
+labels: dict[str, dict[str, object]] = {}
+retry: list[str] = []
+fix: list[str] = []
+for item in client.messages.batches.results(batch_id):  # streamed, in any order
+    result = item.result
+    if result.type == "succeeded":
+        message = result.message
+        text = next((block.text for block in message.content if block.type == "text"), "")
+        try:
+            if message.stop_reason != "end_turn":  # refusal, max_tokens, schema_enforcement_failed
+                raise ValueError(message.stop_reason)
+            labels[item.custom_id] = Label.model_validate_json(text).model_dump()
+        except ValueError, ValidationError:
+            retry.append(item.custom_id)
+    elif result.type == "errored" and result.error.error.type == "invalid_request_error":
+        fix.append(item.custom_id)  # the request itself is wrong; fix it before resending
+    else:
+        retry.append(item.custom_id)  # server errors, expired, canceled: safe to resend
+
+Path("labels.json").write_text(json.dumps(labels, indent=2), encoding="utf-8")
+print(f"ended: {len(labels)} labelled, {len(retry)} to retry, {len(fix)} to fix")
+if retry or fix:
+    Path("retry.json").write_text(json.dumps({"retry": retry, "fix": fix}), encoding="utf-8")
+```
+
+Three things to get right:
+
+- **Match by `custom_id`, never by position.** Results come back in any order.
+- **A "succeeded" result isn't always an answer.** It means the request ran. Check the
+  `stop_reason` as you would for a normal request: a `refusal` or `max_tokens` result
+  succeeded, but you can't use it.
+- **Sort failures into two groups.** An `invalid_request_error` means the request
+  itself is wrong, so resending it fails again; fix it first. Server errors and
+  `expired` or `canceled` items can be resent as they are.
+
+In TypeScript, the same flow fits in one file:
+
+```ts title="batch.ts"
+// Submit a batch of ticket classifications, wait for it, and collect the results.
+import Anthropic from "@anthropic-ai/sdk";
+import { readFileSync } from "node:fs";
+import { setTimeout as sleep } from "node:timers/promises";
+
+const POLL_MS = Number(process.env.POLL_SECONDS ?? "60") * 1000;
+const SYSTEM =
+  "Classify the customer's support ticket. Categories: delivery, damaged_item, billing, " +
+  "returns, account, other. urgent is true only for safety problems, a customer who says " +
+  "they'll leave, or money taken in error.";
+const schema = {
+  type: "object",
+  properties: {
+    category: {
+      type: "string",
+      enum: ["delivery", "damaged_item", "billing", "returns", "account", "other"],
+    },
+    urgent: { type: "boolean" },
+  },
+  required: ["category", "urgent"],
+  additionalProperties: false,
+};
+
+type Ticket = { id: string; text: string };
+const tickets: Ticket[] = readFileSync("tickets.jsonl", "utf8")
+  .split("\n")
+  .filter((line) => line.trim())
+  .map((line) => JSON.parse(line) as Ticket);
+
+const client = new Anthropic();
+const batch = await client.messages.batches.create({
+  requests: tickets.map((ticket) => ({
+    custom_id: ticket.id,
+    params: {
+      model: "claude-opus-5-6",
+      max_tokens: 1000,
+      system: SYSTEM,
+      messages: [{ role: "user", content: `<ticket>${ticket.text}</ticket>` }],
+      output_config: { format: { type: "json_schema", schema } },
+    },
+  })),
+});
+console.log(`submitted ${batch.id}`);
+
+let status = batch;
+while (status.processing_status !== "ended") {
+  await sleep(POLL_MS);
+  status = await client.messages.batches.retrieve(batch.id);
+}
+
+const labels: Record<string, unknown> = {};
+const retry: string[] = [];
+for await (const item of await client.messages.batches.results(batch.id)) {
+  const result = item.result;
+  if (result.type === "succeeded" && result.message.stop_reason === "end_turn") {
+    const text = result.message.content.find((block) => block.type === "text");
+    if (text?.type === "text") labels[item.custom_id] = JSON.parse(text.text);
+  } else {
+    retry.push(item.custom_id);
+  }
+}
+console.log(`${Object.keys(labels).length} labelled, ${retry.length} to retry`);
+```
+
+## Errors, limits, and partial failures
+
+| Limit | Value |
+| --- | --- |
+| Requests per batch | 100,000, or 256 MB, whichever comes first |
+| Processing time | Most within an hour; a request not finished in 24 hours expires |
+| Results available | 29 days after the batch was created |
+| Scope | Batches belong to the workspace that created them |
+
+Plan for partial failure from the start. In a batch of 10,000, a handful of items can
+expire on a busy day or come back with an error, and your pipeline should finish with a
+clear list of what still needs work, not crash or silently drop them.
+
+Batches can go slightly over a workspace's spend limit, because requests run
+concurrently. If a customer has a hard budget, size the batch to stay well inside it.
+
+<Callout type="tip">
+  Before you send 10,000 requests, send 20 as a normal (non-batch) run and read every
+  answer. A prompt bug in a batch costs you the whole batch and a day of waiting; in a
+  20-request test it costs a few cents and a minute.
+</Callout>
+
+<Callout type="in-the-field">
+  Backfills are a great first deliverable. A customer with three years of unlabelled
+  tickets gets them all categorized overnight for the cost of a team lunch, their
+  analysts get a dashboard they've wanted for years, and you get a labelled dataset to
+  build evals for the real-time assistant.
+</Callout>
+
+<Callout type="interview-angle">
+  "You need to classify 2 million documents. How?" Talk about the whole pipeline: a
+  small synchronous test to check the prompt, batches of 100,000 or fewer, a shared
+  cached system prompt with the 1-hour TTL, structured outputs, results matched by ID, a
+  retry round for transient failures, a review queue for the rest, a cost estimate
+  before you start, and a sample of results checked by a person at the end.
+</Callout>
+
+<Exercise title="Classify 10,000 tickets in a batch" minutes={50}>
+  A support team exported 10,000 tickets as JSON Lines (`{"id": ..., "text": ...}`) and
+  wants each one labelled with a category and an urgency flag, delivered as a CSV.
+  Build the pipeline:
+
+  1. Split the tickets into batches (10,000 per batch is fine here, but your code should
+     handle more).
+  2. Put the team's labelling guide in a cached system prompt.
+  3. Collect the results, validate each against a schema, and retry the transient
+     failures once in a new batch.
+  4. Make it resumable: if the script stops after submitting, running it again must pick
+     up the same batches instead of paying for new ones.
+  5. Write `labels.csv`, marking tickets that still failed as "needs review", and print
+     the total cost from the usage fields.
+
+  <div slot="hint">
+    Save the batch IDs to a state file *immediately* after creating the batches, before
+    you start polling. That's the moment a crash would otherwise cost you money. And use
+    the 1-hour cache: a batch can take longer than 5 minutes, so the default cache can
+    expire partway through.
+  </div>
+
+  <div slot="solution">
+
+  ```python title="classify_tickets.py"
+  """Classify a large ticket export with the Batches API: resumable, with one retry round.
+
+  Usage: python classify_tickets.py tickets.jsonl labels.csv
+  State is kept in batch_state.json, so you can stop the script and run it again later.
+  """
+
+  import csv
+  import json
+  import os
+  import sys
+  import time
+  from pathlib import Path
+  from typing import Literal
+
+  import anthropic
+  from anthropic import transform_schema
+  from anthropic.types.messages.batch_create_params import Request
+  from pydantic import BaseModel, ValidationError
+
+  MODEL = "claude-opus-5-6"
+  MAX_PER_BATCH = 10_000  # well under the 100,000-request and 256 MB limits
+  POLL_SECONDS = float(os.environ.get("POLL_SECONDS", "60"))
+  STATE_FILE = Path("batch_state.json")
+  # Batch prices for Claude Opus 5.6, $ per million tokens: half the standard rates.
+  INPUT, CACHE_WRITE_1H, CACHE_READ, OUTPUT = 2.00, 4.00, 0.10, 10.00
+
+
+  class Label(BaseModel):
+      category: Literal["delivery", "damaged_item", "billing", "returns", "account", "other"]
+      urgent: bool
+
+
+  class Usage(BaseModel):
+      input: int = 0
+      cache_write: int = 0
+      cache_read: int = 0
+      output: int = 0
+
+      def cost(self) -> float:
+          return (
+              self.input * INPUT
+              + self.cache_write * CACHE_WRITE_1H
+              + self.cache_read * CACHE_READ
+              + self.output * OUTPUT
+          ) / 1_000_000
+
+
+  class State(BaseModel):
+      round: int = 0
+      batches: list[str] = []  # submitted but not yet collected
+      labels: dict[str, Label] = {}
+      invalid: list[str] = []  # requests the API rejected: fix these, don't resend
+      usage: Usage = Usage()
+
+      def save(self) -> None:
+          STATE_FILE.write_text(self.model_dump_json(), encoding="utf-8")
+
+
+  GUIDE = Path("category_guide.md")  # the team's labelling guide, with examples
+  SYSTEM = GUIDE.read_text(encoding="utf-8") if GUIDE.exists() else "Classify the ticket."
+
+
+  def request(ticket_id: str, text: str) -> Request:
+      return {
+          "custom_id": ticket_id,
+          "params": {
+              "model": MODEL,
+              "max_tokens": 1000,
+              # Batches can take over 5 minutes, so the 1-hour cache keeps the guide warm.
+              "system": [
+                  {
+                      "type": "text",
+                      "text": SYSTEM,
+                      "cache_control": {"type": "ephemeral", "ttl": "1h"},
+                  }
+              ],
+              "messages": [{"role": "user", "content": f"<ticket>{text}</ticket>"}],
+              "output_config": {"format": {"type": "json_schema", "schema": transform_schema(Label)}},
+          },
+      }
+
+
+  def submit(client: anthropic.Anthropic, tickets: dict[str, str], ids: list[str]) -> list[str]:
+      batch_ids = []
+      for start in range(0, len(ids), MAX_PER_BATCH):
+          chunk = ids[start : start + MAX_PER_BATCH]
+          batch = client.messages.batches.create(requests=[request(i, tickets[i]) for i in chunk])
+          print(f"submitted {batch.id} ({len(chunk)} tickets)")
+          batch_ids.append(batch.id)
+      return batch_ids
+
+
+  def wait(client: anthropic.Anthropic, batch_ids: list[str]) -> None:
+      for batch_id in batch_ids:
+          while client.messages.batches.retrieve(batch_id).processing_status != "ended":
+              time.sleep(POLL_SECONDS)
+
+
+  def collect(client: anthropic.Anthropic, state: State) -> int:
+      """Store labels and usage in the state; return how many tickets need another try."""
+      retry = 0
+      for batch_id in state.batches:
+          for item in client.messages.batches.results(batch_id):
+              result = item.result
+              if result.type == "errored" and result.error.error.type == "invalid_request_error":
+                  state.invalid.append(item.custom_id)
+                  continue
+              if result.type != "succeeded":  # server error, expired, or canceled
+                  retry += 1
+                  continue
+              message, u = result.message, result.message.usage
+              state.usage.input += u.input_tokens
+              state.usage.cache_write += u.cache_creation_input_tokens or 0
+              state.usage.cache_read += u.cache_read_input_tokens or 0
+              state.usage.output += u.output_tokens
+              text = next((b.text for b in message.content if b.type == "text"), "")
+              try:
+                  if message.stop_reason != "end_turn":
+                      raise ValueError(message.stop_reason)
+                  state.labels[item.custom_id] = Label.model_validate_json(text)
+              except ValueError, ValidationError:
+                  retry += 1
+      return retry
+
+
+  def main() -> None:
+      lines = Path(sys.argv[1]).read_text(encoding="utf-8").splitlines()
+      tickets = {t["id"]: t["text"] for t in map(json.loads, filter(str.strip, lines))}
+      client = anthropic.Anthropic()
+      exists = STATE_FILE.exists()
+      state = State.model_validate_json(STATE_FILE.read_text(encoding="utf-8")) if exists else State()
+
+      while state.round < 2:  # the first pass, then one retry round
+          todo = [i for i in tickets if i not in state.labels and i not in state.invalid]
+          if not todo and not state.batches:
+              break
+          if not state.batches:
+              state.batches = submit(client, tickets, todo)
+              state.save()  # from here on, a restart picks up these batches
+          wait(client, state.batches)
+          retry = collect(client, state)
+          print(f"round {state.round + 1}: {len(state.labels)} labelled, {retry} to retry")
+          state.round += 1
+          state.batches = []
+          state.save()
+
+      with open(sys.argv[2], "w", newline="", encoding="utf-8") as f:
+          writer = csv.writer(f)
+          writer.writerow(["ticket_id", "category", "urgent", "status"])
+          for ticket_id in tickets:
+              label = state.labels.get(ticket_id)
+              if label:
+                  writer.writerow([ticket_id, label.category, label.urgent, "ok"])
+              else:
+                  writer.writerow([ticket_id, "", "", "needs review"])
+
+      review = len(tickets) - len(state.labels)
+      print(f"done: {len(state.labels)} labelled, {review} need review, ${state.usage.cost():.2f}")
+
+
+  if __name__ == "__main__":
+      main()
+  ```
+
+  Run it with `python classify_tickets.py tickets.jsonl labels.csv`. What to check:
+
+  - Stop it with Ctrl+C while it's polling, then run it again. It should go back to
+    waiting on the same batch IDs, not submit new ones.
+  - Invalid requests go into their own list and aren't resent, since they'd fail the
+    same way again.
+  - The cost line uses batch prices, including the 1-hour cache write at $4.00 and reads
+    at $0.10 per million tokens. A 2,000-token guide read 10,000 times costs about $2;
+    most of the bill is output, thinking included, so measure output tokens on a
+    20-ticket test run and multiply before you quote a number.
+  - Before sending all 10,000, try the same pipeline on [a cheaper model](/claude-api/optimizing/choosing-opus-sonnet-haiku/)
+    with an eval set. For simple routing labels, a smaller model often holds up.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- The Batches API runs up to 100,000 independent requests in the background at 50% of
+  the normal price, usually within an hour and always within 24.
+- Match results by `custom_id`, and check `stop_reason` even for succeeded items.
+- Resend transient failures; fix invalid requests first.
+- Save batch IDs as soon as you create them, so a restart doesn't pay twice.
+- Combine with prompt caching (1-hour TTL) and structured outputs for cheap, reliable
+  bulk work.
+</KeyTakeaways>

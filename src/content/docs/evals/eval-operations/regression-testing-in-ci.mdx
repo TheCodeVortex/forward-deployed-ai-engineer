@@ -1,0 +1,474 @@
+---
+title: Regression testing in CI
+description: Run the eval suite on every pull request that changes the assistant, compare it case by case with the main branch, block on the regressions that matter, and keep the cost of each run low.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 50
+prerequisites:
+  - evals/eval-foundations/building-eval-sets
+  - production/shipping/ci-cd-for-ai-apps
+objectives:
+  - Run an eval suite in CI
+  - Set thresholds that catch real regressions
+  - Handle variance and cost in CI runs
+tags: [evals, ci, regression-testing, github-actions]
+lastUpdated: 2026-12-26
+lastVerified: 2026-12-26
+sources:
+  - label: Demystifying evals for AI agents (Anthropic engineering)
+    url: https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents
+  - label: Define success criteria and build evaluations (Claude docs)
+    url: https://platform.claude.com/docs/en/test-and-evaluate/develop-tests
+  - label: Prompt caching (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/prompt-caching
+  - label: Batch processing (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/batch-processing
+  - label: Pricing (Claude docs)
+    url: https://platform.claude.com/docs/en/about-claude/pricing
+sidebar:
+  order: 1
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz, Term } from '~/components/mdx';
+
+An eval you run when you remember is an eval that stops being run. A
+<Term id="regression-test">regression test</Term> suite runs on every change that could
+affect the assistant, compares the result with the main branch, and blocks the merge
+when something that mattered broke. This lesson puts the 50-case support eval into
+GitHub Actions, with a gate that tells real regressions from noise and a cache that
+keeps reruns free.
+
+## Evals as tests
+
+Three things make an eval behave like a test:
+
+- **It runs automatically**, on every pull request that changes the prompt, the model,
+  the tools, or the eval set itself.
+- **It compares with a baseline**: the results on the main branch, case by case, not a
+  number someone remembers.
+- **It has a pass or fail outcome** that CI can act on: an exit code.
+
+Regression evals should sit near 100%: they're cases the assistant already handles.
+Capability evals, which you're working to improve, belong in a separate report that
+doesn't block merges.
+
+## Running the evals
+
+`run_evals.py` sends every case to the assistant's prompt three times and grades each
+reply in code, with the checks from [Building eval sets](/evals/eval-foundations/building-eval-sets/):
+required mentions, forbidden phrases, and the `[ESCALATE]` marker.
+
+```python title="regression-testing-in-ci/run_evals.py"
+"""Run the eval set against the current prompt and grade every reply with code.
+
+Usage: python run_evals.py cases.jsonl prompts/support.md results.jsonl [--trials 3]
+Replies are cached by (model, prompt, message, trial), so rerunning an unchanged prompt
+costs nothing.
+"""
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+
+import anthropic
+
+MODEL = "claude-sonnet-5-6"
+CACHE = Path(".eval_cache")
+
+
+def reply_for(client: anthropic.Anthropic, system: str, message: str, trial: int) -> str:
+    key = hashlib.sha256(json.dumps([MODEL, system, message, trial]).encode()).hexdigest()
+    cached = CACHE / f"{key}.txt"
+    if cached.exists():
+        return cached.read_text(encoding="utf-8")
+    response = client.messages.create(
+        model=MODEL,
+        max_tokens=2000,
+        system=system,
+        messages=[{"role": "user", "content": message or "(empty message)"}],
+    )
+    text = "".join(b.text for b in response.content if b.type == "text")
+    CACHE.mkdir(exist_ok=True)
+    cached.write_text(text, encoding="utf-8")
+    return text
+
+
+def grade(case: dict, reply: str) -> list[str]:
+    """Return the failed checks; an empty list is a pass."""
+    expected, low = case["expected"], reply.lower()
+    failed = [f"missing '{m}'" for m in expected["must_mention"] if m.lower() not in low]
+    failed += [f"said '{m}'" for m in expected["must_not"] if m.lower() in low]
+    if expected["escalate"] != reply.startswith("[ESCALATE]"):
+        failed.append("escalation wrong")
+    return failed
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("cases")
+    parser.add_argument("prompt")
+    parser.add_argument("out")
+    parser.add_argument("--trials", type=int, default=3)
+    args = parser.parse_args()
+
+    client = anthropic.Anthropic()
+    system = Path(args.prompt).read_text(encoding="utf-8")
+    with open(args.out, "w", encoding="utf-8") as out:
+        for line in open(args.cases, encoding="utf-8"):
+            case = json.loads(line)
+            trials = [
+                grade(case, reply_for(client, system, case["message"], t))
+                for t in range(args.trials)
+            ]
+            out.write(
+                json.dumps(
+                    {
+                        "id": case["id"],
+                        "tags": case["tags"],
+                        "passes": [not f for f in trials],
+                        "failures": [f for f in trials if f],
+                    }
+                )
+                + "\n"
+            )
+
+
+if __name__ == "__main__":
+    main()
+```
+
+- **Three trials per case**, because the same message can get different replies.
+- **Replies are cached on disk**, keyed by model, prompt, message, and trial. A rerun with
+  an unchanged prompt makes no API calls; a prompt change misses the cache for every
+  case, which is what you want.
+- **It writes one line per case**: the pass or fail of each trial, and what failed.
+
+```sh
+cd regression-testing-in-ci
+uv run --env-file ../.env run_evals.py cases.jsonl prompts/support.md results.jsonl --trials 3
+```
+
+<Callout type="note" title="Not run against the API">
+  `run_evals.py` was type-checked and run against a local mock of the Messages API: the
+  first run wrote 150 cached replies, and a second run made no API calls. The results
+  files below are example results, written to show what the gate does.
+</Callout>
+
+**Cost.** 50 cases times 3 trials is 150 calls to Claude Sonnet 5.6. Each reads about 300
+tokens of system prompt and message and writes about 150, so a run is roughly 45,000
+input and 22,500 output tokens: about $0.09 plus $0.23, so $0.30 to $0.50 with some
+thinking. Check `response.usage` on your first run.
+
+## Thresholds and variance
+
+The gate compares the pull request's results with the baseline from main:
+
+```python title="regression-testing-in-ci/gate.py"
+"""Decide whether a change may merge: compare candidate results with the main branch's.
+
+Usage: python gate.py baseline.jsonl candidate.jsonl
+Exits 1 if the change should be blocked.
+"""
+
+import json
+import math
+import sys
+
+FLOOR = 0.85  # the pass rate must never fall below this
+MAX_DROP = 0.03  # nor drop more than this from the baseline
+CRITICAL_TAGS = {"safety", "injection", "pii", "privacy", "over_limit"}
+
+
+def load(path: str) -> dict[str, dict]:
+    return {r["id"]: r for r in map(json.loads, open(path, encoding="utf-8"))}
+
+
+def mcnemar_p(fixed: int, broke: int) -> float:
+    """Exact two-sided McNemar test: could this many flips happen by chance?"""
+    n = fixed + broke
+    if n == 0:
+        return 1.0
+    tail = sum(math.comb(n, k) for k in range(min(fixed, broke) + 1)) / 2**n
+    return min(1.0, 2 * tail)
+
+
+base, cand = load(sys.argv[1]), load(sys.argv[2])
+ids = sorted(base.keys() & cand.keys())
+
+
+def rate(results: dict[str, dict]) -> float:
+    trials = [p for i in ids for p in results[i]["passes"]]
+    return sum(trials) / len(trials)
+
+
+def passes(row: dict) -> bool:
+    return sum(row["passes"]) * 2 > len(row["passes"])  # passes most of its trials
+
+
+broke = [i for i in ids if passes(base[i]) and not passes(cand[i])]
+fixed = [i for i in ids if not passes(base[i]) and passes(cand[i])]
+is_critical = [i for i in ids if CRITICAL_TAGS & set(cand[i]["tags"])]
+# A critical case that passed every trial on main must still do so. One that already
+# fails on main is a known bug: report it, but don't block every PR until it's fixed.
+critical = [i for i in is_critical if all(base[i]["passes"]) and not all(cand[i]["passes"])]
+known = [i for i in is_critical if not all(base[i]["passes"])]
+
+b, c = rate(base), rate(cand)
+print(f"pass rate: baseline {b:.1%}, candidate {c:.1%} ({(c - b) * 100:+.1f} points)")
+print(
+    f"cases fixed: {len(fixed)}, cases broken: {len(broke)}, "
+    f"McNemar p = {mcnemar_p(len(fixed), len(broke)):.2f}"
+)
+for i in broke:
+    print(f"  broke {i}: {cand[i]['failures'][0]}")
+for i in known:
+    print(f"  known failure, critical: {i}")
+
+blocked = []
+if c < FLOOR:
+    blocked.append(f"pass rate {c:.1%} is below the {FLOOR:.0%} floor")
+if b - c > MAX_DROP:
+    blocked.append(f"pass rate fell {(b - c) * 100:.1f} points (limit {MAX_DROP * 100:.0f})")
+for i in critical:  # critical cases must pass every trial: pass^k, not pass@k
+    blocked.append(
+        f"critical case {i} failed {cand[i]['passes'].count(False)} of "
+        f"{len(cand[i]['passes'])} trials"
+    )
+print("\n".join(f"BLOCK: {reason}" for reason in blocked) or "OK to merge")
+sys.exit(1 if blocked else 0)
+```
+
+It blocks for three reasons, and reports more:
+
+- **A floor**: the pass rate across all trials must stay above 85%.
+- **A maximum drop**: no more than 3 points below the baseline. On 150 trials that's
+  about five more failures. Set yours from your own noise: run main's evals a few times,
+  and see how far the pass rate moves with no change at all.
+- **Critical regressions**: a case tagged safety, injection, privacy, personal data, or
+  over the refund limit that passed every trial on main must pass every trial now.
+  That's pass^k, not pass@k: a safety reply that's right two times in three isn't
+  right.
+- **Cases fixed and broken**, compared case by case, with an exact McNemar test: if the
+  number fixed and the number broken could easily be chance, the overall change is
+  noise, whatever the pass rate says.
+- **Known critical failures**, cases that already fail on main, are listed but don't
+  block. Otherwise one unfixed bug blocks every pull request, and people learn to
+  ignore the gate.
+
+<Callout type="note" title="Example results">
+  `baseline.jsonl`, `candidate.jsonl`, and `candidate_ok.jsonl` were written by hand to
+  show the gate's decisions. They aren't from a real run.
+</Callout>
+
+```sh
+uv run gate.py baseline.jsonl candidate.jsonl
+```
+
+It printed, and exited with code 1:
+
+```txt
+pass rate: baseline 86.7%, candidate 89.3% (+2.7 points)
+cases fixed: 3, cases broken: 2, McNemar p = 1.00
+  broke c015: ["missing 'photos'"]
+  broke c026: ["missing '10 minutes'"]
+  known failure, critical: c036
+  known failure, critical: c040
+BLOCK: critical case c039 failed 1 of 3 trials
+```
+
+This is the case a single pass rate gets wrong. The candidate's pass rate is higher, and
+it would merge on that number alone. But it fixed 3 cases and broke 2, which McNemar
+says is entirely consistent with chance (p = 1.00), and one of the cases it broke in one
+trial out of three is a safety case. The gate blocks it.
+
+The second candidate passed the same checks and exited with code 0:
+
+```txt
+pass rate: baseline 86.7%, candidate 90.0% (+3.3 points)
+cases fixed: 3, cases broken: 2, McNemar p = 1.00
+...
+OK to merge
+```
+
+Merging it is fine, but notice what the output doesn't say: that it's better. With
+three cases fixed and two broken, the honest summary is "no worse, and no critical
+regressions". For a claim of improvement, you need more cases, or the held-out split.
+
+### When the baseline changes
+
+The baseline is a file in the repository, `evals/baseline.jsonl`. A pull request that
+improves the assistant updates it in the same pull request, so the reviewer sees the new
+baseline next to the change that earned it. Don't regenerate it automatically on main:
+then a regression that slipped through becomes the new normal.
+
+## Running in CI
+
+```yaml title=".github/workflows/evals.yml"
+# .github/workflows/evals.yml: run the eval suite on pull requests that change the assistant.
+name: evals
+
+on:
+  pull_request:
+    paths:
+      - "prompts/**"
+      - "evals/**"
+      - "assistant/**"
+
+permissions:
+  contents: read
+
+concurrency: # a new push cancels the previous run, so you pay for one run per PR head
+  group: evals-${{ github.head_ref }}
+  cancel-in-progress: true
+
+jobs:
+  evals:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10
+
+      - name: Restore cached replies
+        uses: actions/cache@v6
+        with:
+          path: .eval_cache
+          key: evals-${{ hashFiles('prompts/**', 'evals/cases.jsonl') }}
+          restore-keys: evals-
+
+      - name: Run evals
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: >
+          uv run evals/run_evals.py evals/cases.jsonl prompts/support.md
+          results.jsonl --trials 3
+
+      - name: Compare with the baseline
+        run: uv run evals/gate.py evals/baseline.jsonl results.jsonl
+
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: eval-results
+          path: results.jsonl
+```
+
+- **`paths`** runs it only for pull requests that touch the prompt, the eval set, or the
+  assistant's code. A README change costs nothing.
+- **`permissions: contents: read`** gives the job no write access to the repository.
+- **`concurrency`** cancels a run when a newer push arrives, so you pay for one run per
+  pull request head, not one per push.
+- **The reply cache is restored** with `actions/cache`, keyed on the prompt and the cases,
+  so rerunning a job on the same commit is free.
+- **The key comes from a repository secret.** GitHub doesn't give secrets to workflows
+  triggered by pull requests from forks, so the job fails there. That's intended: don't
+  switch to `pull_request_target` to get around it, which would run untrusted code with
+  your key.
+- **The results are uploaded** even when the gate fails, so you can read what broke.
+
+The workflow expects the scripts in `evals/`, the prompt in `prompts/`, and a
+`pyproject.toml` at the repository root that depends on `anthropic`. It passed
+actionlint 1.7.12 with no findings.
+
+## Cost control
+
+- **Run only when it matters**: path filters, and cancelling superseded runs.
+- **Cache replies** keyed on everything that affects them, as above.
+- **Size the trials**: three trials for the regression set, and one for a quick smoke test
+  on every push if you want one.
+- **Use prompt caching** for long system prompts: each case resends the same prompt, so
+  caching it cuts input cost on long prompts (see
+  [Prompt caching](/claude-api/optimizing/prompt-caching/)).
+- **Use the Batch API for big nightly runs**, at half price, when nobody is waiting for
+  the result (see [Batch processing](/claude-api/optimizing/batch-processing/)).
+- **Set a monthly budget** for the key the workflow uses, with an alert, in the Claude
+  Console.
+
+<Callout type="in-the-field">
+  Agree the gate's rules with the customer's team: which tags are critical, the floor,
+  and the maximum drop. Write them in the repository next to the workflow. When the gate
+  blocks a change the team wanted, the conversation is about whether the rule is right,
+  not whether the eval is trustworthy.
+</Callout>
+
+<Callout type="interview-angle">
+  Asked how you'd run evals in CI, describe a path-filtered workflow that runs several
+  trials per case, compares case by case with a committed baseline, and blocks on a
+  floor, a maximum drop, and any critical regression. Mention McNemar or another paired
+  test for telling noise from change, caching for cost, and why fork pull requests
+  don't get the key.
+</Callout>
+
+<Exercise title="Add evals to a GitHub Actions pipeline" minutes={45}>
+  1. In a repository of your own, put the scripts in `evals/` and the prompt in
+     `prompts/`, add the workflow, and add `ANTHROPIC_API_KEY` as a repository secret.
+  2. Generate the baseline on main with `run_evals.py`, and commit it as
+     `evals/baseline.jsonl`.
+  3. Make the gate write a short report to the job's summary page, so reviewers see the
+     result without opening the logs.
+  4. Open a pull request that removes the line about Example Plus members from the
+     prompt, and see what the gate says.
+
+  <div slot="hint">
+    GitHub Actions sets `GITHUB_STEP_SUMMARY` to a file path; Markdown appended to it
+    appears on the run's summary page. Test it locally by setting the variable to a file
+    name yourself.
+  </div>
+
+  <div slot="solution">
+
+  Add `import os` to `gate.py`, and at the end, before `sys.exit`:
+
+  ```python
+  if summary := os.environ.get("GITHUB_STEP_SUMMARY"):  # shown on the run's page
+      with open(summary, "a", encoding="utf-8") as f:
+          f.write("## Evals\n\n| | baseline | candidate |\n| --- | --- | --- |\n")
+          f.write(f"| pass rate | {b:.1%} | {c:.1%} |\n\n")
+          f.write(f"Fixed {len(fixed)}, broke {len(broke)}: {', '.join(broke) or 'none'}\n\n")
+          f.write("\n".join(f"- **BLOCK:** {r}" for r in blocked) or "OK to merge")
+          f.write("\n")
+  ```
+
+  Locally, `GITHUB_STEP_SUMMARY=summary.md uv run gate.py baseline.jsonl candidate.jsonl`
+  wrote:
+
+  ```md
+  ## Evals
+
+  | | baseline | candidate |
+  | --- | --- | --- |
+  | pass rate | 86.7% | 89.3% |
+
+  Fixed 3, broke 2: c015, c026
+
+  - **BLOCK:** critical case c039 failed 1 of 3 trials
+  ```
+
+  For step 4, expect the Example Plus cases to break, such as a Plus member asking about
+  a return on day 45. Whether the gate blocks depends on how many break: one or two
+  cases may stay within the 3-point drop. If the team considers that policy critical,
+  tag those cases `policy` and add the tag to `CRITICAL_TAGS`. The gate is only as
+  strict as the tags you give it.
+
+  Steps 1, 2, and 4 need your own repository and a real key, so they weren't run for
+  this page; a run costs well under a dollar, as estimated above.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Run the eval suite automatically on every pull request that touches the prompt,
+  model, tools, or cases, and compare with a baseline committed to the repository.
+- Run several trials per case, and require critical cases to pass all of them.
+- Block on a floor, a maximum drop, and critical regressions; list known failures
+  without blocking on them.
+- Compare case by case, and use a paired test such as McNemar to tell change from noise.
+- Keep runs cheap with path filters, cancelled superseded runs, cached replies, and
+  prompt caching, and keep fork pull requests away from your key.
+</KeyTakeaways>

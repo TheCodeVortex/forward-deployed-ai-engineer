@@ -1,0 +1,629 @@
+---
+title: Caching and fallbacks
+description: Keep a support assistant answering through rate limits, overloads, and outages. SDK retries, a fallback model, a circuit breaker, a holding reply, a safe response cache, and server-side fallback for refusals, each tested against a mock that fails on purpose.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 55
+prerequisites:
+  - claude-api/api-essentials/errors-and-rate-limits
+  - claude-api/optimizing/prompt-caching
+  - production/operating/cost-monitoring
+objectives:
+  - Cache responses where it's safe
+  - Fall back across models and providers
+  - Degrade gracefully when the API is unavailable
+tags: [production, reliability, fallbacks, caching, circuit-breaker]
+lastUpdated: 2026-12-26
+lastVerified: 2026-12-26
+sources:
+  - label: Errors (Claude docs)
+    url: https://platform.claude.com/docs/en/api/errors
+  - label: Rate limits (Claude docs)
+    url: https://platform.claude.com/docs/en/api/rate-limits
+  - label: Server-side fallback (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback/server-side-fallback
+  - label: Client-side fallback (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback/client-side-fallback
+  - label: Prompt caching (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/prompt-caching
+sidebar:
+  order: 3
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz, Term } from '~/components/mdx';
+
+Every API has bad minutes: a <Term id="rate-limit">rate limit</Term> during a traffic
+spike, a burst of overloaded errors, a slow region. A support assistant that shows a
+stack trace during those minutes loses the customer's trust faster than one that's
+a little slower or a little less detailed. This lesson builds the support client in
+layers, each catching what the one before it can't, and tests every layer by making
+a local mock fail on purpose. It also covers the two kinds of caching, and where a
+response cache is safe.
+
+## Two caches, two purposes
+
+**Prompt caching** is a provider feature. The API stores the processed prefix of a
+prompt, such as a long system prompt and policy text, and later requests that start
+with the same prefix read it at a fraction of the input price, and start answering
+sooner. The answer is still generated fresh every time. It's safe everywhere, and
+[Prompt caching](/claude-api/optimizing/prompt-caching/) covers it in depth. It only
+applies to a prefix of at least 512 tokens on current models: the one-line system
+prompt in this lesson's demo is far too short, so in a real service the cached prefix
+is the policy text that follows it.
+
+**A response cache** is yours. It stores a whole answer and returns it without
+calling the model. That's much faster and free, but it's only safe when the same
+question deserves the same answer for every customer it's served to. "What are your
+opening hours?" qualifies. "Where is order SO-104233?" doesn't: the answer belongs to
+one customer, and a cached answer can leak it to another, or be out of date by the
+next request.
+
+The rules this lesson uses:
+
+- **Key by tenant, prompt version, and the normalized question.** A new prompt version
+  invalidates every cached answer it would have changed.
+- **Cache only questions with no numbers in them, and under 200 characters.** A
+  number usually means an order, an amount, or a phone number, so the question is
+  about one person. This rule is crude, and that's deliberate: it errs towards not
+  caching.
+- **Cache only answers from the primary model**, not fallback answers given while the
+  service was degraded.
+- **Expire after an hour**, so a policy change reaches customers the same day.
+
+## The layers
+
+1. **SDK retries.** The SDK retries rate limits, overloaded and server errors,
+   timeouts, and connection errors, with exponential backoff, honouring
+   `retry-after`. `max_retries=2` and a 10-second timeout keep the worst case to about
+   30 seconds, which is about as long as a customer will wait.
+2. **A fallback model.** If the primary still fails, Claude Haiku 5.5 answers. It's
+   another model with its own capacity and rate limits, and a short support answer is
+   well within what it does well.
+3. **A circuit breaker.** After five failures in a row, the primary is skipped for 30
+   seconds, so each new customer doesn't sit through the retries first.
+4. **A holding reply.** If both models fail, the customer gets a clear message, and
+   their question is kept for the team.
+
+<Term id="refusal">Refusals</Term> are a separate case. A refusal is a successful
+response with `stop_reason: "refusal"`, not an error. **Server-side fallback** (beta)
+handles it: with `fallbacks: "default"`, when a safety classifier declines the
+request, the API runs it again on the model Anthropic recommends for that refusal
+category. It covers refusals only. A rate limit, an overload, or a server error comes
+back as usual, which is why layers 1 to 4 exist. Server-side fallback works on
+Claude Opus 5.6 and Sonnet 5.6, not on Haiku 5.5, so the fallback call checks for a
+refusal itself.
+
+```python title="caching-and-fallbacks/resilient_client.py"
+"""Answer support questions through failures, in layers:
+
+1. The SDK retries rate limits, overloads, server errors, and timeouts (max_retries).
+2. If the primary model still fails, a fallback model with its own capacity answers.
+3. After repeated failures, a circuit breaker skips the primary for a while, so later
+   customers don't each wait through the retries first.
+4. If both models fail, the customer gets a clear holding reply, never a stack trace.
+Refusals are a different failure: server-side fallback (beta) retries those on another
+model. It doesn't cover outages, which is why layers 1 to 4 exist.
+
+  uv run --env-file ../.env resilient_client.py "What are your opening hours?"
+"""
+
+import hashlib
+import sys
+import time
+
+import anthropic
+
+PRIMARY = "claude-sonnet-5-6"  # everyday support answers
+FALLBACK = "claude-haiku-5-5"  # separate capacity and limits; fine for a short answer
+PROMPT_VERSION = "support-v3"
+SYSTEM = "You answer customer questions for Example Homeware. Be brief and accurate."
+HOLDING = (
+    "Sorry, we can't answer right now. Your question is saved, "
+    "and the team will reply by email within a day."
+)
+DECLINED = "Sorry, I can't help with that here. A member of the team will follow up."
+TRANSIENT = (anthropic.RateLimitError, anthropic.InternalServerError, anthropic.APIConnectionError)
+
+
+class Breaker:
+    """After `threshold` failures in a row, skip the primary for `cooldown` seconds."""
+
+    def __init__(self, threshold: int = 5, cooldown: float = 30.0) -> None:
+        self.threshold, self.cooldown = threshold, cooldown
+        self.failures, self.open_until = 0, 0.0
+
+    def allow(self) -> bool:
+        return time.monotonic() >= self.open_until  # after the cooldown, try again
+
+    def record(self, ok: bool) -> None:
+        self.failures = 0 if ok else self.failures + 1
+        if self.failures >= self.threshold:
+            self.open_until, self.failures = time.monotonic() + self.cooldown, 0
+
+
+class ResponseCache:
+    """Answers to general questions, kept per tenant and prompt version for `ttl` seconds."""
+
+    def __init__(self, ttl: float = 3600) -> None:
+        self.ttl, self.items = ttl, {}
+
+    @staticmethod
+    def cacheable(question: str) -> bool:
+        # Anything with a number (an order, an amount, a phone) is about one customer:
+        # answer it fresh, never from a cache another customer's answer went into.
+        return len(question) < 200 and not any(c.isdigit() for c in question)
+
+    def key(self, tenant: str, question: str) -> str:
+        normal = " ".join(question.lower().split())
+        return hashlib.sha256(f"{tenant}|{PROMPT_VERSION}|{normal}".encode()).hexdigest()
+
+    def get(self, key: str) -> str | None:
+        hit = self.items.get(key)
+        return hit[1] if hit and time.monotonic() - hit[0] < self.ttl else None
+
+    def put(self, key: str, answer: str) -> None:
+        self.items[key] = (time.monotonic(), answer)
+
+
+class Support:
+    def __init__(self, client: anthropic.Anthropic | None = None) -> None:
+        # The retry budget has to fit the customer's patience: up to 3 attempts of 10 s.
+        self.client = client or anthropic.Anthropic(max_retries=2, timeout=10.0)
+        self.breaker, self.cache = Breaker(), ResponseCache()
+
+    def answer(self, tenant: str, question: str) -> tuple[str, str]:
+        """Return (answer, source); source is cache, primary, fallback, declined, or holding."""
+        key = self.cache.key(tenant, question)
+        if self.cache.cacheable(question) and (hit := self.cache.get(key)):
+            return hit, "cache"
+
+        response, source = None, "primary"
+        if self.breaker.allow():
+            try:
+                response = self.client.beta.messages.create(
+                    model=PRIMARY,
+                    cache_control={"type": "ephemeral"},  # cache the prompt prefix
+                    fallbacks="default",  # refusals only: retried on another model
+                    betas=["server-side-fallback-2026-07-01"],
+                    max_tokens=1024,
+                    system=SYSTEM,
+                    messages=[{"role": "user", "content": question}],
+                    metadata={"user_id": tenant},
+                )
+                self.breaker.record(ok=True)
+            except TRANSIENT:
+                self.breaker.record(ok=False)
+        if response is None:
+            source = "fallback"
+            try:
+                # One retry at most: the customer has already waited for the primary.
+                response = self.client.with_options(max_retries=1).messages.create(
+                    model=FALLBACK,
+                    max_tokens=1024,
+                    system=SYSTEM,
+                    messages=[{"role": "user", "content": question}],
+                    metadata={"user_id": tenant},
+                )
+            except TRANSIENT:
+                return HOLDING, "holding"
+
+        if response.stop_reason == "refusal":
+            return DECLINED, "declined"
+        text = "".join(b.text for b in response.content if b.type == "text")
+        if source == "primary" and self.cache.cacheable(question):  # keep the best answers only
+            self.cache.put(key, text)
+        return text, source
+
+
+if __name__ == "__main__":
+    print(Support().answer("tenant-example-homeware", sys.argv[1]))
+```
+
+- **`TRANSIENT`** is the errors worth falling back on. A 400
+  (`BadRequestError`) or 401 means the request or the key is wrong, and the fallback
+  would fail the same way, so those propagate and get fixed.
+  `anthropic.APIConnectionError` includes timeouts; `InternalServerError` includes
+  overloaded errors.
+- **The fallback gets one retry**, because the customer has already waited for the
+  primary's attempts.
+- **`metadata.user_id`** is the tenant's opaque ID, never an email.
+
+```sh
+uv run --env-file ../.env resilient_client.py "What are your opening hours?"
+```
+
+Expect a tuple of the answer and where it came from:
+
+```txt
+('<the answer>', 'primary')
+```
+
+<Callout type="note" title="Not run against the API">
+This was type-checked and run against a local mock of the Messages API, which printed
+`('billing', 'primary')`. Against the API, the answer is Claude's. The failure tests
+below use the real SDK against a second mock that fails on purpose.
+</Callout>
+
+## Test every layer
+
+Failure handling that has never run doesn't work. `fault_mock.py` is a local stand-in
+for the Messages API that fails on cue: each test sets the next responses for each
+model, such as `["529", "529", "ok"]`, and counts how many requests each model got,
+retries included. The tests drive the real SDK and the real `Support` class against
+it, so the retry behaviour is the SDK's own.
+
+```python title="caching-and-fallbacks/fault_mock.py"
+"""A local stand-in for the Messages API that fails on purpose, for testing failure handling.
+
+POST /scenario {"claude-sonnet-5-6": ["529", "529", "ok"]} sets what the next requests
+for each model get, in order (then "ok"), and resets the counts.
+GET /stats returns how many requests each model received, retries included.
+
+Steps: ok, refusal, slow (2 s, then ok), 429 (retry-after: 1), 529 (overloaded),
+500-final (an error the API marks with x-should-retry: false, so the SDK doesn't retry).
+"""
+
+import json
+import threading
+import time
+from collections import defaultdict
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+script: dict[str, list[str]] = {}
+attempts: dict[str, int] = defaultdict(int)
+lock = threading.Lock()
+
+ERRORS = {
+    "429": (429, "rate_limit_error", {"retry-after": "1"}),
+    "529": (529, "overloaded_error", {}),
+    "500-final": (500, "api_error", {"x-should-retry": "false"}),
+}
+
+
+def message(model: str, refusal: bool = False) -> dict:
+    return {
+        "id": "msg_fault",
+        "type": "message",
+        "role": "assistant",
+        "model": model,
+        "content": [] if refusal else [{"type": "text", "text": f"answer from {model}"}],
+        "stop_reason": "refusal" if refusal else "end_turn",
+        "stop_sequence": None,
+        "usage": {"input_tokens": 20, "output_tokens": 0 if refusal else 5},
+    }
+
+
+class Handler(BaseHTTPRequestHandler):
+    def reply(self, status: int, body: dict, headers: dict | None = None) -> None:
+        data = json.dumps(body).encode()
+        self.send_response(status)
+        headers = {"content-type": "application/json", "request-id": "req_fault", **(headers or {})}
+        for name, value in headers.items():
+            self.send_header(name, value)
+        self.send_header("content-length", str(len(data)))
+        self.end_headers()
+        try:
+            self.wfile.write(data)
+        except ConnectionError:
+            pass  # the client timed out and hung up: what a timeout looks like from here
+
+    def do_GET(self) -> None:
+        with lock:
+            self.reply(200, dict(attempts))
+
+    def do_POST(self) -> None:
+        body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+        if self.path == "/scenario":
+            with lock:
+                script.clear()
+                script.update({model: list(steps) for model, steps in body.items()})
+                attempts.clear()
+            return self.reply(200, {"ok": True})
+        model = body["model"]
+        with lock:
+            attempts[model] += 1
+            steps = script.get(model) or []
+            step = steps.pop(0) if steps else "ok"
+        if step in ERRORS:
+            status, kind, headers = ERRORS[step]
+            error = {"type": kind, "message": f"simulated {kind}"}
+            return self.reply(status, {"type": "error", "error": error}, headers)
+        if step == "slow":
+            time.sleep(2)
+        self.reply(200, message(model, refusal=step == "refusal"))
+
+    def log_message(self, format: str, *args: object) -> None:  # keep test output readable
+        pass
+
+
+def start(port: int = 0) -> ThreadingHTTPServer:
+    """Serve in a background thread; port 0 picks a free port (server.server_port)."""
+    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+if __name__ == "__main__":
+    print(f"fault mock on http://127.0.0.1:{start(8790).server_port}")
+    threading.Event().wait()
+```
+
+```python title="caching-and-fallbacks/test_failures.py"
+"""Break the API on purpose and check each layer of resilient_client.py does its job.
+
+  uv run test_failures.py
+Runs the real Anthropic SDK against fault_mock.py on a local port. No API key, no cost.
+"""
+
+import json
+import time
+import urllib.request
+
+import anthropic
+
+import fault_mock
+from resilient_client import FALLBACK, HOLDING, PRIMARY, Support
+
+server = fault_mock.start()
+BASE = f"http://127.0.0.1:{server.server_port}"
+failures = 0
+
+
+def scenario(**steps: list[str]) -> None:
+    body = json.dumps({PRIMARY if k == "primary" else FALLBACK: v for k, v in steps.items()})
+    req = urllib.request.Request(BASE + "/scenario", body.encode(), method="POST")  # noqa: S310
+    urllib.request.urlopen(req).close()  # noqa: S310
+
+
+def seen() -> tuple[int, int]:
+    with urllib.request.urlopen(BASE + "/stats") as r:  # noqa: S310
+        stats = json.load(r)
+    return stats.get(PRIMARY, 0), stats.get(FALLBACK, 0)
+
+
+def client(timeout: float = 10.0, max_retries: int = 2) -> anthropic.Anthropic:
+    return anthropic.Anthropic(
+        base_url=BASE, api_key="test", timeout=timeout, max_retries=max_retries
+    )
+
+
+def check(name: str, ok: bool, detail: str) -> None:
+    global failures
+    failures += not ok
+    print(f"{'PASS' if ok else 'FAIL'} {name}: {detail}")
+
+
+def run(support: Support, question: str = "Can I change my delivery address?"):
+    start = time.monotonic()
+    text, source = support.answer("tenant-test", question)
+    return text, source, time.monotonic() - start
+
+
+# 1. Two overloads, then success: the SDK's own retries absorb it.
+scenario(primary=["529", "529"])
+_, source, took = run(Support(client()))
+check(
+    "overloaded twice",
+    source == "primary" and seen() == (3, 0),
+    f"{source} after {seen()[0]} attempts, {took:.1f} s",
+)
+
+# 2. Overloaded on every attempt: the fallback model answers.
+scenario(primary=["529"] * 3)
+_, source, took = run(Support(client()))
+check(
+    "overloaded throughout",
+    source == "fallback" and seen() == (3, 1),
+    f"{source}; attempts primary {seen()[0]}, fallback {seen()[1]}, {took:.1f} s",
+)
+
+# 3. An error the API marks as final (x-should-retry: false): no retries, straight on.
+scenario(primary=["500-final"])
+_, source, took = run(Support(client()))
+check(
+    "final server error",
+    source == "fallback" and seen() == (1, 1),
+    f"{source} after {seen()[0]} primary attempt, {took:.1f} s",
+)
+
+# 4. Rate limited with retry-after: the SDK waits as told, then succeeds.
+scenario(primary=["429"])
+_, source, took = run(Support(client()))
+check(
+    "rate limited",
+    source == "primary" and seen() == (2, 0) and took >= 1.0,
+    f"{source} after {seen()[0]} attempts, waited {took:.1f} s",
+)
+
+# 5. Too slow: a timeout counts as a failure like any other.
+scenario(primary=["slow"])
+_, source, took = run(Support(client(timeout=0.5, max_retries=0)))
+check("slow primary", source == "fallback", f"{source} after {took:.1f} s")
+
+# 6. Both models down: the customer gets the holding reply.
+scenario(primary=["529"] * 3, fallback=["529"] * 2)
+text, source, took = run(Support(client()))
+check("everything down", text == HOLDING, f"{source} after {took:.1f} s")
+
+# 7. The breaker: after 5 failures in a row, the primary is skipped entirely.
+support = Support(client(max_retries=0))
+scenario(primary=["529"] * 5)
+for i in range(5):
+    run(support, f"Where is order SO-{i}?")  # about one order each, so never from the cache
+before = seen()[0]
+_, source, took = run(support, "Where is order SO-5?")
+check(
+    "breaker open",
+    source == "fallback" and seen()[0] == before,
+    f"6th question: {source}, primary not called, {took * 1000:.0f} ms",
+)
+
+# 8. Cache: a general question is answered once; one about an order is never cached.
+support = Support(client())
+scenario()
+sources = [run(support, "What are your opening hours?")[1] for _ in range(2)]
+check("general question cached", sources == ["primary", "cache"], f"{sources}, {seen()[0]} call")
+scenario()
+sources = [run(support, "Where is order SO-104233?")[1] for _ in range(2)]
+check("order question not cached", sources == ["primary"] * 2, f"{sources}, {seen()[0]} calls")
+
+# 9. A refusal is an answer, not an outage: no retry, a clear message, nothing cached.
+support = Support(client())
+scenario(primary=["refusal"])
+text, source, _ = run(support, "What are your opening hours?")
+again = run(support, "What are your opening hours?")[1]
+check("refusal", source == "declined" and again == "primary", f"{source}, then {again}")
+
+server.shutdown()
+raise SystemExit(1 if failures else 0)
+```
+
+```sh
+uv run test_failures.py
+```
+
+```txt wrap=false
+PASS overloaded twice: primary after 3 attempts, 1.4 s
+PASS overloaded throughout: fallback; attempts primary 3, fallback 1, 1.4 s
+PASS final server error: fallback after 1 primary attempt, 0.0 s
+PASS rate limited: primary after 2 attempts, waited 1.0 s
+PASS slow primary: fallback after 0.5 s
+PASS everything down: holding after 1.9 s
+PASS breaker open: 6th question: fallback, primary not called, 15 ms
+PASS general question cached: ['primary', 'cache'], 1 call
+PASS order question not cached: ['primary', 'primary'], 2 calls
+PASS refusal: declined, then primary
+```
+
+All ten passed on three runs; only the timings change between runs. What each line
+shows:
+
+- **Overloaded twice:** the SDK's retries absorb a short blip, and the customer never
+  knows.
+- **Overloaded throughout:** three primary attempts, then the fallback answers.
+- **Final server error:** the mock marks the error with `x-should-retry: false`, a
+  header the SDK obeys, so it falls back after one attempt instead of three.
+- **Rate limited:** the SDK waits for the `retry-after` second, then succeeds.
+- **Slow primary:** the test client has a 0.5-second timeout and no retries, so a slow response
+  counts as a failure and the fallback answers. Set the real timeout from your
+  latency budget.
+- **Breaker open:** after five failed questions, the sixth goes straight to the
+  fallback, in milliseconds.
+- **The cache tests:** the opening-hours question is answered once and then served
+  from the cache; the order question calls the model both times.
+- **Refusal:** the mock refuses, the customer gets the declined message, and the next
+  question is answered normally. The breaker doesn't count a refusal as a failure.
+
+## Fall back across providers
+
+A fallback model on the same API covers overloads on one model. It doesn't cover an
+outage of the whole API. For that, some teams keep a second route to Claude through
+a cloud platform, using the client factory from
+[Deployment options](/production/shipping/deployment-options/). Before you build it,
+check four things:
+
+- **The same model, or one you've evaluated.** Model IDs, available versions, and
+  features differ by platform. Run the eval suite on the fallback route.
+- **The customer's data terms.** A route through another provider is another place
+  their data goes. It has to be in the contract and in the security review, before
+  the outage, not during it.
+- **Different capacity.** The fallback only helps if its quota is sized for your
+  traffic.
+- **Client-side fallback for refusals.** Server-side fallback is a Claude API feature.
+  On cloud platforms, the SDKs' client-side refusal fallback middleware does the same
+  job.
+
+For most services, the layers above plus the holding reply are enough. A second
+provider is worth its cost when the customer's contract requires an availability
+level that one route can't promise.
+
+<Callout type="in-the-field" title='Agree what "degraded" means'>
+Decide with the customer, before launch, what customers see in each state: a normal
+answer, a shorter answer from the fallback model, or the holding reply. Write the
+holding reply with their support team, and make sure the questions it promises to
+answer actually reach a person. A degraded mode nobody agreed on becomes the
+incident's second problem.
+</Callout>
+
+<Exercise title="Add fallbacks to a support assistant: the half-open breaker" minutes={30}>
+There's a flaw in the breaker. After the cooldown, the next request tries the
+primary again (the breaker is "half-open"). If that trial fails, the breaker should
+reopen at once. Instead, it counts one failure and keeps sending requests to the
+primary until five more fail, so five more customers wait through the retries.
+
+Write a test that shows the flaw, then fix `Breaker.record` so a failed trial after
+the cooldown reopens the breaker, and a successful one closes it.
+
+  <div slot="hint">
+  The breaker is half-open when `open_until` is set and has passed. Work that out at
+  the start of `record`, before you change any state. Use a short cooldown, such as
+  0.2 seconds, in the test.
+  </div>
+
+  <div slot="solution">
+
+  ```python title="test_half_open.py"
+  import time
+
+  from resilient_client import Breaker
+
+  b = Breaker(threshold=5, cooldown=0.2)
+  for _ in range(5):
+      b.record(ok=False)
+  print("open after 5 failures:", not b.allow())
+  time.sleep(0.25)
+  print("half-open after cooldown:", b.allow())
+  b.record(ok=False)
+  print("one failed trial reopens it:", not b.allow())
+  time.sleep(0.25)
+  b.record(ok=True)
+  print("a good trial closes it:", b.allow(), "and a single failure then", end=" ")
+  b.record(ok=False)
+  print("keeps it closed:", b.allow())
+  ```
+
+  With the original breaker, the third line fails:
+
+  ```txt
+  open after 5 failures: True
+  half-open after cooldown: True
+  one failed trial reopens it: False
+  a good trial closes it: True and a single failure then keeps it closed: True
+  ```
+
+  The fix, in `resilient_client.py`:
+
+  ```python title="resilient_client.py (Breaker.record)"
+      def record(self, ok: bool) -> None:
+          half_open = self.open_until > 0 and time.monotonic() >= self.open_until
+          self.failures = 0 if ok else self.failures + 1
+          if ok:
+              self.open_until = 0.0  # closed again
+          elif half_open or self.failures >= self.threshold:
+              # The trial request after the cooldown failed: reopen at once.
+              self.open_until, self.failures = time.monotonic() + self.cooldown, 0
+  ```
+
+  Now every line prints `True`. A success also clears `open_until`, so a later single
+  failure doesn't count as a failed trial. Run `test_failures.py` again: all ten still
+  pass. In a service with many processes, each has its own breaker; that's usually
+  fine, because each one learns about an outage within a few requests.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Prompt caching is always safe and saves input cost. A response cache is safe only
+  for questions whose answer is the same for every customer; key it by tenant and
+  prompt version.
+- Build resilience in layers: SDK retries, a fallback model, a circuit breaker, and a
+  holding reply.
+- Fall back only on transient errors. A 400 means fix the request.
+- Server-side fallback handles refusals, not outages, and only on the models that
+  support it; check `stop_reason` on every response.
+- Test failure handling against a mock that fails on purpose, with the real SDK, and
+  agree with the customer what each degraded state looks like.
+</KeyTakeaways>

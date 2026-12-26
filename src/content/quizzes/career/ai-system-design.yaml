@@ -1,0 +1,33 @@
+questions:
+  - prompt: What should you spend the first five minutes of a 45-minute AI system design on?
+    options:
+      - Drawing the architecture
+      - Choosing the model
+      - Requirements; users, volume, latency, the quality bar, data, and what it must never do
+      - Writing a prompt
+    answer: 2
+    explanation: The design depends on all of them, and asking first is what interviewers look for.
+  - prompt: In the estimator's sample, output is about 6% of the tokens. Roughly what share of the Opus cost is it?
+    options:
+      - About 30%, because output tokens cost five times as much as input
+      - About 6%
+      - About 90%
+      - Nothing, output is free
+    answer: 0
+    explanation: That's why a shorter reply often saves more than a shorter prompt.
+  - prompt: How should you present the model choice?
+    options:
+      - Always use the cheapest model
+      - Always use the most capable model
+      - Let the customer pick
+      - Start on the most capable for quality, then test whether a cheaper one holds the pass rate on your eval
+    answer: 3
+    explanation: The cost range between models is large, so it's a decision to make with an eval, not a default.
+  - prompt: When should an AI system design include an agent?
+    options:
+      - Always, interviewers expect one
+      - When the task needs the model to choose its own steps, and you say why
+      - Never
+      - Whenever there's more than one tool
+    answer: 1
+    explanation: Start with the simplest design that meets the requirements; most support and document questions need retrieval and one call.

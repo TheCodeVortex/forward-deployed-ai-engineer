@@ -1,0 +1,33 @@
+questions:
+  - prompt: A refund proposal must not exceed the price paid for each item. What's the best way to check it?
+    options:
+      - Ask the same model to double-check its work
+      - In code, comparing each line with the order's prices
+      - A second model call with a rubric
+      - Trust the plan the model wrote
+    answer: 1
+    explanation: Where a rule is a fact code can test, code checks it exactly and for free. Model checks are for rules that need judgement.
+  - prompt: A proposal fails the check. What should go back to the model?
+    options:
+      - The exact problems found, such as "Mug set refund 25.00 is more than the price paid, 18.50"
+      - '"Please check your work and try again"'
+      - Nothing; start a new conversation
+      - The checker's source code
+    answer: 0
+    explanation: Specific feedback is what makes the second attempt better than the first.
+  - prompt: Of 100 cases, 80 pass on the first attempt, and the retry fixes 4 of the 20 failures. What does that suggest?
+    options:
+      - Add a third and fourth attempt
+      - The checker is too strict and should be removed
+      - Retries are working well
+      - The feedback isn't specific enough, or the model is missing a rule; fix that rather than adding attempts
+    answer: 3
+    explanation: A 20% fix rate means retrying isn't the lever. Improve the feedback or tell the model the rule it keeps breaking.
+  - prompt: Why put a plan field before the refund lines in the typed output?
+    options:
+      - The API requires it
+      - It makes the response shorter
+      - The model writes its steps before it writes amounts, and reviewers can follow its reasoning
+      - It turns off thinking
+    answer: 2
+    explanation: Fields are written in order, so the plan comes first. It also leaves a record a person can read when a case escalates.

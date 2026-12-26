@@ -1,0 +1,97 @@
+---
+/**
+ * Light/dark toggle (replaces Starlight's three-option select).
+ *
+ * The page follows the OS setting until the reader clicks. The choice is stored
+ * under Starlight's own key ('starlight-theme'), so Starlight's inline
+ * ThemeProvider script still applies it before first paint: no flash.
+ * Rendered twice (header and mobile menu), so every instance stays in sync.
+ */
+import { Icon } from '@astrojs/starlight/components';
+---
+
+<fp-theme-toggle>
+  <button type="button" class="toggle" aria-label="Switch to light theme">
+    <Icon name="sun" class="icon-sun" size="1.125rem" />
+    <Icon name="moon" class="icon-moon" size="1.125rem" />
+  </button>
+</fp-theme-toggle>
+
+<style>
+  .toggle {
+    display: inline-grid;
+    place-items: center;
+    width: 2.25rem;
+    height: 2.25rem;
+    border: 1px solid var(--fp-border);
+    border-radius: var(--fp-radius-sm);
+    background: transparent;
+    color: var(--fp-text-muted);
+    cursor: pointer;
+    transition:
+      color var(--fp-duration) var(--fp-ease),
+      border-color var(--fp-duration) var(--fp-ease),
+      background-color var(--fp-duration) var(--fp-ease);
+  }
+  .toggle:hover {
+    color: var(--fp-text-strong);
+    border-color: var(--fp-border-strong);
+    background: var(--fp-surface-2);
+  }
+  .toggle :global(svg) {
+    grid-area: 1 / 1;
+  }
+  /* Show the icon of the theme you'd switch to. */
+  :global([data-theme='dark']) .toggle :global(.icon-moon),
+  :global([data-theme='light']) .toggle :global(.icon-sun) {
+    display: none;
+  }
+</style>
+
+<script>
+  type Theme = 'light' | 'dark';
+  const storageKey = 'starlight-theme';
+
+  const current = (): Theme =>
+    document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
+
+  function syncLabels(): void {
+    const next = current() === 'dark' ? 'light' : 'dark';
+    document.querySelectorAll('fp-theme-toggle button').forEach((button) => {
+      button.setAttribute('aria-label', `Switch to ${next} theme`);
+    });
+  }
+
+  function apply(theme: Theme, persist: boolean): void {
+    document.documentElement.dataset.theme = theme;
+    if (persist) {
+      try {
+        localStorage.setItem(storageKey, theme);
+      } catch {
+        /* Storage can be unavailable (private mode); the toggle still works for this page. */
+      }
+    }
+    syncLabels();
+  }
+
+  // Follow OS changes while the reader hasn't chosen a theme.
+  matchMedia('(prefers-color-scheme: light)').addEventListener('change', (event) => {
+    let stored: string | null = null;
+    try {
+      stored = localStorage.getItem(storageKey);
+    } catch {
+      /* ignore */
+    }
+    if (!stored) apply(event.matches ? 'light' : 'dark', false);
+  });
+
+  class FpThemeToggle extends HTMLElement {
+    connectedCallback(): void {
+      syncLabels();
+      this.querySelector('button')?.addEventListener('click', () => {
+        apply(current() === 'dark' ? 'light' : 'dark', true);
+      });
+    }
+  }
+  customElements.define('fp-theme-toggle', FpThemeToggle);
+</script>

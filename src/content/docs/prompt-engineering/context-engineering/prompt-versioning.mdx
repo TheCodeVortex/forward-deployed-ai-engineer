@@ -1,0 +1,534 @@
+---
+title: Prompt versioning
+description: Manage prompts like code. Keep them in version control, log the version behind every request, and let a change through only if the evals hold.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 50
+prerequisites:
+  - prompt-engineering/prompting-patterns/prompt-templates
+  - prompt-engineering/prompting-patterns/clear-instructions
+objectives:
+  - Store prompts in version control, with their settings, in reviewable files
+  - Catch prompt edits that weren't given a new version
+  - Log the prompt version and request ID with every request
+  - Gate prompt changes on eval results in CI
+tags: [prompt-engineering, context-engineering, evals, ci]
+lastUpdated: 2026-12-25
+lastVerified: 2026-12-25
+sources:
+  - label: Define success criteria and build evaluations (Claude docs)
+    url: https://platform.claude.com/docs/en/test-and-evaluate/develop-tests
+  - label: Errors and request IDs (Claude docs)
+    url: https://platform.claude.com/docs/en/api/errors
+  - label: tomllib (Python docs)
+    url: https://docs.python.org/3/library/tomllib.html
+  - label: GitHub Actions (GitHub docs)
+    url: https://docs.github.com/en/actions
+sidebar:
+  order: 4
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz } from '~/components/mdx';
+
+A one-line prompt edit changes what your product does for every user, with no
+compiler and no type checker to catch a mistake. Teams that treat prompts as text
+in a settings page find out from customers. Teams that treat them as code can say
+which version answered any request, what changed between versions, and what the
+evals said before the change shipped. This lesson sets that up for the ticket
+classifier from [Examples and few-shot](/prompt-engineering/prompting-patterns/examples-and-few-shot/).
+
+## Prompts as code
+
+Version everything that decides what a request does, together, in one file that is
+reviewed like code:
+
+- **The model and its settings:** model ID, effort, `max_tokens`.
+- **The text:** the system prompt and the user-message template.
+- **What it depends on:** examples, tool definitions, and output schemas, if the
+  prompt uses them.
+
+Keep these files in the repository next to the code that uses them, so a pull
+request shows the prompt diff and the code diff together. The settings belong in
+the same file: a prompt tuned at `low` effort is a different prompt at `high`.
+
+TOML suits this. Multi-line strings are readable, comments are allowed, and Python
+reads it with the standard library's `tomllib`:
+
+```toml title="prompts/ticket_classifier.toml"
+# Routes support tickets to a team. Change this file through a pull request:
+# bump the version, add a changelog line, and let the eval gate run.
+name = "ticket_classifier"
+version = 2
+model = "claude-opus-5-6"
+effort = "low"
+max_tokens = 2000
+changelog = """
+v2: damaged items go to the damage team even when the customer asks for a refund.
+v1: first version.
+"""
+
+system = """You classify support tickets for an online homeware shop, so each one
+reaches the right team.
+
+Categories:
+- damaged: the customer has an item that arrived broken, faulty, or spoiled. This
+  wins over billing and delivery, because the damage team handles the refund or
+  replacement too. Once the item has been sent back, a missing refund is billing.
+- billing: charges, refunds, and payments, when nothing arrived damaged.
+- delivery: late, lost, or misdelivered parcels.
+- account: logins, account details, and personal data.
+- other: anything else.
+
+Reply with the category name only."""
+
+user = "<ticket>{{ticket}}</ticket>"
+```
+
+A small loader validates the file and fills in the template, building on
+[Prompt templates](/prompt-engineering/prompting-patterns/prompt-templates/):
+
+```python title="prompt_config.py"
+"""Load versioned prompt configs, call the model with them, and log which version ran.
+
+Usage: python prompt_config.py prompts/ticket_classifier.toml "ticket text"
+"""
+
+import hashlib
+import json
+import re
+import sys
+import time
+import tomllib
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Literal, Self
+
+import anthropic
+from pydantic import BaseModel, ConfigDict, Field
+
+LOG = Path("requests.jsonl")
+PLACEHOLDER = re.compile(r"\{\{(\w+)\}\}")
+
+
+class PromptConfig(BaseModel):
+    """Everything that decides what a prompt does, in one reviewed file."""
+
+    model_config = ConfigDict(extra="forbid")  # a misspelled key is an error, not ignored
+
+    name: str
+    version: int = Field(ge=1)
+    model: str
+    effort: Literal["low", "medium", "high", "xhigh", "max"]
+    max_tokens: int = Field(gt=0)
+    system: str
+    user: str
+    changelog: str = ""
+
+    @classmethod
+    def load(cls, path: str | Path) -> Self:
+        return cls.model_validate(tomllib.loads(Path(path).read_text("utf-8")))
+
+    @property
+    def fingerprint(self) -> str:
+        """A hash of every field that changes the request, so any edit shows up."""
+        fields = self.model_dump(include={"model", "effort", "max_tokens", "system", "user"})
+        return hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()[:12]
+
+    def render(self, **values: str) -> str:
+        needed = set(PLACEHOLDER.findall(self.user))
+        if needed != set(values):
+            raise ValueError(f"{self.name} needs {sorted(needed)}, got {sorted(values)}")
+        # One pass, so a value that contains {{...}} is never filled in itself.
+        return PLACEHOLDER.sub(lambda m: values[m[1]], self.user)
+
+
+def call(client: anthropic.Anthropic, config: PromptConfig, **values: str) -> str:
+    start = time.perf_counter()
+    response = client.messages.create(
+        model=config.model,
+        max_tokens=config.max_tokens,
+        system=config.system,
+        output_config={"effort": config.effort},
+        messages=[{"role": "user", "content": config.render(**values)}],
+    )
+    record = {
+        "time": datetime.now(UTC).isoformat(timespec="seconds"),
+        "prompt": config.name,
+        "version": config.version,
+        "fingerprint": config.fingerprint,
+        "model": response.model,
+        "request_id": response._request_id,  # quote this to Anthropic support
+        "stop_reason": response.stop_reason,
+        "input_tokens": response.usage.input_tokens,
+        "output_tokens": response.usage.output_tokens,
+        "seconds": round(time.perf_counter() - start, 2),
+    }  # no ticket text: logs are kept longer, and seen by more people, than tickets
+    with LOG.open("a", encoding="utf-8") as log:
+        log.write(json.dumps(record) + "\n")
+    return "".join(b.text for b in response.content if b.type == "text")
+
+
+def main() -> None:
+    config = PromptConfig.load(sys.argv[1])
+    print(f"{config.name} v{config.version} ({config.fingerprint})")
+    print(call(anthropic.Anthropic(), config, ticket=sys.argv[2]))
+
+
+if __name__ == "__main__":
+    main()
+```
+
+`extra="forbid"` makes a misspelled key, such as `max_token`, an error instead of
+a setting that silently doesn't apply.
+
+## Versions and fingerprints
+
+Give each prompt two identifiers:
+
+- **A version number** that people choose: `ticket_classifier` v2, then v3. It's
+  what you talk about in reviews, changelogs, and incident notes. A plain integer
+  per prompt works better than semantic versioning, because there's no agreed
+  meaning for a "breaking" prompt change.
+- **A fingerprint** that code computes: a hash of every field that changes the
+  request. It catches the edit someone forgot to version, and it identifies the
+  exact text behind a logged request.
+
+A lockfile ties them together, the way `uv.lock` or `package-lock.json` does for
+dependencies. `prompts.lock` records each prompt's version and fingerprint, and a
+check fails if a prompt's content changed but its version didn't:
+
+```python title="check_versions.py"
+"""Fail when a prompt changed without a new version, like a lockfile check.
+
+Usage: python check_versions.py          (check every prompts/*.toml against prompts.lock)
+       python check_versions.py --update (record new versions in prompts.lock)
+"""
+
+import json
+import sys
+from pathlib import Path
+
+from prompt_config import PromptConfig
+
+LOCK = Path("prompts.lock")
+
+
+def main() -> None:
+    update = "--update" in sys.argv
+    lock = json.loads(LOCK.read_text("utf-8")) if LOCK.exists() else {}
+    current: dict[str, dict[str, int | str]] = {}
+    errors: list[str] = []  # always fail
+    unrecorded: list[str] = []  # fail unless --update records them
+
+    for path in sorted(Path("prompts").glob("*.toml")):
+        config = PromptConfig.load(path)
+        current[config.name] = {"version": config.version, "fingerprint": config.fingerprint}
+        old = lock.get(config.name)
+        if old is None:
+            unrecorded.append(f"{config.name}: new prompt, version {config.version}")
+        elif config.version < old["version"]:
+            errors.append(f"{config.name}: version went down from {old['version']}")
+        elif config.fingerprint != old["fingerprint"] and config.version == old["version"]:
+            errors.append(
+                f"{config.name}: changed, but still version {config.version}. "
+                "Bump the version and add a changelog line."
+            )
+        elif config.version > old["version"]:
+            unrecorded.append(f"{config.name}: version {old['version']} -> {config.version}")
+
+    for problem in errors + ([] if update else unrecorded):
+        print(problem)
+    if errors or (unrecorded and not update):
+        if unrecorded and not errors:
+            print(f"Run with --update to record the new versions in {LOCK}.")
+        sys.exit(1)
+    if update and unrecorded:
+        LOCK.write_text(json.dumps(current, indent=2, sort_keys=True) + "\n", "utf-8")
+        print(f"Recorded in {LOCK}: " + "; ".join(unrecorded))
+    else:
+        print("Prompt versions match the lock.")
+
+
+if __name__ == "__main__":
+    main()
+```
+
+```sh
+uv add anthropic pydantic
+uv run check_versions.py --update
+uv run check_versions.py
+```
+
+The first command records the current versions, and the second passes. Now edit the
+system prompt without changing `version`, and run the check again:
+
+```txt
+ticket_classifier: changed, but still version 2. Bump the version and add a changelog line.
+```
+
+Bump it to 3, add a changelog line, and run `check_versions.py --update`. Commit
+the lockfile with the prompt.
+
+## Log the version with every request
+
+When a customer reports a strange answer, the first question is which prompt
+produced it. `call()` in `prompt_config.py` writes one line per request:
+
+```txt
+{"time": "2026-12-25T10:42:17+00:00", "prompt": "ticket_classifier", "version": 2, "fingerprint": "<12 hex characters>", "model": "claude-opus-5-6", "request_id": "req_<id>", "stop_reason": "end_turn", "input_tokens": <n>, "output_tokens": <n>, "seconds": <s>}
+```
+
+```sh
+uv run prompt_config.py prompts/ticket_classifier.toml "My card was charged twice"
+```
+
+Each field has a job:
+
+- **`version` and `fingerprint`** connect a request to the file that produced it.
+  Grouping by version shows whether v3 changed escalation rates, cost, or
+  latency in production.
+- **`request_id`** is the API's own ID for the request. Quote it to Anthropic
+  support, and match it to your other logs.
+- **Tokens, time, and `stop_reason`** show cost and failures per version.
+
+The log leaves out the ticket text on purpose. Logs are kept longer and seen by
+more people than the data in them deserves, so log identifiers and measurements,
+and keep customer text where your data policy says it can live.
+
+Logging the version also makes gradual rollouts possible: load v2 and v3, send a
+share of traffic to each, and compare their logged metrics before switching over.
+Rolling back is reverting the commit.
+
+## Review and eval gates
+
+A version number doesn't say whether the change helped. The eval does. The gate
+runs the baseline (the prompt as it is on the main branch) and the candidate on
+the same labeled cases, using the comparison harness from
+[Clear instructions](/prompt-engineering/prompting-patterns/clear-instructions/),
+and blocks the change if the candidate falls below a bar or fails a case the
+baseline passed:
+
+```python title="eval_gate.py"
+"""Run the baseline and candidate prompt configs on labeled cases; fail if the candidate is worse.
+
+Usage: python eval_gate.py baseline.toml candidate.toml [cases.jsonl]
+Exit code 0 lets the change through; 1 blocks it. Needs compare_prompts.py.
+"""
+
+import json
+import sys
+from pathlib import Path
+
+from compare_prompts import Case, Outcome, Variant, compare
+from prompt_config import PromptConfig
+
+MIN_PASS_RATE = 0.90  # the bar the candidate must clear on its own
+MAX_DROP = 0  # cases the candidate may fail that the baseline passed
+
+
+def variant(config: PromptConfig) -> Variant:
+    return Variant(
+        name=f"{config.name} v{config.version}",
+        system=config.system,
+        user=lambda case: config.render(ticket=case["ticket"]),
+        effort=config.effort,
+    )
+
+
+def score(case: Case, text: str) -> str | None:
+    answer = text.strip().lower()
+    return None if answer == case["category"] else f"said {answer!r}, expected {case['category']}"
+
+
+def passed(outcomes: list[Outcome], name: str) -> set[str]:
+    """The cases where every run of this variant passed."""
+    rows = [o for o in outcomes if o.variant == name]
+    return {o.case_id for o in rows} - {o.case_id for o in rows if o.problem is not None}
+
+
+def main() -> None:
+    baseline, candidate = PromptConfig.load(sys.argv[1]), PromptConfig.load(sys.argv[2])
+    cases_path = Path(sys.argv[3] if len(sys.argv) > 3 else "cases.jsonl")
+    cases = [json.loads(line) for line in cases_path.read_text("utf-8").splitlines() if line]
+    if baseline.model != candidate.model:
+        sys.exit("The model changed: compare models with a sweep first, then gate the prompt.")
+    if baseline.fingerprint == candidate.fingerprint:
+        print("No change to the request; nothing to evaluate.")
+        return
+
+    a, b = variant(baseline), variant(candidate)
+    if a.name == b.name:
+        b.name += " (candidate)"
+    # Two runs per case: a case counts as passed only if both runs pass, so a case
+    # that passes only some of the time counts as failed for both variants.
+    outcomes = compare([a, b], cases, score, model=candidate.model, runs=2)
+
+    base_ok, cand_ok = passed(outcomes, a.name), passed(outcomes, b.name)
+    case_ids = {c["id"] for c in cases}
+    rate = len(cand_ok) / len(case_ids)
+    newly_failing = sorted(base_ok - cand_ok)
+
+    print(
+        f"\ncandidate passes {len(cand_ok)}/{len(case_ids)} ({rate:.0%}); bar {MIN_PASS_RATE:.0%}"
+    )
+    if newly_failing:
+        print(f"now failing (passed before): {', '.join(newly_failing)}")
+    if rate < MIN_PASS_RATE or len(newly_failing) > MAX_DROP:
+        print("GATE: blocked")
+        sys.exit(1)
+    print("GATE: passed")
+
+
+if __name__ == "__main__":
+    main()
+```
+
+```sh
+git show main:prompts/ticket_classifier.toml > baseline.toml
+uv run eval_gate.py baseline.toml prompts/ticket_classifier.toml
+```
+
+Expect the comparison report, then a verdict of this shape. The exit code is 1 when
+the gate blocks, so CI fails:
+
+```txt
+candidate passes <n>/16 (<%>); bar 90%
+now failing (passed before): <case IDs, if any>
+GATE: passed
+```
+
+Choices worth making explicitly:
+
+- **The bar and the regression rule.** A minimum pass rate stops a bad prompt. A
+  "no case that passed before may fail" rule stops a trade where the change fixes
+  three cases and quietly breaks two others. With 16 cases and some randomness,
+  you may need to allow a small drop. Decide it once, write it in the script, and
+  don't adjust it to let a favorite change through.
+- **Repeat runs.** The gate runs each case twice and counts it as passed only if
+  both runs pass, so a case that passes only sometimes doesn't decide the result.
+- **Model changes go elsewhere.** Changing the model changes cost and latency as well
+  as quality, so the gate refuses and points to a model sweep, as in
+  [Choosing between Opus, Sonnet, and Haiku](/claude-api/optimizing/choosing-opus-sonnet-haiku/).
+- **The cases set the ceiling.** A gate is only as good as its eval set. Every time
+  a prompt bug reaches production, add a case for it, so the gate catches it next
+  time.
+
+Reviewers still read the diff. The gate tells them whether the change works; they
+decide whether it's the right change, and whether the changelog explains it.
+
+<Callout type="in-the-field">
+  Many customers start with prompts in a spreadsheet, a database row, or an admin
+  page that anyone can edit. You don't have to take that away on day one. Export
+  the prompts to files, add the version check and the logged version, and run the
+  gate on every change. The first time the gate blocks a change that would have
+  broken something, nobody will ask to go back.
+</Callout>
+
+<Callout type="interview-angle">
+  Asked how you'd manage prompts in production, describe the loop: prompts and their
+  settings in version control, a version and a content hash per prompt, the version
+  and request ID logged with every request, and a CI gate that compares the change
+  with the baseline on a labeled set. Add the regression rule and why repeat runs
+  matter. It shows you've run a model-backed feature through more than one change.
+</Callout>
+
+<Exercise title="Set up prompt versioning for a project" minutes={50}>
+  Take a project with at least one prompt in its code, such as your own or the
+  [Prompt templates](/prompt-engineering/prompting-patterns/prompt-templates/)
+  support assistant, and set it up for versioned changes.
+
+  1. Move each prompt and its settings into a TOML file under `prompts/`, and load
+     it with `PromptConfig`.
+  2. Create `prompts.lock`, and make the version check fail on an unversioned edit.
+  3. Log the version, fingerprint, and request ID of every request.
+  4. Add a CI workflow that, on every pull request that changes a prompt, runs the
+     version check and the eval gate against the base branch's version.
+  5. Open a pull request with a prompt change, and watch the gate decide.
+
+  <div slot="hint">
+    In CI, the baseline is the base branch's copy of each changed file:
+    `git diff --name-only` finds the changed prompts, and `git show` reads the old
+    version. Fetch the full history, or the base branch won't be there. The gate
+    calls the API, so it needs an API key as a repository secret, not in the
+    workflow file.
+  </div>
+
+  <div slot="solution">
+
+  ```yaml title=".github/workflows/prompts.yml"
+  name: prompts
+  on:
+    pull_request:
+      paths: ['prompts/**', 'prompts.lock', 'cases.jsonl']
+
+  permissions:
+    contents: read
+
+  jobs:
+    gate:
+      runs-on: ubuntu-latest
+      steps:
+        - uses: actions/checkout@v7
+          with:
+            fetch-depth: 0 # the gate needs the base branch's version of each prompt
+        - uses: astral-sh/setup-uv@v10
+        - run: uv sync --locked
+
+        - name: Every changed prompt has a new version
+          run: uv run check_versions.py
+
+        - name: Changed prompts are at least as good as before
+          env:
+            ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+            BASE: origin/${{ github.base_ref }}
+          run: |
+            for file in $(git diff --name-only "$BASE"...HEAD -- 'prompts/*.toml'); do
+              if [ ! -f "$file" ]; then
+                echo "$file was deleted"
+              elif git cat-file -e "$BASE:$file" 2>/dev/null; then
+                git show "$BASE:$file" > "$RUNNER_TEMP/baseline.toml"
+                uv run eval_gate.py "$RUNNER_TEMP/baseline.toml" "$file"
+              else
+                echo "$file is new: there is no baseline, so review its eval results by hand"
+              fi
+            done
+  ```
+
+  Add `ANTHROPIC_API_KEY` as a repository secret (Settings, then Secrets and
+  variables, then Actions). Use a key for a separate workspace with its own spend
+  limit, so CI spending is easy to see and to cap. For local runs, use
+  `ant auth login` or `ANTHROPIC_API_KEY` in a `.env` file that git ignores:
+
+  ```sh title=".env.example"
+  ANTHROPIC_API_KEY=
+  ```
+
+  The workflow runs only when prompts, the lockfile, or the cases change, because
+  each run costs money: 16 cases, two runs, two variants is 64 requests, a fraction
+  of a dollar for this set at low effort. GitHub doesn't give secrets to workflows
+  run from forks' pull requests, so for an open-source project, run the gate on a
+  branch in the main repository or after a maintainer's approval.
+
+  A new prompt has no baseline. The workflow says so, and the reviewer looks at its
+  eval results by hand. To check the setup, change the prompt in a way that should
+  fail, such as deleting the rule that damaged items win over billing, and confirm
+  that the gate blocks it before you try a real improvement.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- A prompt change is a behavior change. Keep prompts and their settings in files in
+  version control, reviewed like code.
+- Give each prompt a version number for people and a content fingerprint for code,
+  and fail the build when the content changes without a new version.
+- Log the prompt version, fingerprint, and request ID with every request, and leave
+  customer text out of the log.
+- Gate changes on evals: the candidate against the base branch on the same cases,
+  with a minimum bar, a regression rule, and repeat runs.
+- Grow the eval set with every production bug, because the gate is only as good as
+  its cases.
+</KeyTakeaways>

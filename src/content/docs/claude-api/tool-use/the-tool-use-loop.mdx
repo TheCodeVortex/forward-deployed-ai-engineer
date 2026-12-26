@@ -1,0 +1,690 @@
+---
+title: The tool use loop
+description: Run Claude's tool calls and send back the results, by hand or with the SDK's tool runner, with error handling and limits that keep the loop safe.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 50
+prerequisites:
+  - claude-api/tool-use/defining-tools
+objectives:
+  - Handle the tool_use stop reason and return tool_result blocks correctly
+  - Run the loop by hand or with the SDK's tool runner
+  - Report tool errors to the model and put limits on the loop
+tags: [claude-api, tool-use, agents]
+lastUpdated: 2026-12-25
+lastVerified: 2026-12-25
+sources:
+  - label: Handle tool calls (Claude docs)
+    url: https://platform.claude.com/docs/en/agents-and-tools/tool-use/handle-tool-calls
+  - label: Tool runner (Claude docs)
+    url: https://platform.claude.com/docs/en/agents-and-tools/tool-use/tool-runner
+  - label: How tool use works (Claude docs)
+    url: https://platform.claude.com/docs/en/agents-and-tools/tool-use/how-tool-use-works
+  - label: Handling stop reasons (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/handling-stop-reasons
+sidebar:
+  order: 2
+---
+
+import {
+  Callout,
+  Exercise,
+  KeyTakeaways,
+  Quiz,
+  Steps,
+  TabItem,
+  Tabs,
+  Term,
+} from '~/components/mdx';
+
+A tool definition tells Claude what it *could* call. The loop is the code that makes
+those calls happen: send a request, run whatever tools Claude asks for, send back the
+results, and repeat until Claude has an answer. This loop is the core of every
+<Term id="agent" />, and you'll write it many times. The good news: it's short.
+
+## How a tool call flows
+
+<Steps>
+
+1. You send a request with `tools` and the user's message.
+2. Claude decides a tool would help. The response has `stop_reason: "tool_use"` and one
+   or more `tool_use` blocks, each with an `id`, a `name`, and an `input`.
+3. Your code runs each tool.
+4. You send a new request: the earlier messages, then Claude's response **unchanged** as
+   an assistant message, then a user message with one `tool_result` block per
+   `tool_use` block.
+5. Claude reads the results. It either calls more tools (back to step 3) or answers,
+   with `stop_reason: "end_turn"`.
+
+</Steps>
+
+Here's what the messages look like after one round:
+
+```json
+[
+  { "role": "user", "content": "Where's my parcel? It's NW482913377GB." },
+  {
+    "role": "assistant",
+    "content": [
+      { "type": "thinking", "thinking": "", "signature": "..." },
+      {
+        "type": "tool_use",
+        "id": "toolu_01A0...",
+        "name": "shipments_track",
+        "input": { "tracking_number": "NW482913377GB" }
+      }
+    ]
+  },
+  {
+    "role": "user",
+    "content": [
+      {
+        "type": "tool_result",
+        "tool_use_id": "toolu_01A0...",
+        "content": "{\"status\": \"out_for_delivery\", \"estimated_delivery\": \"2026-12-24\"}"
+      }
+    ]
+  }
+]
+```
+
+## The rules for tool results
+
+The API is strict about this part, and most loop bugs break one of these rules:
+
+- **One `tool_result` for every `tool_use`**, matched by `tool_use_id`, even if the tool
+  failed. If you decide not to run a call, still answer it, with `is_error: true` and a
+  message such as "Not executed: the user declined."
+- **Results go in the very next user message.** Nothing can come between the assistant
+  message with the calls and the user message with the results.
+- **Results come first** in that message. Any text you add goes after all the
+  `tool_result` blocks.
+- **Append the assistant content unchanged**, thinking blocks included. Don't rebuild it
+  from the text. Claude Opus 5.6 ties its thinking blocks to the conversation that
+  produced them, so a history you've edited can fail with a 400 error.
+- **Send the same tools** on every request in the loop. Changing them mid-loop breaks the
+  cache and can break the history check.
+
+`content` can be a string, as here, or a list of `text`, `image`, `document`, or
+`search_result` blocks, so a tool can return a screenshot or a PDF page.
+
+## A loop by hand
+
+This loop uses the two tools from the previous lesson, saved as `tools.py` or `tools.ts`.
+The fake data stands in for your real systems.
+
+<Tabs syncKey="lang">
+  <TabItem label="Python">
+
+  ```python title="loop.py"
+  """A manual tool-use loop: call Claude, run the tools it asks for, send the results back.
+
+  Needs tools.py (the TOOLS list from "Defining tools") in the same folder.
+  """
+
+  import json
+  from collections.abc import Callable
+  from typing import Any
+
+  import anthropic
+  from anthropic.types import MessageParam, ToolResultBlockParam, ToolUseBlock
+
+  from tools import TOOLS
+
+  MODEL = "claude-opus-5-6"
+  MAX_TURNS = 10  # a ceiling on model calls, so a confused loop can't run forever
+  SYSTEM = "You help customers of a UK parcel company. Use the tools to answer."
+
+  PARCELS = {
+      "NW482913377GB": {
+          "status": "out_for_delivery",
+          "last_scan": "Leeds depot, 2026-12-24 07:12",
+          "estimated_delivery": "2026-12-24",
+      }
+  }
+
+
+  def shipments_track(tracking_number: str) -> dict[str, str]:
+      parcel = PARCELS.get(tracking_number)
+      if parcel is None:
+          # An instructive message helps Claude recover: say what was wrong and what to do.
+          raise LookupError(
+              f"No parcel has tracking number {tracking_number}. Ask the customer to check it; "
+              "it's 13 characters, like NW482913377GB."
+          )
+      return parcel
+
+
+  def kb_search(query: str, region: str) -> list[dict[str, str]]:
+      return [
+          {
+              "title": "My parcel says delivered but hasn't arrived",
+              "url": f"https://help.example.com/{region}/delivered-not-received",
+              "excerpt": "Check with neighbours and your safe place, then contact us in 48 hours.",
+          }
+      ]
+
+
+  HANDLERS: dict[str, Callable[..., Any]] = {
+      "shipments_track": shipments_track,
+      "kb_search": kb_search,
+  }
+
+
+  def run_tool(call: ToolUseBlock) -> ToolResultBlockParam:
+      """Run one tool call and wrap the outcome, success or failure, as a tool_result block."""
+      print(f"  tool: {call.name}({json.dumps(call.input)})")
+      handler = HANDLERS.get(call.name)
+      if handler is None:
+          return {
+              "type": "tool_result",
+              "tool_use_id": call.id,
+              "is_error": True,
+              "content": f"Unknown tool {call.name}.",
+          }
+      try:
+          result = handler(**call.input)
+      except Exception as exc:  # report every failure to Claude instead of crashing the loop
+          return {
+              "type": "tool_result",
+              "tool_use_id": call.id,
+              "is_error": True,
+              "content": str(exc),
+          }
+      return {"type": "tool_result", "tool_use_id": call.id, "content": json.dumps(result)}
+
+
+  def answer(client: anthropic.Anthropic, question: str) -> str:
+      messages: list[MessageParam] = [{"role": "user", "content": question}]
+      for _ in range(MAX_TURNS):
+          response = client.messages.create(
+              model=MODEL, max_tokens=16000, system=SYSTEM, tools=TOOLS, messages=messages
+          )
+          # Append the whole content, thinking blocks included, not just the text.
+          messages.append({"role": "assistant", "content": response.content})
+          if response.stop_reason != "tool_use":
+              break
+          results = [run_tool(block) for block in response.content if block.type == "tool_use"]
+          messages.append({"role": "user", "content": results})
+      else:
+          raise RuntimeError(f"No answer after {MAX_TURNS} model calls")
+
+      if response.stop_reason != "end_turn":
+          raise RuntimeError(f"Stopped early: {response.stop_reason}")
+      return "".join(block.text for block in response.content if block.type == "text")
+
+
+  if __name__ == "__main__":
+      print(answer(anthropic.Anthropic(), "Where's my parcel? It's NW482913377GB."))
+  ```
+
+  </TabItem>
+  <TabItem label="TypeScript">
+
+  ```ts title="loop.ts"
+  // A manual tool-use loop. Needs tools.ts, exporting the tools array from "Defining tools".
+  import Anthropic from "@anthropic-ai/sdk";
+  import { tools } from "./tools.js";
+
+  const MODEL = "claude-opus-5-6";
+  const MAX_TURNS = 10;
+  const SYSTEM = "You help customers of a UK parcel company. Use the tools to answer.";
+
+  const parcels: Record<string, object> = {
+    NW482913377GB: {
+      status: "out_for_delivery",
+      last_scan: "Leeds depot, 2026-12-24 07:12",
+      estimated_delivery: "2026-12-24",
+    },
+  };
+
+  type Handler = (input: Record<string, unknown>) => unknown;
+
+  const handlers: Record<string, Handler> = {
+    shipments_track: (input) => {
+      const trackingNumber = String(input.tracking_number);
+      const parcel = parcels[trackingNumber];
+      if (!parcel) {
+        throw new Error(
+          `No parcel has tracking number ${trackingNumber}. Ask the customer to check it; ` +
+            "it's 13 characters, like NW482913377GB.",
+        );
+      }
+      return parcel;
+    },
+  };
+
+  async function runTool(call: Anthropic.ToolUseBlock): Promise<Anthropic.ToolResultBlockParam> {
+    console.log(`  tool: ${call.name}(${JSON.stringify(call.input)})`);
+    const handler = handlers[call.name];
+    if (!handler) {
+      const content = `Unknown tool ${call.name}.`;
+      return { type: "tool_result", tool_use_id: call.id, is_error: true, content };
+    }
+    try {
+      const result = await handler(call.input as Record<string, unknown>);
+      return { type: "tool_result", tool_use_id: call.id, content: JSON.stringify(result) };
+    } catch (err) {
+      return { type: "tool_result", tool_use_id: call.id, is_error: true, content: String(err) };
+    }
+  }
+
+  export async function answer(client: Anthropic, question: string): Promise<string> {
+    const messages: Anthropic.MessageParam[] = [{ role: "user", content: question }];
+    for (let turn = 0; turn < MAX_TURNS; turn++) {
+      const response = await client.messages.create({
+        model: MODEL,
+        max_tokens: 16000,
+        system: SYSTEM,
+        tools,
+        messages,
+      });
+      messages.push({ role: "assistant", content: response.content });
+      if (response.stop_reason !== "tool_use") {
+        if (response.stop_reason !== "end_turn") {
+          throw new Error(`Stopped early: ${response.stop_reason}`);
+        }
+        return response.content.map((block) => (block.type === "text" ? block.text : "")).join("");
+      }
+      const calls = response.content.filter((block) => block.type === "tool_use");
+      messages.push({ role: "user", content: await Promise.all(calls.map(runTool)) });
+    }
+    throw new Error(`No answer after ${MAX_TURNS} model calls`);
+  }
+
+  console.log(await answer(new Anthropic(), "Where's my parcel? It's NW482913377GB."));
+  ```
+
+  </TabItem>
+</Tabs>
+
+Four details make this loop production-shaped:
+
+- **`MAX_TURNS`** caps the number of model calls. Without it, a model stuck calling a
+  failing tool loops until your bill notices.
+- **Every exception becomes a result.** The loop never crashes because a tool did;
+  Claude gets an error it can act on.
+- **It checks the final stop reason.** Anything other than `end_turn` (`max_tokens`,
+  `refusal`, `model_context_window_exceeded`, `schema_enforcement_failed`) means there's
+  no complete answer, so the loop raises instead of returning half a reply.
+- **It logs each call.** When something goes wrong in production, the sequence of tool
+  calls is the first thing you'll want to see.
+
+## The SDK tool runner
+
+The Python and TypeScript SDKs include a tool runner (in beta) that runs this loop for
+you. You write the tool functions; it builds the schemas, calls the API, runs the tools,
+wraps exceptions as `is_error` results, and stops when Claude answers or after
+`max_iterations` calls.
+
+<Tabs syncKey="lang">
+  <TabItem label="Python">
+
+  ```python title="runner.py"
+  """The same assistant with the SDK's tool runner (beta), which runs the loop for you."""
+
+  import json
+
+  import anthropic
+  from anthropic import beta_tool
+
+  PARCELS = {
+      "NW482913377GB": {
+          "status": "out_for_delivery",
+          "last_scan": "Leeds depot, 2026-12-24 07:12",
+          "estimated_delivery": "2026-12-24",
+      }
+  }
+
+
+  @beta_tool
+  def shipments_track(tracking_number: str) -> str:
+      """Look up the current status of one parcel by its tracking number.
+
+      Returns the status, the last scan location and time, and the estimated delivery date.
+      Use it whenever the customer asks where a parcel is and has given a tracking number.
+      It can't search by name or order number, so ask for the tracking number if it's missing.
+
+      Args:
+          tracking_number: The 13-character tracking number, such as NW482913377GB, with no spaces.
+      """
+      parcel = PARCELS.get(tracking_number)
+      if parcel is None:
+          # The runner turns an exception into a tool_result with is_error set.
+          raise LookupError(f"No parcel has tracking number {tracking_number}. Ask the customer.")
+      return json.dumps(parcel)
+
+
+  def main() -> None:
+      client = anthropic.Anthropic()
+      runner = client.beta.messages.tool_runner(
+          model="claude-opus-5-6",
+          max_tokens=16000,
+          max_iterations=10,
+          system="You help customers of a UK parcel company. Use the tools to answer.",
+          tools=[shipments_track],
+          messages=[{"role": "user", "content": "Where's my parcel? It's NW482913377GB."}],
+      )
+      for message in runner:  # one message per model call; use runner.until_done() to skip these
+          for block in message.content:
+              if block.type == "tool_use":
+                  print(f"  tool: {block.name}({json.dumps(block.input)})")
+              elif block.type == "text":
+                  print(block.text)
+
+
+  if __name__ == "__main__":
+      main()
+  ```
+
+  `@beta_tool` builds the schema from the type hints and the docstring's `Args:`
+  section, so the docstring *is* the tool description. Write it with the same care.
+  For async code, use `@beta_async_tool` with `async def`.
+
+  </TabItem>
+  <TabItem label="TypeScript">
+
+  ```ts title="runner.ts"
+  // The same assistant with the SDK's tool runner (beta), which runs the loop for you.
+  import Anthropic from "@anthropic-ai/sdk";
+  import { betaZodTool } from "@anthropic-ai/sdk/helpers/beta/zod";
+  import { z } from "zod";
+
+  const parcels: Record<string, object> = {
+    NW482913377GB: {
+      status: "out_for_delivery",
+      last_scan: "Leeds depot, 2026-12-24 07:12",
+      estimated_delivery: "2026-12-24",
+    },
+  };
+
+  const shipmentsTrack = betaZodTool({
+    name: "shipments_track",
+    description:
+      "Look up the current status of one parcel by its tracking number. Returns the status, " +
+      "the last scan location and time, and the estimated delivery date. Use it whenever the " +
+      "customer asks where a parcel is and has given a tracking number. It can't search by " +
+      "name or order number, so ask for the tracking number if it's missing.",
+    inputSchema: z.object({
+      tracking_number: z
+        .string()
+        .describe("The 13-character tracking number, such as NW482913377GB, with no spaces."),
+    }),
+    run: async ({ tracking_number }) => {
+      const parcel = parcels[tracking_number];
+      if (!parcel) {
+        // The runner turns a thrown error into a tool_result with is_error set.
+        throw new Error(`No parcel has tracking number ${tracking_number}. Ask the customer.`);
+      }
+      return JSON.stringify(parcel);
+    },
+  });
+
+  const client = new Anthropic();
+  const finalMessage = await client.beta.messages.toolRunner({
+    model: "claude-opus-5-6",
+    max_tokens: 16000,
+    max_iterations: 10,
+    system: "You help customers of a UK parcel company. Use the tools to answer.",
+    tools: [shipmentsTrack],
+    messages: [{ role: "user", content: "Where's my parcel? It's NW482913377GB." }],
+  });
+
+  for (const block of finalMessage.content) {
+    if (block.type === "text") console.log(block.text);
+  }
+  ```
+
+  `betaZodTool` builds the schema from the Zod object and validates Claude's input
+  against it before calling `run`. You need `zod` installed (`npm install zod`).
+
+  </TabItem>
+</Tabs>
+
+Which to use? The runner is the quickest way to a working assistant. Write the loop
+yourself when you need control between steps: asking a person to approve a call before
+it runs, custom logging or tracing, or running some calls differently from others. The
+manual loop is also what you'll debug in production either way, so know how it works
+even if you use the runner.
+
+<Callout type="note" title="The runner and message threads">
+  Where the API offers message threads (a beta that keeps the conversation server-side
+  so each request sends only new messages), the runner uses one by default. On a thread
+  you can't change the system prompt or the tools partway through, and threads aren't
+  eligible for zero data retention. The tool runner docs show how to create a runner
+  without one.
+</Callout>
+
+## Errors, limits, and timeouts
+
+**Write error messages for the model.** An `is_error` result is read by Claude, which
+then decides what to do next. "Error 404" gives it nothing. "No parcel has tracking
+number NW48291337GB. Ask the customer to check it; it's 13 characters" tells it exactly
+how to recover. Keep internal details, such as stack traces and hostnames, out: log
+those for yourself.
+
+**Separate expected failures from broken systems.** A not-found order is a normal answer
+the model should handle. A database timeout isn't the model's problem to diagnose;
+return a short "the system isn't responding, apologize and suggest trying later" and
+alert yourself.
+
+**Put a timeout on every tool.** Set timeouts on the HTTP clients and database calls your
+tools make. A tool that hangs holds the whole conversation, and the user is watching a
+spinner.
+
+**Limit the loop.** Cap model calls per question (`MAX_TURNS`, `max_iterations`), and
+for long-running agents, cap total tokens or cost too.
+
+**Treat results as untrusted.** Tool results often carry text from outside: web pages,
+emails, tickets. That text can contain instructions aimed at the model, which is
+<Term id="prompt-injection" />. Keep it inside `tool_result` blocks, never in the system
+prompt, and don't give the loop tools whose misuse you can't afford.
+[Track 9](/security/) covers defenses in depth.
+
+<Callout type="warning">
+  The model chooses which tools to call and with what arguments, so anyone who can talk
+  to it can try to make it call them. Every tool must enforce its own permissions, with
+  the user's identity from your session, not from the model's arguments. And any tool
+  that changes something (refunds, emails, deletions) needs a confirmation step outside
+  the model.
+</Callout>
+
+<Callout type="in-the-field">
+  In a first deployment, log every tool call with its input, result size, error, and
+  duration, and review a sample each day for the first weeks. You'll find tools called
+  with wrong arguments, tools never called, and results so long they crowd out the
+  conversation. Each one is a description or design fix, and it's cheaper to find it in
+  the logs than in a customer complaint.
+</Callout>
+
+<Callout type="interview-angle">
+  "Walk me through what happens when a tool fails." A strong answer covers the whole
+  path: the exception is caught, turned into a `tool_result` with `is_error` and an
+  actionable message, the model decides whether to retry, ask the user, or give up, and
+  the loop's turn limit stops a retry spiral. Then mention logging and alerting for
+  failures that aren't the user's fault.
+</Callout>
+
+<Exercise title="An assistant that looks up orders" minutes={45}>
+  Take the three shop tools from the previous lesson's exercise (`orders_get`,
+  `orders_list_for_customer`, `returns_check_eligibility`) and build the assistant
+  around them with a manual loop. Requirements:
+
+  - A fake order store with at least two orders for the signed-in customer.
+  - Customers can only see their own orders, enforced in code.
+  - Not-found orders and system failures return different, model-friendly errors.
+  - The loop logs each turn and each tool call, and gives up politely after 8 turns.
+
+  Test it with "Has SO-104233 shipped yet?" and "Can I still return the lamp I bought?".
+
+  <div slot="hint">
+    Write one helper that loads an order and checks that it belongs to the session's
+    customer, and use it in every tool that takes an order number. Return the same error
+    for "doesn't exist" and "isn't yours", so nobody can probe for other customers'
+    order numbers.
+  </div>
+
+  <div slot="solution">
+
+  ```python title="orders_assistant.py"
+  """An order-lookup assistant with a manual tool loop (exercise solution).
+
+  Needs shop_tools.py (TOOLS and SYSTEM from "Defining tools") in the same folder.
+  """
+
+  import json
+  import logging
+  from collections.abc import Callable
+  from datetime import date
+  from typing import Any
+
+  import anthropic
+  from anthropic.types import MessageParam, ToolResultBlockParam, ToolUseBlock
+
+  from shop_tools import SYSTEM, TOOLS
+
+  logging.basicConfig(format="%(message)s")
+  log = logging.getLogger("orders")
+  log.setLevel(logging.INFO)
+
+  MODEL = "claude-opus-5-6"
+  MAX_TURNS = 8
+  SESSION_EMAIL = "maya@example.com"  # from your auth layer, never from the model
+  TODAY = date(2026, 12, 25)
+
+  ORDERS: dict[str, dict[str, Any]] = {
+      "SO-104233": {
+          "email": "maya@example.com",
+          "date": "2026-12-02",
+          "status": "shipped",
+          "items": [{"name": "Arc floor lamp", "qty": 1, "price": 89.00}],
+          "total": 89.00,
+          "tracking_number": "NW482913377GB",
+      },
+      "SO-104871": {
+          "email": "maya@example.com",
+          "date": "2026-12-19",
+          "status": "paid",
+          "items": [{"name": "Linen cushion", "qty": 2, "price": 18.50}],
+          "total": 37.00,
+          "tracking_number": None,
+      },
+  }
+
+
+  class ToolError(Exception):
+      """A failure to report back to Claude as an is_error tool result."""
+
+
+  def own_order(order_number: str) -> dict[str, Any]:
+      order = ORDERS.get(order_number)
+      # Same message for "doesn't exist" and "not yours", so nothing leaks.
+      if order is None or order["email"] != SESSION_EMAIL:
+          raise ToolError(f"No order {order_number} on this account. Ask the customer to check it.")
+      return order
+
+
+  def orders_get(order_number: str) -> dict[str, Any]:
+      return {k: v for k, v in own_order(order_number).items() if k != "email"}
+
+
+  def orders_list_for_customer(email: str, status: str | None) -> list[dict[str, Any]]:
+      if email != SESSION_EMAIL:
+          log.warning("model passed email %r; using the session's instead", email)
+      rows = [
+          {"order_number": n, "date": o["date"], "status": o["status"], "total": o["total"]}
+          for n, o in ORDERS.items()
+          if o["email"] == SESSION_EMAIL and (status is None or o["status"] == status)
+      ]
+      return sorted(rows, key=lambda row: row["date"], reverse=True)
+
+
+  def returns_check_eligibility(order_number: str) -> list[dict[str, Any]]:
+      order = own_order(order_number)
+      days = (TODAY - date.fromisoformat(order["date"])).days
+      eligible = order["status"] in ("shipped", "delivered") and days <= 30
+      reason = "within 30 days" if eligible else "not yet shipped or older than 30 days"
+      return [
+          {"item": item["name"], "eligible": eligible, "reason": reason} for item in order["items"]
+      ]
+
+
+  HANDLERS: dict[str, Callable[..., Any]] = {
+      "orders_get": orders_get,
+      "orders_list_for_customer": orders_list_for_customer,
+      "returns_check_eligibility": returns_check_eligibility,
+  }
+
+
+  def run_tool(call: ToolUseBlock) -> ToolResultBlockParam:
+      log.info("tool %s %s", call.name, json.dumps(call.input))
+      try:
+          result = HANDLERS[call.name](**call.input)
+      except ToolError as exc:
+          return {
+              "type": "tool_result",
+              "tool_use_id": call.id,
+              "is_error": True,
+              "content": str(exc),
+          }
+      except Exception:
+          log.exception("tool %s failed", call.name)
+          return {
+              "type": "tool_result",
+              "tool_use_id": call.id,
+              "is_error": True,
+              "content": "The order system isn't responding. Apologize and suggest trying later.",
+          }
+      return {"type": "tool_result", "tool_use_id": call.id, "content": json.dumps(result)}
+
+
+  def answer(client: anthropic.Anthropic, question: str) -> str:
+      messages: list[MessageParam] = [{"role": "user", "content": question}]
+      for turn in range(1, MAX_TURNS + 1):
+          response = client.messages.create(
+              model=MODEL, max_tokens=16000, system=SYSTEM, tools=TOOLS, messages=messages
+          )
+          log.info("turn %d: %s", turn, response.stop_reason)
+          messages.append({"role": "assistant", "content": response.content})
+          if response.stop_reason == "end_turn":
+              return "".join(block.text for block in response.content if block.type == "text")
+          if response.stop_reason != "tool_use":
+              raise RuntimeError(f"Stopped early: {response.stop_reason}")
+          calls = [block for block in response.content if block.type == "tool_use"]
+          messages.append({"role": "user", "content": [run_tool(call) for call in calls]})
+      return "Sorry, I couldn't finish that. A member of the team will follow up."
+
+
+  if __name__ == "__main__":
+      client = anthropic.Anthropic()
+      for question in ("Has SO-104233 shipped yet?", "Can I still return the lamp I bought?"):
+          print(f"> {question}\n{answer(client, question)}\n")
+  ```
+
+  Things to check in your version:
+
+  - `orders_list_for_customer` ignores the email Claude passes and uses the session's.
+    The log line shows when they differ, which is worth knowing about.
+  - The internal failure path logs the real exception for you and gives Claude only a
+    short, safe message.
+  - For the lamp question, a good run calls `orders_list_for_customer` first (there's no
+    order number in the question), then `returns_check_eligibility` for SO-104233. If
+    your run skips the first call and guesses an order number, the error message steers
+    it back.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- The loop: send, check for `stop_reason: "tool_use"`, run the tools, send one
+  `tool_result` per call in the next user message, repeat until `end_turn`.
+- Append Claude's content unchanged, results first, the same tools every time.
+- The SDK tool runner runs the loop for you. Write it by hand when you need approvals or
+  control between steps.
+- Turn every tool failure into an `is_error` result with a message the model can act on.
+- Cap the turns, time out the tools, enforce permissions in code, and treat results as
+  untrusted.
+</KeyTakeaways>

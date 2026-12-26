@@ -1,0 +1,390 @@
+---
+title: Async Python
+description: Write concurrent I/O code with asyncio, using tasks, gather and task groups, timeouts, cancellation, and limits on how many requests run at once.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 40
+prerequisites:
+  - foundations/production-python/project-setup-and-tooling
+objectives:
+  - Explain when async helps and when it doesn't
+  - Run requests concurrently with tasks, gather, and task groups
+  - Add timeouts and handle cancellation correctly
+  - Limit concurrency with semaphores
+tags: [foundations, python, async, concurrency]
+lastUpdated: 2026-12-25
+lastVerified: 2026-12-25
+sources:
+  - label: asyncio (Python docs)
+    url: https://docs.python.org/3/library/asyncio.html
+  - label: HTTPX async support
+    url: https://www.python-httpx.org/async/
+sidebar:
+  order: 3
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz } from '~/components/mdx';
+
+AI integration code spends most of its time waiting: for the model, the customer's
+CRM, a database, a webhook. A model call can take 30 seconds. If you make 200 of
+them one after another, the job takes over an hour and your computer is idle for
+almost all of it.
+
+`asyncio` lets one Python process wait on many things at once. Used well, it turns
+that hour into a few minutes. Used badly, it gets you rate limited, or quietly runs
+everything one at a time anyway.
+
+## The event loop in plain terms
+
+An async program has one **event loop** that runs one piece of code at a time. When
+a function reaches `await` on something slow, like a network response, it pauses
+and hands control back to the loop. The loop runs other code until the response
+arrives, then resumes the function where it left off.
+
+That gives two rules:
+
+- **Async helps with waiting (I/O), not with computing.** Ten network calls can wait
+  together. Ten CPU-heavy calculations still run one at a time.
+- **Anything that blocks without `await` blocks everything.** `time.sleep(5)`, the
+  `requests` library, or a slow synchronous database driver freezes the whole loop,
+  and every other task with it.
+
+## async, await, and running things together
+
+An `async def` function returns a coroutine. Nothing runs until you `await` it.
+Awaiting one coroutine after another is still sequential:
+
+```python title="concurrency.py"
+import asyncio
+import time
+
+
+async def fetch(source: str, seconds: float) -> str:
+    await asyncio.sleep(seconds)  # stands in for a network call
+    return f"{source}: ok"
+
+
+async def main() -> None:
+    start = time.perf_counter()
+    for source in ["crm", "helpdesk", "billing"]:
+        await fetch(source, 1)  # waits for each before starting the next
+    print(f"one at a time: {time.perf_counter() - start:.1f}s")
+
+    start = time.perf_counter()
+    results = await asyncio.gather(fetch("crm", 1), fetch("helpdesk", 1), fetch("billing", 1))
+    print(f"together:      {time.perf_counter() - start:.1f}s", results)
+
+
+asyncio.run(main())
+```
+
+```text
+one at a time: 3.0s
+together:      1.0s ['crm: ok', 'helpdesk: ok', 'billing: ok']
+```
+
+`asyncio.gather` runs the coroutines concurrently and returns their results in the
+order you passed them, not the order they finished. `asyncio.run(main())` starts
+the loop. Call it once, at the top of your program.
+
+### Task groups: concurrency that cleans up after itself
+
+`gather` has a problem: if one coroutine fails, the others keep running in the
+background. A **task group** cancels the rest as soon as one fails, and waits for
+all of them before moving on:
+
+```python title="task_group.py"
+import asyncio
+
+
+async def fetch(source: str) -> str:
+    await asyncio.sleep(0.5)
+    if source == "billing":
+        raise ConnectionError("billing API is down")
+    return f"{source}: ok"
+
+
+async def main() -> None:
+    try:
+        async with asyncio.TaskGroup() as tg:
+            crm = tg.create_task(fetch("crm"))
+            billing = tg.create_task(fetch("billing"))
+        print(crm.result(), billing.result())
+    except* ConnectionError as group:
+        for error in group.exceptions:
+            print(f"failed: {error}")
+
+
+asyncio.run(main())
+```
+
+```text
+failed: billing API is down
+```
+
+A task group raises an `ExceptionGroup`, because several tasks can fail at once.
+`except*` catches the matching errors inside it.
+
+Pick between them like this:
+
+| You want | Use |
+| -------- | --- |
+| All results, and one failure means the whole step failed | `asyncio.TaskGroup` |
+| As many results as possible, even if some fail | `asyncio.gather(..., return_exceptions=True)`, then check each result |
+
+The second is common in bulk jobs: if 3 of 500 documents fail to process, you want
+the other 497 and a list of the 3.
+
+## Timeouts and cancellation
+
+Never wait forever on something you don't control. Wrap the wait in
+`asyncio.timeout`:
+
+```python title="timeouts.py"
+import asyncio
+
+
+async def slow_report() -> str:
+    try:
+        await asyncio.sleep(10)
+        return "report"
+    finally:
+        print("cleaning up")  # runs on cancellation too
+
+
+async def main() -> None:
+    try:
+        async with asyncio.timeout(2):
+            print(await slow_report())
+    except TimeoutError:
+        print("gave up after 2s")
+
+
+asyncio.run(main())
+```
+
+```text
+cleaning up
+gave up after 2s
+```
+
+When the timeout expires, asyncio **cancels** the task: it raises `CancelledError`
+at the `await` where the task is paused. That's why the `finally` block runs. Two
+rules for cancellation:
+
+- Put cleanup, like closing connections or releasing locks, in `finally` or an
+  `async with` block.
+- Don't catch `CancelledError` and carry on. If you must catch it to log something,
+  re-raise it. Swallowing it breaks timeouts and shutdown.
+
+<Callout type="note">
+  HTTP clients have their own timeouts as well: `httpx.AsyncClient(timeout=10.0)`
+  limits each request. Use both: a per-request timeout in the client, and
+  `asyncio.timeout` around a whole multi-step operation.
+</Callout>
+
+## Limiting concurrency
+
+"Run everything at once" breaks as soon as there's real volume. 500 concurrent
+requests will hit a rate limit, exhaust connections, or look like an attack to the
+customer's firewall. Cap the number in flight with a **semaphore**:
+
+```python title="semaphore.py"
+import asyncio
+
+limit = asyncio.Semaphore(5)  # at most 5 at a time
+in_flight = 0
+
+
+async def process(doc_id: int) -> int:
+    global in_flight
+    async with limit:
+        in_flight += 1
+        peak = in_flight
+        await asyncio.sleep(0.1)  # the real work
+        in_flight -= 1
+        return peak
+
+
+async def main() -> None:
+    peaks = await asyncio.gather(*(process(i) for i in range(50)))
+    print(f"50 documents, never more than {max(peaks)} at once")
+
+
+asyncio.run(main())
+```
+
+```text
+50 documents, never more than 5 at once
+```
+
+You still create all 50 coroutines at once, but only 5 can be inside the
+`async with limit` block at a time. The rest wait their turn.
+
+The Claude API lesson on [errors and rate limits](/claude-api/api-essentials/errors-and-rate-limits/)
+uses the same pattern for bulk classification.
+
+## Calling blocking code
+
+Sometimes the library you need has no async version. Run it in a thread so it
+doesn't block the loop:
+
+```python
+import asyncio
+import time
+
+
+def legacy_lookup(customer_id: int) -> str:  # a blocking SDK you can't change
+    time.sleep(1)
+    return f"customer {customer_id}"
+
+
+async def main() -> None:
+    results = await asyncio.gather(*(asyncio.to_thread(legacy_lookup, i) for i in range(5)))
+    print(results)  # about 1s in total, not 5
+
+
+asyncio.run(main())
+```
+
+Threads are fine for a handful of blocking calls. For heavy CPU work, use a process
+pool (`concurrent.futures.ProcessPoolExecutor`) instead.
+
+## Real HTTP calls
+
+Use one `httpx.AsyncClient` for the whole job, not one per request. The client keeps
+connections open and reuses them, which is much faster, and its limits add a second
+cap on top of your semaphore:
+
+```python
+import httpx
+
+client = httpx.AsyncClient(
+    timeout=httpx.Timeout(10.0, connect=5.0),
+    limits=httpx.Limits(max_connections=10),
+    headers={"User-Agent": "support-sync/1.0"},
+)
+# ... use it, then: await client.aclose()  (or use `async with`)
+```
+
+The official Anthropic SDK has an async client too, `anthropic.AsyncAnthropic`, with
+the same methods as the synchronous one.
+
+<Callout type="note" title="httpx and httpx2">
+  [httpx2](https://github.com/pydantic/httpx2) is Pydantic's maintained continuation
+  of HTTPX, with the same API under a new import name. The Anthropic SDK uses it.
+  This wiki uses `httpx`, which most existing codebases have, and everything here
+  works the same with `import httpx2`.
+</Callout>
+
+<Callout type="in-the-field">
+  Ask the customer about limits before you run a bulk job against their systems,
+  not after their on-call engineer pages you. Many internal APIs have no rate
+  limiting at all, and a well-meaning backfill at 50 requests a second can take one
+  down. Start slow, watch their error rate, and agree on a window to run it in.
+</Callout>
+
+<Exercise title="Fetch 100 URLs politely" minutes={30}>
+  Write `fetch_all(urls)` that downloads a list of URLs and returns a report:
+
+  - At most 10 requests in flight at once.
+  - A 10-second timeout per request.
+  - A failure in one URL doesn't stop the others. Record the status code or the error
+    for each URL.
+  - Print how many succeeded, how many failed, and the total time.
+
+  To test it without hitting real servers, use an `httpx.MockTransport` that waits a
+  random 50–300 ms and fails a few requests.
+
+  <div slot="hint">
+    Create one `AsyncClient` and one `Semaphore`. Write a `fetch_one` coroutine that
+    catches `httpx.HTTPError` and returns a result either way, then `gather` them.
+    Since `fetch_one` never raises, you don't need `return_exceptions`.
+  </div>
+
+  <div slot="solution">
+
+  ```python title="fetch_all.py"
+  import asyncio
+  import random
+  import time
+  from dataclasses import dataclass
+
+  import httpx
+
+
+  @dataclass
+  class Result:
+      url: str
+      status: int | None = None
+      error: str | None = None
+
+
+  async def fetch_one(client: httpx.AsyncClient, limit: asyncio.Semaphore, url: str) -> Result:
+      async with limit:
+          try:
+              response = await client.get(url)
+              return Result(url, status=response.status_code)
+          except httpx.HTTPError as error:
+              return Result(url, error=type(error).__name__)
+
+
+  async def fetch_all(
+      urls: list[str], transport: httpx.AsyncBaseTransport | None = None
+  ) -> list[Result]:
+      limit = asyncio.Semaphore(10)
+      async with httpx.AsyncClient(timeout=10.0, transport=transport) as client:
+          return await asyncio.gather(*(fetch_one(client, limit, url) for url in urls))
+
+
+  async def fake_server(request: httpx.Request) -> httpx.Response:
+      """Stands in for real servers: random latency, some failures."""
+      await asyncio.sleep(random.uniform(0.05, 0.3))  # noqa: S311 (not for security)
+      if request.url.path.endswith("7"):
+          raise httpx.ConnectTimeout("timed out", request=request)
+      if request.url.path.endswith("3"):
+          return httpx.Response(503)
+      return httpx.Response(200, text="ok")
+
+
+  async def main() -> None:
+      urls = [f"https://example.com/page/{i}" for i in range(100)]
+      start = time.perf_counter()
+      results = await fetch_all(urls, transport=httpx.MockTransport(fake_server))
+      ok = [r for r in results if r.status == 200]
+      failed = [r for r in results if r.status != 200]
+      print(f"{len(ok)} ok, {len(failed)} failed in {time.perf_counter() - start:.1f}s")
+      for r in failed[:3]:
+          print(f"  {r.url}: {r.status or r.error}")
+
+
+  asyncio.run(main())
+  ```
+
+  ```text
+  80 ok, 20 failed in 1.8s
+    https://example.com/page/3: 503
+    https://example.com/page/7: ConnectTimeout
+    https://example.com/page/13: 503
+  ```
+
+  Your total time will differ. One at a time it would take about 17 seconds. To use
+  real URLs, call `fetch_all(urls)` without the transport.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Async helps when your code waits on I/O. It doesn't speed up CPU-heavy work.
+- Awaiting one call after another is still sequential. Use `gather` or a
+  `TaskGroup` to run calls together.
+- `TaskGroup` cancels the rest when one task fails. `gather(return_exceptions=True)`
+  keeps going and collects the failures.
+- Put a timeout on every wait you don't control, do cleanup in `finally`, and don't
+  swallow `CancelledError`.
+- Cap concurrency with a semaphore, reuse one HTTP client, and move blocking calls to
+  threads with `asyncio.to_thread`.
+</KeyTakeaways>

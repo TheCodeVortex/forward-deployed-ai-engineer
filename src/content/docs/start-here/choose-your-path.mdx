@@ -1,0 +1,167 @@
+---
+title: Choose your learning path
+description: Suggested routes through the 13 tracks for software engineers, data and ML practitioners, solutions engineers, and people new to the field, plus a setup checklist.
+type: lesson
+status: complete
+level: beginner
+estimatedTime: 20
+prerequisites:
+  - start-here/skills-matrix
+objectives:
+  - Pick a route through the tracks that fits your background
+  - Turn your skills gaps into an ordered plan with checkpoints
+  - Set up your machine for the hands-on tracks
+tags: [orientation, planning]
+lastUpdated: 2026-12-26
+sidebar:
+  order: 6
+---
+
+import { Callout, Checklist, Exercise, KeyTakeaways, Quiz } from '~/components/mdx';
+
+The tracks are numbered in an order that always works. You don't have to follow it.
+If you already have some of the skills, a shorter route gets you to job-ready sooner.
+Start from your top three gaps from [the skills matrix](/start-here/skills-matrix/)
+and find your background below.
+
+## Find your route
+
+```mermaid title="Pick a starting route"
+flowchart TD
+    Q1{"Do you ship production<br/>backend code today?"}
+    Q1 -- Yes --> Q2{"Do you work with<br/>customers or end users?"}
+    Q1 -- No --> Q3{"Do you work with<br/>data or ML?"}
+    Q2 -- "Rarely" --> SWE["Software engineer route"]
+    Q2 -- "Often" --> SE["Solutions engineer route"]
+    Q3 -- Yes --> ML["Data and ML route"]
+    Q3 -- No --> NEW["Full route: tracks in order"]
+```
+
+If you sit between two routes, take the one that covers your top-ranked gap first.
+
+## The routes
+
+### Software engineer
+
+You can build, so go straight to the AI tracks, then spend real time on the customer side.
+
+1. **Skim Track 1.** Read the module overviews and do only the lessons that cover
+   your gaps, often auth or cloud.
+2. **Tracks 2–7 in order.** This is the core of the job for you.
+3. **Track 10, slowly.** Customer skills come from practice, so do every exercise.
+4. **Tracks 8–9**, then the case studies, capstones, and career prep.
+
+### Solutions engineer
+
+You already have the customer skills. Spend your time on building systems that last.
+
+1. **Track 1 in full.** Production engineering is your biggest gap, so don't skip it.
+2. **Tracks 2–7 in order**, doing every exercise in code, not just reading it.
+3. **Track 8** with extra care: monitoring and incident response are new for most
+   people coming from pre-sales.
+4. **Skim Track 10** for the frameworks, then go to Track 9, case studies,
+   capstones, and career prep.
+
+### Data and ML practitioner
+
+You bring measurement habits that most people in this role lack. The new parts are
+integration and production work.
+
+1. **Track 1**, focusing on APIs and integration, then data and infrastructure.
+2. **Tracks 3–6**, starting with the Claude API. Skim Track 2, which you mostly know.
+3. **Track 7** will feel familiar. Focus on LLM-as-judge and red-teaming.
+4. **Tracks 8, 10, and 9**, then case studies, capstones, and career prep.
+
+### New to the field
+
+Take the tracks in order. They were designed for this. Expect the full route to take
+several months at a few hours a week, and build the capstones as you go, not at the end.
+
+## Plan with checkpoints
+
+Whichever route you pick, add a checkpoint every few weeks where you build something
+small with what you've learned. Checkpoints show you what didn't stick, and their
+output becomes your portfolio.
+
+| After            | Build this checkpoint                                                    |
+| ---------------- | ------------------------------------------------------------------------ |
+| Track 3          | A command-line assistant that streams answers and calls one tool         |
+| Track 5          | Question answering over a real set of documents, with 20 eval questions |
+| Track 7          | The same project, with evals running in CI and a regression caught       |
+| Track 10         | A one-page proposal for a fictional customer, with success metrics      |
+| Capstones        | Two finished portfolio projects with write-ups                           |
+
+<Callout type="in-the-field">
+  Hiring managers for FDE roles read portfolios more closely than resumes. A small,
+  finished project with a clear write-up of the problem, the approach, how you measured
+  it, and what you'd change shows more than a large unfinished one.
+</Callout>
+
+## Set up your machine
+
+Get these done before you start the hands-on tracks. Ticks are saved in this browser.
+
+<Checklist
+  id="setup"
+  title="Before Track 1"
+  items={[
+    'Install uv, which installs Python 3.14 and manages virtual environments',
+    'Install Node.js 26 (the current LTS), or 24 or later',
+    'Install Git and create a repository for your FDE Path work',
+    'Install an editor with Python and TypeScript support',
+    'Install Docker Desktop or another container runtime',
+    'Create a Claude Console account at platform.claude.com',
+    'Put your study time in your calendar for the next four weeks',
+  ]}
+/>
+
+You'll connect to the Claude API in
+[Setup and authentication](/claude-api/api-essentials/setup-and-authentication/).
+
+<Exercise title="Write your plan" minutes={15}>
+  Using your top three gaps and your route, write a plan with:
+
+  1. The tracks you'll take, in order, and the ones you'll skim or skip
+  2. A target finish week for each, based on the study planner in
+     [How to use this wiki](/start-here/how-to-use-this-wiki/)
+  3. Two checkpoints from the table above, with dates
+
+  Keep it in your repository as `PLAN.md` and update it as you go.
+
+  <div slot="hint">
+    Leave slack. Plans almost always slip, so build in a catch-up week every
+    six weeks or so.
+  </div>
+
+  <div slot="solution">
+
+  ```md title="PLAN.md"
+  # My FDE Path plan (software engineer route, 6 h/week)
+
+  | Track                       | Approach       | Target   |
+  | --------------------------- | -------------- | -------- |
+  | 0. Start here               | Full           | Week 1   |
+  | 1. Engineering foundations  | Auth and cloud | Week 2   |
+  | 2–3. LLMs, Claude API       | Full           | Week 6   |
+  | Catch-up week               |                | Week 7   |
+  | 4–5. Prompting, RAG         | Full           | Week 11  |
+  | 6–7. Agents, evals          | Full           | Week 16  |
+
+  Checkpoints:
+  - Week 6: streaming CLI assistant with one tool
+  - Week 16: runbook Q&A with evals in CI
+  ```
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- The numbered order always works, and a route that fits your background is faster.
+- Software engineers spend their time on AI and customer skills, solutions engineers on
+  production engineering, and data people on integration.
+- Build a small checkpoint project every few weeks. It shows you what didn't stick and
+  fills your portfolio.
+- Set up your tools now so the hands-on tracks start smoothly.
+</KeyTakeaways>

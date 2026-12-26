@@ -1,0 +1,565 @@
+---
+title: Vision and PDFs
+description: Send images and PDFs to Claude in production, from base64, URLs, or the Files API, ask questions with page citations, and extract tables you can check.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 45
+prerequisites:
+  - llm-fundamentals/choosing-models/multimodal-inputs
+  - claude-api/tool-use/structured-outputs
+objectives:
+  - Send images and PDFs as base64, as URLs, or as uploaded files, and pick the right one
+  - Ask questions about a PDF and get answers cited to page numbers
+  - Prompt for reliable extraction, and check the result in code
+  - Work within the size limits, and keep the cost of large documents down
+tags: [claude-api, vision, pdf, files-api, extraction]
+lastUpdated: 2026-12-25
+lastVerified: 2026-12-25
+sources:
+  - label: Vision (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/vision
+  - label: PDF support (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/pdf-support
+  - label: Files API (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/files
+  - label: Citations (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/citations
+sidebar:
+  order: 4
+---
+
+import {
+  Callout,
+  Exercise,
+  KeyTakeaways,
+  Quiz,
+  TabItem,
+  Tabs,
+  Term,
+} from '~/components/mdx';
+
+[Multimodal inputs](/llm-fundamentals/choosing-models/multimodal-inputs/) in Track 2
+covered what Claude can read in images and PDFs, where it struggles, and what visual
+input costs. This lesson is about the API side of a real project: the three ways to
+get a file into a request, questions about a long PDF with answers you can trace to a
+page, and table extraction that you check in code instead of trusting.
+
+## Three ways to send an image
+
+An image goes in an `image` content block, and its `source` says where the bytes come
+from:
+
+| Source | What you send | Use it when |
+| --- | --- | --- |
+| `base64` | The file's bytes, encoded, in every request | A local file you send once or twice |
+| `url` | A public URL; the API downloads the image | The image is already public, such as a product photo |
+| `file` | A `file_id` from the Files API | You'll send the same file in many requests |
+
+JPEG, PNG, GIF, and WebP are supported. This script sends one image each way in a
+single request:
+
+```python title="image_sources.py"
+"""Three ways to send an image: base64, a public URL, or a file uploaded once."""
+
+import base64
+from pathlib import Path
+
+import anthropic
+from anthropic.types import ImageBlockParam
+
+client = anthropic.Anthropic()
+photo = Path("photo.png")
+
+# 1. Base64: simplest for a local file you send once.
+inline: ImageBlockParam = {
+    "type": "image",
+    "source": {
+        "type": "base64",
+        "media_type": "image/png",
+        "data": base64.standard_b64encode(photo.read_bytes()).decode(),
+    },
+}
+
+# 2. URL: the API downloads a public image itself. Nothing to encode or upload.
+by_url: ImageBlockParam = {
+    "type": "image",
+    "source": {
+        "type": "url",
+        "url": "https://upload.wikimedia.org/wikipedia/commons/a/a7/Camponotus_flavomarginatus_ant.jpg",
+    },
+}
+
+# 3. Files API: upload once, then refer to the ID in as many requests as you like.
+uploaded = client.files.upload(file=(photo.name, photo.read_bytes(), "image/png"))
+by_id: ImageBlockParam = {"type": "image", "source": {"type": "file", "file_id": uploaded.id}}
+
+response = client.messages.create(
+    model="claude-opus-5-6",
+    max_tokens=4000,
+    messages=[
+        {
+            "role": "user",
+            "content": [
+                # Label each image, and put the images before the question.
+                {"type": "text", "text": "Image 1:"},
+                inline,
+                {"type": "text", "text": "Image 2:"},
+                by_url,
+                {"type": "text", "text": "Image 3:"},
+                by_id,
+                {"type": "text", "text": "Describe each image in one sentence, by number."},
+            ],
+        }
+    ],
+)
+print(next(block.text for block in response.content if block.type == "text"))
+client.files.delete(uploaded.id)  # uploaded files stay until you delete them
+```
+
+Two habits make multi-image requests more reliable. Label each image ("Image 1:",
+"Image 2:") so the answer can refer to them, and put the images before your question.
+
+<Callout type="warning" title="URLs are for public images only">
+  With a `url` source, Anthropic's servers download the image. Customer documents
+  are almost never public, and a signed URL that works for a few minutes leaks into
+  logs. Send private files as base64 or through the Files API.
+</Callout>
+
+## The Files API
+
+The Files API stores a file in your workspace and gives you an ID to use in any
+number of requests: `{"type": "file", "file_id": ...}` in an image or document block.
+It saves you from re-sending a 30 MB PDF with every question. It doesn't make the
+request cheaper: the file is billed as input tokens on every request that uses it.
+[Prompt caching](/claude-api/optimizing/prompt-caching/) is what cuts that cost.
+
+What to know before you use it with a customer:
+
+- **Files stay until you delete them**, unless you set `expires_in_seconds` (one
+  hour to 90 days) at upload. Delete files you no longer need, as the scripts here do.
+- **Files belong to a workspace.** Any API key in that workspace can use them.
+- **Up to 500 MB per file and 1 TB per organization.**
+- **The Files API isn't eligible for zero data retention (ZDR).** If the customer has
+  a ZDR agreement, send their documents as base64 instead.
+
+## Questions about a PDF, with page citations
+
+A PDF goes in a `document` block. Turn on citations and each part of the answer comes
+with the pages it was drawn from, so a reviewer can check the claim against the
+source. This script uploads a report once, caches it, and asks it two questions:
+
+<Tabs syncKey="lang">
+  <TabItem label="Python">
+
+  ```python title="pdf_questions.py"
+  """Ask questions about a PDF, with answers cited to page numbers.
+
+  Usage: python pdf_questions.py report.pdf
+  Uploads the PDF once, caches it, and asks several questions about it.
+  """
+
+  import sys
+  from pathlib import Path
+
+  import anthropic
+  from anthropic.types import DocumentBlockParam, Message
+
+  QUESTIONS = [
+      "What period does this report cover?",
+      "Which region had the most deliveries, and how many?",
+  ]
+
+
+  def answer_with_pages(response: Message) -> str:
+      """Join the text blocks, adding the cited page range after each cited passage."""
+      parts = []
+      for block in response.content:
+          if block.type != "text":
+              continue
+          parts.append(block.text)
+          pages = {
+              (c.start_page_number, c.end_page_number - 1)  # end_page_number is exclusive
+              for c in block.citations or []
+              if c.type == "page_location"
+          }
+          for start, end in sorted(pages):
+              parts.append(f" [p. {start}]" if start == end else f" [pp. {start}-{end}]")
+      return "".join(parts)
+
+
+  def main() -> None:
+      path = Path(sys.argv[1])
+      client = anthropic.Anthropic()
+      uploaded = client.files.upload(
+          file=(path.name, path.read_bytes(), "application/pdf"),
+          expires_in_seconds=86_400,  # a backstop: deleted after a day even if this crashes
+      )
+      document: DocumentBlockParam = {
+          "type": "document",
+          "source": {"type": "file", "file_id": uploaded.id},
+          "title": path.stem,
+          "citations": {"enabled": True},
+          "cache_control": {"type": "ephemeral"},  # later questions read the PDF from cache
+      }
+      try:
+          for question in QUESTIONS:
+              response = client.messages.create(
+                  model="claude-opus-5-6",
+                  max_tokens=4000,
+                  messages=[
+                      {"role": "user", "content": [document, {"type": "text", "text": question}]}
+                  ],
+              )
+              print(f"Q: {question}\nA: {answer_with_pages(response)}")
+              print(f"   (cache read: {response.usage.cache_read_input_tokens or 0} tokens)\n")
+      finally:
+          client.files.delete(uploaded.id)
+
+
+  if __name__ == "__main__":
+      main()
+  ```
+
+  </TabItem>
+  <TabItem label="TypeScript">
+
+  ```ts title="pdf-questions.ts"
+  // Ask questions about a PDF, with answers cited to page numbers.
+  // Usage: npx tsx pdf-questions.ts report.pdf
+  import Anthropic, { toFile } from "@anthropic-ai/sdk";
+  import type {
+    DocumentBlockParam,
+    Message,
+  } from "@anthropic-ai/sdk/resources/messages";
+  import { readFile } from "node:fs/promises";
+  import { basename } from "node:path";
+
+  const QUESTIONS = [
+    "What period does this report cover?",
+    "Which region had the most deliveries, and how many?",
+  ];
+
+  function answerWithPages(response: Message): string {
+    const parts: string[] = [];
+    for (const block of response.content) {
+      if (block.type !== "text") continue;
+      parts.push(block.text);
+      const pages = new Set<string>();
+      for (const c of block.citations ?? []) {
+        if (c.type !== "page_location") continue;
+        const end = c.end_page_number - 1; // end_page_number is exclusive
+        pages.add(
+          c.start_page_number === end
+            ? `p. ${end}`
+            : `pp. ${c.start_page_number}-${end}`,
+        );
+      }
+      for (const range of pages) parts.push(` [${range}]`);
+    }
+    return parts.join("");
+  }
+
+  const path = process.argv[2] ?? "report.pdf";
+  const client = new Anthropic();
+  const uploaded = await client.files.upload({
+    file: await toFile(await readFile(path), basename(path), {
+      type: "application/pdf",
+    }),
+    expires_in_seconds: 86_400, // a backstop: deleted after a day even if this script crashes
+  });
+  const document: DocumentBlockParam = {
+    type: "document",
+    source: { type: "file", file_id: uploaded.id },
+    title: basename(path, ".pdf"),
+    citations: { enabled: true },
+    cache_control: { type: "ephemeral" }, // later questions read the PDF from cache
+  };
+
+  try {
+    for (const question of QUESTIONS) {
+      const response = await client.messages.create({
+        model: "claude-opus-5-6",
+        max_tokens: 4000,
+        messages: [
+          { role: "user", content: [document, { type: "text", text: question }] },
+        ],
+      });
+      console.log(`Q: ${question}\nA: ${answerWithPages(response)}`);
+      console.log(
+        `   (cache read: ${response.usage.cache_read_input_tokens ?? 0} tokens)\n`,
+      );
+    }
+  } finally {
+    await client.files.delete(uploaded.id);
+  }
+  ```
+
+  </TabItem>
+</Tabs>
+
+How it works:
+
+- **Citations.** For a PDF, each citation is a `page_location` with
+  `start_page_number` (counting from 1) and `end_page_number`, which is exclusive: a
+  passage from page 2 alone has start 2 and end 3. The quoted `cited_text` doesn't
+  count toward your output tokens.
+- **Caching.** The `cache_control` breakpoint on the document caches everything up
+  to and including it, so the second question reads the PDF from cache: $0.20 per
+  million tokens instead of $4 on Claude Opus 5.6. Keep the document first and the question after it, or nothing
+  matches.
+- **One question per request.** Each request here sends the document and one
+  question, so the answers don't depend on each other. For a conversation about the
+  document, append to the messages instead.
+
+Expect output of this shape, with real answers and page numbers in place of the
+placeholders:
+
+```txt
+Q: What period does this report cover?
+A: <answer> [p. 1]
+   (cache read: 0 tokens)
+
+Q: Which region had the most deliveries, and how many?
+A: <answer> [p. 2]
+   (cache read: <the PDF's tokens> tokens)
+```
+
+<Callout type="note">
+  Citations and <Term id="structured-outputs" /> don't work together: a request
+  with both returns a 400 error. Use citations when a person reads the answer and
+  needs to check it, and structured outputs when code reads it.
+</Callout>
+
+## Prompting for extraction
+
+Extraction prompts fail in predictable ways: the model tidies numbers, fills gaps
+with a guess, or splits one table into two. Say what you want in each case:
+
+- **Copy, or normalize.** "Copy each cell exactly as printed" and "convert every
+  amount to a number in euros" are different tasks. Pick one; doing both in one
+  request hides misreads.
+- **Say what to do with gaps.** An empty cell is `""`, an unreadable one is
+  `"[illegible]"`, a missing field is `null`. Otherwise the model guesses, and a
+  guess looks like data.
+- **Name the hard cases.** Tables that continue on the next page, merged header
+  cells, footnote markers, and charts that look like tables.
+- **Send good input.** Crop images to the part that matters, rotate scans upright,
+  and send the text of a PDF instead of its pages if the layout doesn't matter.
+- **Check in code.** Count cells against columns, check that numeric columns hold
+  only numbers, and recompute totals. A model that misreads a cell won't tell you.
+
+Ask for the result as a schema with
+[structured outputs](/claude-api/tool-use/structured-outputs/), and keep cells as
+strings: a string keeps "1,204" and "(3.5%)" as printed, so your code can parse them
+and flag the ones it can't.
+
+A long document can mean a long answer. For a large `max_tokens`, stream the
+response: the Python and TypeScript SDKs refuse a non-streaming request that could
+run longer than ten minutes. `messages.stream` takes the same `output_format` as
+`messages.parse`, as the exercise solution below shows.
+
+<Callout type="in-the-field">
+  Before you build PDF table extraction, ask where the PDF comes from. Many reports
+  are exported from a spreadsheet or a database that the customer can query
+  directly, and an export of the source data beats any extraction. Extract from the
+  PDF when it is the only copy: scans, documents from third parties, archives.
+</Callout>
+
+## Limits and cost
+
+Current limits on the Claude API:
+
+| Limit | Value |
+| --- | --- |
+| Image file size | 10 MB |
+| Image dimensions | 8000 × 8000 pixels |
+| Images per request | 600 |
+| Requests with more than 20 images | A stricter per-image size limit; keep each side within 3,000 pixels to be safe on every platform |
+| PDF pages per request | 600, or 100 when the context window is under 1 million tokens |
+| Request size | 128 MB, everything included |
+| Encrypted or password-protected PDFs | Not supported |
+| Files API | 500 MB per file, 1 TB per organization |
+
+Other platforms, such as Amazon Bedrock, set their own limits. Check before you
+promise a customer a page count.
+
+Visual input is billed as input tokens: up to 4,784 tokens per image on current
+models, and for a PDF, each page's text plus up to 1,568 tokens for its image (Track 2
+has [the details](/llm-fundamentals/choosing-models/multimodal-inputs/#what-visual-input-costs)).
+A 100-page report is a few hundred thousand tokens, so for documents:
+
+- **Count before you send** with
+  [token counting](/claude-api/optimizing/token-counting-and-cost/), which accepts
+  image and document blocks.
+- **Cache a document you ask several questions about.**
+- **Send only the pages you need.** Split long PDFs, and drop cover pages and
+  appendices before sending.
+- **Use the [Batch API](/claude-api/optimizing/batch-processing/)** for overnight
+  volume, at half the price.
+
+<Callout type="interview-angle">
+  Asked how you'd process 10,000 scanned contracts a month, cover the whole
+  pipeline: real samples first, page splitting so you only send relevant pages,
+  structured output with checks in code, a review queue for what fails, batch
+  processing for volume, and a cost per document you've measured. Mention ZDR: if
+  the customer needs it, documents go as base64, not through the Files API.
+</Callout>
+
+<Exercise title="Extract tables from a PDF report" minutes={45}>
+  Find a public PDF report with at least three tables, such as a company's annual
+  report or a government statistics release. Try to include a table that continues
+  onto a second page. Write a script that:
+
+  1. Sends the PDF and asks for every table in it, as structured output.
+  2. Writes each table to its own CSV file, named after its number and page.
+  3. Checks each table in code, and prints what it found.
+
+  Then open each CSV next to the PDF and note every cell that's wrong, and whether
+  your checks caught it.
+
+  <div slot="hint">
+    Use a Pydantic model with `rows: list[list[str]]`, one list of strings per row,
+    so cells stay as printed. Two checks catch most misreads: every row has one cell
+    per column, and a column that is mostly numbers is all numbers. Stream the
+    request, since a report with many tables needs a large `max_tokens`.
+  </div>
+
+  <div slot="solution">
+
+  ```python title="extract_tables.py"
+  """Extract every table from a PDF report into CSV files (exercise solution).
+
+  Usage: python extract_tables.py report.pdf out_dir/
+  """
+
+  import base64
+  import csv
+  import re
+  import sys
+  from pathlib import Path
+
+  import anthropic
+  from pydantic import BaseModel, Field, ValidationError
+
+
+  class Table(BaseModel):
+      title: str = Field(description="The table's caption or heading, as printed.")
+      page: int = Field(description="The page the table starts on, counting from 1.")
+      columns: list[str] = Field(description="Column headers, left to right.")
+      rows: list[list[str]] = Field(
+          description="One list per row, one string per column, copied exactly as printed."
+      )
+      notes: str | None = Field(description="Footnotes, units, or 'continued' markers, or null.")
+
+
+  class Report(BaseModel):
+      tables: list[Table]
+
+
+  PROMPT = """Find every table in this report and transcribe it.
+
+  - Copy each cell exactly as printed, including units, commas, and symbols such as % or
+    currency signs. Don't calculate, round, or correct anything.
+  - Every row must have one cell per column. Use an empty string for an empty cell, and
+    "[illegible]" if you can't read it.
+  - A table that continues on the next page is one table: merge its rows and note it.
+  - Charts aren't tables; skip them unless the numbers are printed as a table."""
+
+  NUMBER = re.compile(r"^[-+(]?[£$€]?\d[\d,]*(\.\d+)?%?\)?$")
+
+
+  def check(table: Table) -> list[str]:
+      problems = []
+      for i, row in enumerate(table.rows, start=1):
+          if len(row) != len(table.columns):
+              problems.append(f"row {i} has {len(row)} cells for {len(table.columns)} columns")
+      # Columns that are mostly numbers should be all numbers: a stray word means a misread.
+      for c, name in enumerate(table.columns):
+          cells = [row[c] for row in table.rows if c < len(row) and row[c]]
+          numeric = [cell for cell in cells if NUMBER.match(cell.replace(" ", ""))]
+          if cells and 0.5 < len(numeric) / len(cells) < 1:
+              problems.append(f"column '{name}' mixes numbers and text")
+      return problems
+
+
+  def main() -> None:
+      pdf, out = Path(sys.argv[1]), Path(sys.argv[2])
+      out.mkdir(parents=True, exist_ok=True)
+      data = base64.standard_b64encode(pdf.read_bytes()).decode()
+      client = anthropic.Anthropic()
+      try:
+          # Tables are long, so leave room for all of them, and stream: the SDK refuses
+          # a non-streaming request this large because it could outlast the HTTP timeout.
+          with client.messages.stream(
+              model="claude-opus-5-6",
+              max_tokens=32000,
+              messages=[
+                  {
+                      "role": "user",
+                      "content": [
+                          {
+                              "type": "document",
+                              "source": {
+                                  "type": "base64",
+                                  "media_type": "application/pdf",
+                                  "data": data,
+                              },
+                          },
+                          {"type": "text", "text": PROMPT},
+                      ],
+                  }
+              ],
+              output_format=Report,
+          ) as stream:
+              response = stream.get_final_message()
+      except ValidationError as exc:
+          sys.exit(f"The output didn't match the schema: {exc.error_count()} error(s). Retry once.")
+      if response.stop_reason != "end_turn" or response.parsed_output is None:
+          sys.exit(f"No complete answer: {response.stop_reason}")
+
+      for n, table in enumerate(response.parsed_output.tables, start=1):
+          path = out / f"table_{n:02d}_p{table.page}.csv"
+          with path.open("w", newline="", encoding="utf-8") as f:
+              writer = csv.writer(f)
+              writer.writerow(table.columns)
+              writer.writerows(table.rows)
+          problems = check(table)
+          status = "check: " + "; ".join(problems) if problems else "ok"
+          print(f"{path.name}: {table.title!r}, {len(table.rows)} rows, {status}")
+
+
+  if __name__ == "__main__":
+      main()
+  ```
+
+  Expect one line per table, of this shape:
+
+  ```txt
+  table_01_p2.csv: 'Deliveries by region', 4 rows, ok
+  table_02_p3.csv: 'Quarterly revenue', 12 rows, check: column 'Q3' mixes numbers and text
+  ```
+
+  The numeric-column check is the useful one: it flags cells such as "2,96O" (a
+  letter O read as a zero) or a footnote marker read into a value. It can't catch a
+  digit misread as another digit; for that, recompute any totals the table prints,
+  or compare a sample of cells by hand. If a table that spans two pages comes back
+  as two tables, the prompt's merge instruction isn't enough on that layout: merge
+  them in code when the columns match.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Send images as base64 for one-off local files, as URLs only when they're public,
+  and through the Files API when you reuse a file across requests.
+- Uploaded files stay until you delete them, belong to the workspace, and aren't
+  ZDR-eligible. Uploading saves bandwidth, not tokens; caching saves tokens.
+- Turn on citations for PDF questions a person will check. Page citations are
+  1-indexed, with an exclusive end. Citations and structured outputs don't mix.
+- For extraction, say what to copy and what to do with gaps, keep cells as strings,
+  and check the result in code.
+- Count, cache, split, and batch to keep large documents affordable.
+</KeyTakeaways>

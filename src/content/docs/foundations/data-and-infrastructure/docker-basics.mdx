@@ -1,0 +1,594 @@
+---
+title: Docker basics
+description: Package services as containers, with Dockerfiles that cache well, Compose for local stacks, and small images that run as non-root and hold no secrets.
+type: lesson
+status: complete
+level: beginner
+estimatedTime: 60
+prerequisites:
+  - foundations/production-python/project-setup-and-tooling
+objectives:
+  - Explain images, containers, layers, and volumes
+  - Write a multi-stage Dockerfile for a Python or Node service
+  - Run a local stack with Docker Compose
+  - Keep images small, non-root, and free of secrets
+tags: [foundations, docker, containers, deployment]
+lastUpdated: 2026-12-25
+lastVerified: 2026-12-25
+sources:
+  - label: Docker documentation
+    url: https://docs.docker.com/
+  - label: Dockerfile reference
+    url: https://docs.docker.com/reference/dockerfile/
+  - label: Compose file reference
+    url: https://docs.docker.com/reference/compose-file/
+  - label: Using uv in Docker
+    url: https://docs.astral.sh/uv/guides/integration/docker/
+  - label: Docker Desktop license agreement
+    url: https://docs.docker.com/subscription/desktop-license/
+sidebar:
+  order: 2
+---
+
+import { Callout, Exercise, FileTree, KeyTakeaways, Quiz, TabItem, Tabs } from '~/components/mdx';
+
+Containers are how your code reaches the customer's infrastructure. Their platform
+team will rarely install Python on a server for you, but they'll run an image on
+their Kubernetes cluster, ECS, or Cloud Run. Containers also give you a local
+stack, with the API, Postgres, and a worker, that starts with one command and
+behaves the same on every laptop.
+
+The examples were tested with Docker Engine 29.9 and Compose 5.6.
+
+## Images, containers, and volumes
+
+- An **image** is a read-only package: a filesystem plus the command to run. It's
+  built in **layers**, one per Dockerfile instruction, and layers are cached and
+  shared between images.
+- A **container** is a running instance of an image, with a thin writable layer on
+  top. Delete the container and anything it wrote is gone.
+- A **volume** is storage that outlives containers. Databases keep their data in
+  one.
+- A **registry** stores images: Docker Hub, GitHub Container Registry, or the
+  customer's own (ECR, Artifact Registry, ACR). An image name such as
+  `postgres:19` is a repository and a **tag**. Tags can move; a **digest**
+  (`postgres@sha256:...`) can't.
+
+The commands you'll use every day:
+
+```sh
+docker run --rm python:3.14-slim python -c "import sys; print(sys.version)"
+```
+
+```text
+3.14.11 (main, Dec 19 2026, 03:01:15) [GCC 14.2.0]
+```
+
+| Command | What it does |
+| ------- | ------------ |
+| `docker run -d --name db -p 5432:5432 postgres:19` | Start a container in the background, publishing a port |
+| `docker ps` | List running containers (`-a` includes stopped ones) |
+| `docker logs -f db` | Follow a container's output |
+| `docker exec -it db bash` | Open a shell inside a running container |
+| `docker stop db` then `docker rm db` | Stop, then delete, a container |
+| `docker image ls` | List images and their sizes |
+| `docker system df` | Show disk usage, and `docker system prune` to reclaim it |
+
+<Callout type="note">
+  Docker Desktop needs a paid subscription in larger companies, so check the
+  customer's policy before you assume it's available. Docker Engine on Linux,
+  Podman, and Rancher Desktop run the same images and Dockerfiles.
+</Callout>
+
+## Writing a Dockerfile
+
+Here's a small FastAPI service, a uv project that reads the ticket database from
+[SQL and Postgres](/foundations/data-and-infrastructure/sql-and-postgres/):
+
+<FileTree>
+- ticket-api/
+  - src/
+    - ticket_api/
+      - \_\_init\_\_.py
+      - main.py
+  - db/
+    - init/
+      - 01-schema.sql
+      - 02-seed.sql
+  - .dockerignore
+  - .env.example
+  - compose.yaml
+  - Dockerfile
+  - pyproject.toml
+  - uv.lock
+</FileTree>
+
+```sh
+uv init ticket-api --python 3.14
+cd ticket-api
+uv add fastapi uvicorn "psycopg[binary]" psycopg-pool
+```
+
+```python title="src/ticket_api/main.py"
+import os
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+from typing import Any
+
+from fastapi import FastAPI
+from psycopg.rows import dict_row
+from psycopg_pool import ConnectionPool
+
+pool = ConnectionPool(os.environ["DATABASE_URL"], open=False)
+
+BACKLOG = """
+    SELECT c.name, count(*) AS unresolved
+    FROM tickets AS t
+    JOIN customers AS c ON c.id = t.customer_id
+    WHERE t.status IN ('open', 'pending') AND c.plan = %(plan)s
+    GROUP BY c.id
+    ORDER BY unresolved DESC
+    LIMIT %(limit)s
+"""
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
+    pool.open(wait=True, timeout=30)
+    yield
+    pool.close()
+
+
+app = FastAPI(lifespan=lifespan)
+
+
+@app.get("/health")
+def health() -> dict[str, str]:
+    with pool.connection() as conn:
+        conn.execute("SELECT 1")
+    return {"status": "ok"}
+
+
+@app.get("/backlog")
+def backlog(plan: str = "enterprise", limit: int = 3) -> list[dict[str, Any]]:
+    with pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
+        return cur.execute(BACKLOG, {"plan": plan, "limit": limit}).fetchall()
+```
+
+The Dockerfile has two **stages**. The first installs everything with uv. The
+second starts from a clean base and copies in only the virtual environment:
+
+<Tabs>
+<TabItem label="Python (uv)">
+
+```dockerfile title="Dockerfile"
+# syntax=docker/dockerfile:1
+
+# Build stage: install dependencies and the app into /app/.venv.
+FROM python:3.14-slim AS build
+COPY --from=ghcr.io/astral-sh/uv:0.14 /uv /bin/uv
+ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=0
+WORKDIR /app
+
+# Dependencies first: this layer is reused until uv.lock changes.
+RUN --mount=type=cache,target=/root/.cache/uv \
+    --mount=type=bind,source=uv.lock,target=uv.lock \
+    --mount=type=bind,source=pyproject.toml,target=pyproject.toml \
+    uv sync --locked --no-install-project --no-dev --no-editable
+
+# Then the code, which changes often.
+COPY . .
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --locked --no-dev --no-editable
+
+# Runtime stage: only the virtual environment, no uv, no source tree.
+FROM python:3.14-slim
+RUN useradd --create-home --uid 10001 app
+COPY --from=build --chown=app:app /app/.venv /app/.venv
+ENV PATH="/app/.venv/bin:$PATH" PYTHONUNBUFFERED=1
+USER app
+EXPOSE 8000
+CMD ["uvicorn", "ticket_api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+```
+
+</TabItem>
+<TabItem label="Node (TypeScript)">
+
+Node 26 runs `.ts` files directly, so a small service needs no build step.
+
+```dockerfile title="Dockerfile"
+# syntax=docker/dockerfile:1
+FROM node:26-slim
+ENV NODE_ENV=production
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN --mount=type=cache,target=/root/.npm npm ci --omit=dev
+COPY src ./src
+USER node
+EXPOSE 3000
+CMD ["node", "src/server.ts"]
+```
+
+```ts title="src/server.ts"
+import { createServer } from "node:http";
+import { z } from "zod";
+
+const port = z.coerce.number().int().default(3000).parse(process.env.PORT);
+
+const server = createServer((req, res) => {
+  if (req.url === "/health") {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ status: "ok" }));
+    return;
+  }
+  res.writeHead(404).end();
+});
+
+server.listen(port, () => {
+  console.log(`listening on ${String(port)}`);
+});
+
+// Containers are stopped with SIGTERM. Node ignores it as process 1, so handle it.
+process.on("SIGTERM", () => {
+  server.close(() => process.exit(0));
+});
+```
+
+The official `node` images include a non-root `node` user.
+
+</TabItem>
+</Tabs>
+
+What each choice buys you:
+
+- **Dependencies before code.** Docker reuses a layer until something it depends
+  on changes. Changing `main.py` invalidates only `COPY . .` and what follows, so
+  a rebuild takes under a second instead of reinstalling every package:
+
+  ```text
+  #13 [build 4/6] RUN --mount=type=cache,target=/root/.cache/uv ... uv sync --locked --no-install-project ...
+  #13 CACHED
+  #14 [build 5/6] COPY . .
+  #14 DONE 0.0s
+  #15 [build 6/6] RUN --mount=type=cache,target=/root/.cache/uv     uv sync --locked --no-dev --no-editable
+  #15 DONE 0.4s
+  ```
+
+- **Cache mounts** (`--mount=type=cache`) keep uv's or npm's download cache between
+  builds without putting it in the image.
+- **`--locked`** fails the build if `uv.lock` is out of date, so the image has
+  exactly the versions you tested.
+- **The exec form**, `CMD ["uvicorn", ...]`, runs your process directly, so it
+  receives the stop signal. The shell form, `CMD uvicorn ...`, runs it under
+  `/bin/sh`, which doesn't pass signals on.
+- **`PYTHONUNBUFFERED=1`** makes logs appear immediately in `docker logs`.
+
+The `.dockerignore` file matters as much as the Dockerfile. `COPY . .` copies
+everything not listed in it, including your `.env`:
+
+```text title=".dockerignore"
+.env
+.env.*
+!.env.example
+.venv/
+.git/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+db/
+```
+
+Build and inspect the image:
+
+```sh
+docker build -t ticket-api:dev .
+docker image ls ticket-api
+```
+
+```text
+IMAGE            ID             DISK USAGE   CONTENT SIZE   EXTRA
+ticket-api:dev   99e7046d930b        224MB         54.5MB
+```
+
+## Compose for local development
+
+The API needs Postgres. Compose describes the whole stack in one file:
+
+```yaml title="compose.yaml"
+services:
+  db:
+    image: postgres:19
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: support
+    volumes:
+      - db-data:/var/lib/postgresql
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d support"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  api:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD}@db:5432/support
+    depends_on:
+      db:
+        condition: service_healthy
+    develop:
+      watch:
+        - action: rebuild
+          path: ./src
+        - action: rebuild
+          path: uv.lock
+
+volumes:
+  db-data:
+```
+
+```ini title=".env.example"
+# Copy to .env and choose a password. Compose reads .env automatically.
+POSTGRES_PASSWORD=change-me
+```
+
+Copy `schema.sql` and `seed.sql` from the SQL lesson into `db/init/` as
+`01-schema.sql` and `02-seed.sql`. The Postgres image runs the files in
+`/docker-entrypoint-initdb.d` in name order, but **only when the data volume is
+empty**: the first time, or after `docker compose down -v`.
+
+```sh
+cp .env.example .env
+docker compose up --build -d
+curl "localhost:8000/backlog?plan=enterprise"
+```
+
+```text
+[{"name":"Customer 2","unresolved":85},{"name":"Customer 5","unresolved":48},{"name":"Customer 8","unresolved":37}]
+```
+
+How the pieces fit:
+
+- **Service names are hostnames.** The API reaches Postgres at `db:5432` on the
+  network Compose creates. Only `api` publishes a port to your machine; the
+  database stays internal.
+- **`depends_on` with `service_healthy`** waits for the healthcheck, not just for
+  the container to start. The `-h 127.0.0.1` matters: during first-time setup,
+  the image runs a temporary server that only listens on a local socket, and a
+  plain `pg_isready` reports healthy before the seed script has finished.
+- **`${POSTGRES_PASSWORD:?...}`** stops Compose with that message if the variable
+  is missing, instead of starting a database with an empty password.
+- **The named volume** `db-data` keeps the data across `docker compose down`.
+  `down -v` deletes it.
+- **`/var/lib/postgresql`** is the volume path for Postgres 18 and later. Older
+  versions used `/var/lib/postgresql/data`, and many tutorials still show it.
+
+Day-to-day commands:
+
+| Command | What it does |
+| ------- | ------------ |
+| `docker compose up --build -d` | Build images and start everything in the background |
+| `docker compose ps` | Show services and their health |
+| `docker compose logs -f api` | Follow one service's logs |
+| `docker compose exec db psql -U postgres -d support` | Run a command in a running service |
+| `docker compose watch` | Rebuild and restart services when files in `develop.watch` change |
+| `docker compose down` | Stop and remove containers (add `-v` to delete volumes too) |
+
+## Small, secure images
+
+The same API built the naive way, `FROM python:3.14` with `COPY . .` and
+`pip install .`, is 1.71 GB on disk. The multi-stage build above is 224 MB.
+Smaller images pull faster, start faster, and contain fewer packages with
+vulnerabilities. They also pass the customer's security review sooner.
+
+- **Start from `-slim` images.** The full `python` and `node` images include
+  compilers and hundreds of system packages you don't need at runtime.
+- **Use multi-stage builds**, so build tools, caches, and source files stay out of
+  the final image.
+- **Run as a non-root user** (`USER app`). Many customer platforms reject root
+  containers outright.
+- **Pin versions.** `python:3.14-slim` gets security patches but not surprise
+  major versions. For full reproducibility, pin the digest too.
+- **Scan images** in CI with a tool such as Docker Scout or Trivy, and rebuild
+  regularly to pick up base-image patches.
+
+**Never put secrets in an image.** Anyone who can pull the image can read every
+layer. Build arguments are visible too:
+
+```dockerfile title="Dockerfile.bad"
+FROM python:3.14-slim
+ARG API_TOKEN
+RUN echo "using the token" > /dev/null
+```
+
+```sh
+docker build -f Dockerfile.bad --build-arg API_TOKEN=$API_TOKEN -t leaky .
+docker history --no-trunc leaky --format '{{.CreatedBy}}' | head -2
+```
+
+```text
+RUN |1 API_TOKEN=sk-test-not-a-real-token /bin/sh -c echo "using the token" > /dev/null # buildkit
+ARG API_TOKEN=sk-test-not-a-real-token
+```
+
+If a build step needs a credential, for example to install from a private package
+index, use a **secret mount**. The value is available to that one `RUN` step and
+is never stored in a layer:
+
+```dockerfile title="Dockerfile.secret"
+# syntax=docker/dockerfile:1
+FROM python:3.14-slim
+RUN --mount=type=secret,id=api_token,env=API_TOKEN \
+    test -n "$API_TOKEN" && echo "token has ${#API_TOKEN} characters"
+```
+
+```sh
+docker build -f Dockerfile.secret --secret id=api_token,env=API_TOKEN -t safe .
+```
+
+Runtime secrets come from the environment when the container starts, as with
+`DATABASE_URL` above, and in production from the platform's secret manager. See
+[Secrets and configuration](/foundations/data-and-infrastructure/secrets-and-configuration/).
+
+<Callout type="in-the-field">
+  Ask the customer's platform team for their container standards in the first week:
+  the approved base images, their registry, whether non-root and read-only
+  filesystems are required, and which scanner gates deployment. Building to their
+  rules from day one beats rewriting your Dockerfile the week before go-live.
+</Callout>
+
+<Exercise title="Add a report job and harden the stack" minutes={30}>
+  Extend the Compose stack from this lesson:
+
+  1. Add a `report` service that runs `python -m ticket_api.report` with the same
+     image as `api`, prints unresolved tickets per plan, and exits. It must not
+     start with `docker compose up`, only with `docker compose run --rm report`.
+  2. Give `api` its own healthcheck. The slim image has no `curl`.
+  3. Harden `api`: a read-only root filesystem with a writable `/tmp`, no Linux
+     capabilities, and no privilege escalation.
+
+  Check your work: `docker compose ps` shows both services healthy, the report
+  prints three lines, and `docker compose exec api touch /app/x` fails.
+
+  <div slot="hint">
+    Use `profiles` for a service that only runs on demand, and give `api` an
+    `image:` name so `report` can reuse it. Python's `urllib.request` can make the
+    health request. Look up `read_only`, `tmpfs`, `cap_drop`, and `security_opt`
+    in the Compose file reference.
+  </div>
+
+  <div slot="solution">
+
+  ```python title="src/ticket_api/report.py"
+  import os
+
+  import psycopg
+
+  QUERY = """
+      SELECT c.plan, count(*) AS unresolved
+      FROM tickets AS t
+      JOIN customers AS c ON c.id = t.customer_id
+      WHERE t.status IN ('open', 'pending')
+      GROUP BY c.plan
+      ORDER BY unresolved DESC
+  """
+
+
+  def main() -> None:
+      with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+          for plan, unresolved in conn.execute(QUERY):
+              print(f"{plan:<12}{unresolved:>6}")
+
+
+  if __name__ == "__main__":
+      main()
+  ```
+
+  ```yaml title="compose.yaml"
+  services:
+    db:
+      image: postgres:19
+      environment:
+        POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+        POSTGRES_DB: support
+      volumes:
+        - db-data:/var/lib/postgresql
+        - ./db/init:/docker-entrypoint-initdb.d:ro
+      healthcheck:
+        test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d support"]
+        interval: 2s
+        timeout: 5s
+        retries: 30
+
+    api:
+      build: .
+      image: ticket-api:dev
+      ports:
+        - "8000:8000"
+      environment:
+        DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD}@db:5432/support
+      depends_on:
+        db:
+          condition: service_healthy
+      healthcheck:
+        test:
+          - CMD
+          - python
+          - -c
+          - import urllib.request; urllib.request.urlopen('http://localhost:8000/health')
+        interval: 10s
+        timeout: 3s
+        retries: 3
+        start_period: 10s
+      read_only: true
+      tmpfs:
+        - /tmp
+      cap_drop:
+        - ALL
+      security_opt:
+        - no-new-privileges:true
+      develop:
+        watch:
+          - action: rebuild
+            path: ./src
+          - action: rebuild
+            path: uv.lock
+
+    report:
+      image: ticket-api:dev
+      command: ["python", "-m", "ticket_api.report"]
+      environment:
+        DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD}@db:5432/support
+      depends_on:
+        db:
+          condition: service_healthy
+      profiles:
+        - tools
+
+  volumes:
+    db-data:
+  ```
+
+  ```sh
+  docker compose up --build -d
+  docker compose ps --format '{{.Service}}: {{.Status}}'
+  docker compose run --rm report
+  docker compose exec api touch /app/x
+  ```
+
+  ```text
+  api: Up 6 seconds (healthy)
+  db: Up 6 minutes (healthy)
+  pro            515
+  enterprise     375
+  free           352
+  touch: cannot touch '/app/x': Read-only file system
+  ```
+
+  `urlopen` raises on a connection error or an error status, so the check fails
+  exactly when the API can't serve `/health`, which also checks the database.
+  `report` reuses the `ticket-api:dev` image that `up --build` built, so there's
+  one build for both. A read-only root filesystem means an attacker who gets code
+  execution can't modify the app or drop tools into it, and `cap_drop: [ALL]`
+  removes privileges a web service never needs.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- An image is layered and cached. Order the Dockerfile so dependencies install
+  before the code is copied, and rebuilds take seconds.
+- Use multi-stage builds, `-slim` bases, a non-root user, and a `.dockerignore`
+  that excludes `.env`.
+- Use the exec form of `CMD` so your process gets the stop signal, and handle
+  SIGTERM in Node.
+- In Compose, service names are hostnames, `depends_on` should wait for a
+  healthcheck, and named volumes keep data across restarts.
+- Never put secrets in an image or a build argument: use secret mounts at build
+  time and environment variables or a secret manager at runtime.
+</KeyTakeaways>

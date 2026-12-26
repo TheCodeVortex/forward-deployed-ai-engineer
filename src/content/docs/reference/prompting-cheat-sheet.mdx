@@ -1,0 +1,110 @@
+---
+title: "Prompting cheat sheet"
+description: "Prompt patterns, structure, and context-engineering techniques on one page: the anatomy of a strong prompt, when to use each pattern, what goes in the context and in what order, and a checklist for changing a prompt safely."
+type: reference
+lastVerified: 2026-12-26
+sources:
+  - label: "Prompting best practices (Claude docs)"
+    url: https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices
+  - label: "Adaptive thinking (Claude docs)"
+    url: https://platform.claude.com/docs/en/build-with-claude/adaptive-thinking
+  - label: "Effort (Claude docs)"
+    url: https://platform.claude.com/docs/en/build-with-claude/effort
+  - label: "Compaction (Claude docs)"
+    url: https://platform.claude.com/docs/en/build-with-claude/compaction
+sidebar:
+  label: "Prompting cheat sheet"
+  order: 3
+---
+
+import { Callout, Checklist } from '~/components/mdx';
+
+A summary of the [Prompt and context engineering](/prompt-engineering/) track. Each
+section links to the lesson that explains it and shows how to measure it.
+
+<Callout type="tip" title="Measure every change">
+  Every pattern here is a hypothesis about your task. Compare the new prompt with
+  the old one on the same labeled cases, with a scorer, and read the failures.
+</Callout>
+
+## Anatomy of a strong prompt
+
+[Lesson: Clear instructions](/prompt-engineering/prompting-patterns/clear-instructions/)
+
+| Part | What it says | Test |
+| --- | --- | --- |
+| Context | Who the users are, what the output is for, what good looks like | Would a capable newcomer have questions? |
+| Task | What to do, in plain words | Is there one clear job? |
+| Constraints | Rules, each with its reason | Does every rule say why? |
+| Format | The output's shape, shown as a template | Could code parse it? |
+| Ambiguous cases | What to do in the cases people disagree on | Are the edge cases settled? |
+
+- Say what to do instead of what not to do.
+- Give reasons in normal language rather than capitals.
+- Put long documents first and the question last.
+
+## Patterns
+
+| Pattern | Use it when | Watch for | Lesson |
+| --- | --- | --- | --- |
+| Examples (few-shot) | Instructions struggle to describe boundaries, style, or judgment | Copied too literally, skewed labels, examples leaking into tests | [Examples and few-shot](/prompt-engineering/prompting-patterns/examples-and-few-shot/) |
+| XML tags | Several kinds of content: instructions, documents, examples, inputs | Untrusted text breaking out of its tags | [Structuring with XML tags](/prompt-engineering/prompting-patterns/structuring-with-xml-tags/) |
+| Thinking and effort | Multi-step reasoning | Thinking is billed as output; set `max_tokens` for both | [Letting the model think](/prompt-engineering/prompting-patterns/letting-the-model-think/) |
+| Templates | The same prompt with different data | Data promoted to instructions; missing or oversized values | [Prompt templates](/prompt-engineering/prompting-patterns/prompt-templates/) |
+| Quote, then answer | Answers from long documents | Quotes that aren't in the document | [Long-context strategies](/prompt-engineering/context-engineering/long-context-strategies/) |
+| Structured outputs | Code needs fields | Validate anyway, and handle refusals | [Structured outputs](/claude-api/tool-use/structured-outputs/) |
+
+Rules of thumb from the lessons:
+
+- **Examples**: three to five, relevant and diverse, near the decision boundaries,
+  in `<example>` tags in the cached system prompt. Compare with zero-shot; clear
+  instructions are sometimes enough.
+- **Thinking**: current models think adaptively. Control depth with effort, debug
+  with `display: "summarized"`, and don't ask for reasoning in the reply.
+- **Code first**: move dates, totals and lookups to code. It's cheaper and more
+  reliable than any prompt.
+- **Untrusted text**: wrap it in tags, say it's data, strip its own tags in code,
+  and limit what a successful injection could do.
+
+## Context engineering
+
+[Lesson: What goes in the context](/prompt-engineering/context-engineering/what-goes-in-the-context/)
+
+| Part | Typical content | Common waste |
+| --- | --- | --- |
+| Tools | Definitions and descriptions | Tools the feature never uses; often the largest part |
+| Instructions | System prompt, examples | Rules for cases that never happen |
+| Knowledge | Documents, retrieved passages | Whole documents when a passage would do |
+| History | Earlier turns, tool results | Old tool results nobody needs |
+
+Order from stable to volatile, so the prefix caches: tools, then the system prompt,
+then documents, then history, then the latest message. Keep timestamps and IDs out
+of the cached prefix, and add mid-conversation instructions as system messages
+instead of editing the system prompt.
+
+**Long conversations.** History costs money, latency and quality long before it
+fills the window. Rolling windows and hand-made summaries rewrite history, which
+breaks the cache. Use context editing for old tool results and compaction to
+summarize; send a compaction block back unchanged. See
+[Memory and summarization](/prompt-engineering/context-engineering/memory-and-summarization/).
+
+**Long context or retrieval?** Do the cost math, test both on real trap cases, and
+label each document with its source and date. See
+[When to use RAG](/rag/retrieval-basics/when-to-use-rag/).
+
+## Changing a prompt safely
+
+[Lesson: Prompt versioning](/prompt-engineering/context-engineering/prompt-versioning/)
+
+<Checklist
+  id="prompt-change"
+  title="Before a prompt change ships"
+  items={[
+    'The prompt and its settings are in a file in version control, reviewed like code',
+    'It has a new version number, and the build fails if the content changed without one',
+    'Every request logs the prompt version, its fingerprint, and the request ID, not customer text',
+    'The eval set ran on the candidate and the base branch, on the same cases',
+    'It clears the minimum bar, breaks no critical case, and repeat runs agree',
+    'Any production bug it fixes is now a case in the eval set',
+  ]}
+/>

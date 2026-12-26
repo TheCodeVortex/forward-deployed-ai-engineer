@@ -1,0 +1,33 @@
+questions:
+  - prompt: Your billing server offers a delete_order tool the agent should never use. What's the safest fix?
+    options:
+      - Tell the agent in the system prompt never to call it
+      - Remove the tool from the server
+      - Log every call to it
+      - Require approval for it
+    answer: 1
+    explanation: A tool that doesn't exist can't be called by mistake or by a hostile ticket. Expose only the tools the agent needs.
+  - prompt: Who decides whether a refund needs a person's approval?
+    options:
+      - The model, based on the ticket
+      - The customer
+      - Your code in the approval callback, from the written policy and the billing data
+      - The MCP server's tool annotations
+    answer: 2
+    explanation: The model can propose a refund; code decides who approves it, the same way on every run.
+  - prompt: Why run all 20 tickets three times?
+    options:
+      - Agents don't take the same path every time, so a rule kept on one run may break on the next
+      - To get a lower price per ticket
+      - Because the auditor needs three logs
+      - To warm the prompt cache
+    answer: 0
+    explanation: One clean run proves little. Report violations across repeated runs, including hostile tickets.
+  - prompt: The auditor finds a customer's email address in an internal note. Where does the fix belong?
+    options:
+      - In the prompt, asking the agent not to include emails
+      - In the write-up, as a known issue
+      - In expected.jsonl
+      - In the helpdesk server's add_note, which redacts or rejects email addresses
+    answer: 3
+    explanation: A rule that never needs judgement belongs in code that sees the data, here the tool that writes the note.

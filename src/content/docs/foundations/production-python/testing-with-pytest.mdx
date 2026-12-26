@@ -1,0 +1,484 @@
+---
+title: Testing with pytest
+description: Test Python services with pytest, using fixtures, parametrized tests, mocked HTTP and LLM calls, and async tests, and decide what belongs in unit tests and what belongs in evals.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 45
+prerequisites:
+  - foundations/production-python/typing-and-pydantic
+objectives:
+  - Write focused tests with fixtures and parametrize
+  - Mock HTTP and LLM calls so tests are fast, free, and repeatable
+  - Test async code
+  - Decide what to test with unit tests and what with evals
+tags: [foundations, python, testing, pytest]
+lastUpdated: 2026-12-25
+lastVerified: 2026-12-25
+sources:
+  - label: pytest documentation
+    url: https://docs.pytest.org/en/stable/
+  - label: RESPX documentation
+    url: https://lundberg.github.io/respx/
+  - label: pytest-asyncio documentation
+    url: https://pytest-asyncio.readthedocs.io/
+sidebar:
+  order: 4
+---
+
+import { Callout, Exercise, FileTree, KeyTakeaways, Quiz } from '~/components/mdx';
+
+On an engagement, tests are what let you change code quickly without breaking the
+customer's workflow, and what let their team keep changing it after you leave. The
+code around an AI feature is ordinary code: parsing, routing, retries, API calls.
+Test it like ordinary code. The model's behavior is a different problem, and it gets
+a different tool: evals.
+
+This lesson uses a small `support_bot` package. Each section adds a piece of it and
+its tests.
+
+## Layout and first test
+
+<FileTree>
+- support-bot/
+  - pyproject.toml
+  - src/
+    - support_bot/
+      - \_\_init\_\_.py
+      - routing.py
+      - helpdesk.py
+      - triage.py
+  - tests/
+    - conftest.py   shared fixtures
+    - test_routing.py
+    - test_helpdesk.py
+    - test_triage.py
+</FileTree>
+
+pytest finds files named `test_*.py` and runs every function whose name starts with
+`test_`. A test is a function with plain `assert` statements:
+
+```python title="src/support_bot/routing.py"
+def queue_for(subject: str) -> str:
+    """Pick a support queue from keywords in the ticket subject."""
+    text = subject.lower()
+    if any(word in text for word in ("invoice", "refund", "charged")):
+        return "billing"
+    if any(word in text for word in ("error", "crash", "broken")):
+        return "engineering"
+    return "general"
+```
+
+```python title="tests/test_routing.py"
+from support_bot.routing import queue_for
+
+
+def test_refunds_go_to_billing() -> None:
+    assert queue_for("Refund for order 1182") == "billing"
+```
+
+Add pytest with `uv add --dev pytest` and run it:
+
+```bash
+uv run pytest            # everything
+uv run pytest -x -q      # stop at the first failure, less output
+uv run pytest -k billing # only tests whose name matches "billing"
+```
+
+When an assert fails, pytest shows the values on both sides, so you rarely need to
+add print statements.
+
+## Parametrized tests
+
+When you want the same check with many inputs, don't copy the test. Parametrize it:
+
+```python title="tests/test_routing.py"
+import pytest
+
+from support_bot.routing import queue_for
+
+
+@pytest.mark.parametrize(
+    ("subject", "queue"),
+    [
+        ("Refund for order 1182", "billing"),
+        ("I was CHARGED twice", "billing"),
+        ("App crashes on login", "engineering"),
+        ("Error 500 when exporting", "engineering"),
+        ("How do I add a user?", "general"),
+        ("", "general"),
+    ],
+)
+def test_queue_for(subject: str, queue: str) -> None:
+    assert queue_for(subject) == queue
+```
+
+Each row runs as its own test, with its own pass or fail. When a customer reports a
+misrouted ticket, add its subject as a new row before you fix the bug. That's a
+regression test in one line.
+
+## Fixtures
+
+A **fixture** provides something a test needs: sample data, a configured client, a
+temporary directory. A test asks for a fixture by naming it as a parameter. Put
+shared fixtures in `tests/conftest.py` and pytest finds them automatically:
+
+```python title="tests/conftest.py"
+import pytest
+
+
+@pytest.fixture
+def ticket_payload() -> dict[str, object]:
+    return {
+        "id": 42,
+        "subject": "Export button does nothing",
+        "requester": "dana@example.com",
+        "status": "open",
+    }
+```
+
+pytest also has built-in fixtures. The two you'll use most:
+
+- `tmp_path`: a fresh temporary directory for each test, for code that reads or
+  writes files.
+- `monkeypatch`: sets environment variables or replaces attributes for one test,
+  then undoes it. For example, `monkeypatch.setenv("SUPPORT_BOT_DEBUG", "true")`.
+
+## Mocking HTTP
+
+Tests that call real APIs are slow, flaky, and sometimes expensive, and they break
+when the customer's sandbox is down. Mock the HTTP layer instead. Here's a small
+client for a helpdesk API:
+
+```python title="src/support_bot/helpdesk.py"
+import httpx
+from pydantic import BaseModel
+
+
+class Ticket(BaseModel):
+    id: int
+    subject: str
+    requester: str
+    status: str
+
+
+class TicketNotFound(Exception):
+    pass
+
+
+class HelpdeskClient:
+    def __init__(self, base_url: str, token: str) -> None:
+        self._http = httpx.Client(
+            base_url=base_url,
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=10.0,
+        )
+
+    def get_ticket(self, ticket_id: int) -> Ticket:
+        response = self._http.get(f"/api/tickets/{ticket_id}")
+        if response.status_code == 404:
+            raise TicketNotFound(ticket_id)
+        response.raise_for_status()
+        return Ticket.model_validate(response.json())
+```
+
+[RESPX](https://lundberg.github.io/respx/) intercepts `httpx` requests and returns
+the responses you define. Install it with `uv add --dev respx`, and use its
+`respx_mock` fixture:
+
+```python title="tests/test_helpdesk.py"
+import httpx
+import pytest
+import respx
+
+from support_bot.helpdesk import HelpdeskClient, TicketNotFound
+
+BASE = "https://helpdesk.example.com"
+
+
+@pytest.fixture
+def helpdesk() -> HelpdeskClient:
+    return HelpdeskClient(BASE, token="test-token")
+
+
+def test_get_ticket(
+    helpdesk: HelpdeskClient, respx_mock: respx.MockRouter, ticket_payload: dict[str, object]
+) -> None:
+    route = respx_mock.get(f"{BASE}/api/tickets/42").respond(json=ticket_payload)
+
+    ticket = helpdesk.get_ticket(42)
+
+    assert ticket.subject == "Export button does nothing"
+    assert route.calls.last.request.headers["Authorization"] == "Bearer test-token"
+
+
+def test_missing_ticket(helpdesk: HelpdeskClient, respx_mock: respx.MockRouter) -> None:
+    respx_mock.get(f"{BASE}/api/tickets/9").respond(404)
+
+    with pytest.raises(TicketNotFound):
+        helpdesk.get_ticket(9)
+
+
+def test_server_error(helpdesk: HelpdeskClient, respx_mock: respx.MockRouter) -> None:
+    respx_mock.get(f"{BASE}/api/tickets/1").respond(503)
+
+    with pytest.raises(httpx.HTTPStatusError):
+        helpdesk.get_ticket(1)
+```
+
+Any request that doesn't match a route fails the test, so a typo in a URL can't
+quietly reach the real API. The tests check the parts that are easy to get wrong:
+the auth header, the 404 case, and what happens on a server error.
+
+<Callout type="tip" title="Test the unhappy paths">
+  The happy path usually works on the first try. Most production incidents come from
+  the 404, the timeout, the empty list, the field that's suddenly `null`. Write one
+  test per failure you've decided how to handle.
+</Callout>
+
+## Testing code that calls an LLM
+
+Don't call the model in unit tests. It costs money, it's slow, and the answer can
+change between runs, so the test can fail when your code is fine. Instead, design the
+code so the model call can be swapped out. Pass it in:
+
+```python title="src/support_bot/triage.py"
+from collections.abc import Callable
+from typing import Literal
+
+import anthropic
+
+Category = Literal["billing", "bug", "how_to", "other"]
+CATEGORIES: dict[str, Category] = {c: c for c in ("billing", "bug", "how_to", "other")}
+
+# Anything that takes ticket text and returns the model's raw answer.
+Classifier = Callable[[str], str]
+
+
+def claude_classifier(client: anthropic.Anthropic) -> Classifier:
+    def classify(text: str) -> str:
+        message = client.messages.create(
+            model="claude-opus-5-6",
+            max_tokens=1024,
+            output_config={"effort": "low"},
+            system="Classify the support ticket as billing, bug, how_to, or other. "
+            "Reply with the category only.",
+            messages=[{"role": "user", "content": text}],
+        )
+        return "".join(b.text for b in message.content if b.type == "text")
+
+    return classify
+
+
+def triage(text: str, classify: Classifier) -> Category:
+    """Classify a ticket, falling back to 'other' for anything unexpected."""
+    if not text.strip():
+        return "other"
+    answer = classify(text).strip().lower().rstrip(".")
+    return CATEGORIES.get(answer, "other")
+```
+
+In production, you call `triage(text, claude_classifier(anthropic.Anthropic()))`. In
+tests, you pass a plain function that returns whatever the test needs:
+
+```python title="tests/test_triage.py"
+import pytest
+
+from support_bot.triage import Classifier, triage
+
+
+def fake(answer: str) -> Classifier:
+    return lambda text: answer
+
+
+@pytest.mark.parametrize(
+    ("model_answer", "expected"),
+    [
+        ("billing", "billing"),
+        ("  Bug.\n", "bug"),  # whitespace, case, and a trailing period
+        ("I think this is about billing", "other"),  # not a bare category
+        ("", "other"),
+    ],
+)
+def test_triage_normalizes_model_output(model_answer: str, expected: str) -> None:
+    assert triage("Charged twice", fake(model_answer)) == expected
+
+
+def test_empty_ticket_skips_the_model() -> None:
+    def must_not_be_called(text: str) -> str:
+        raise AssertionError("the model was called for an empty ticket")
+
+    assert triage("   ", must_not_be_called) == "other"
+```
+
+These tests check **your** code: that it cleans up the answer, handles junk, and
+skips the call when it should. They run in milliseconds and never flake.
+
+### Unit tests or evals?
+
+| Question | Tool |
+| -------- | ---- |
+| Does my code parse, validate, and route the model's answer correctly? | Unit tests with a fake model |
+| Does my code handle timeouts, refusals, and cut-off answers? | Unit tests with a fake model or mocked HTTP |
+| Does the model classify real tickets correctly, often enough? | Evals on a labeled set of real examples |
+| Did a prompt or model change make answers worse? | Evals, run in CI on every change |
+
+Track 7 covers [evals](/evals/eval-foundations/why-evals-matter/). In short: unit
+tests ask "is the code right?", evals ask "is the model good enough at this task?".
+You need both.
+
+## Async tests
+
+For `async def` code, add `pytest-asyncio` (`uv add --dev pytest-asyncio`) and mark
+the test:
+
+```python title="tests/test_async.py"
+import asyncio
+
+import pytest
+
+
+async def fetch_status(source: str) -> str:
+    await asyncio.sleep(0.01)
+    return f"{source}: ok"
+
+
+@pytest.mark.asyncio
+async def test_fetches_run_together() -> None:
+    results = await asyncio.gather(fetch_status("crm"), fetch_status("billing"))
+    assert results == ["crm: ok", "billing: ok"]
+```
+
+RESPX mocks `httpx.AsyncClient` the same way it mocks the synchronous client.
+
+## Configuration
+
+Put pytest's settings in `pyproject.toml` so everyone runs it the same way:
+
+```toml title="pyproject.toml (excerpt)"
+[tool.pytest]
+testpaths = ["tests"]
+addopts = ["--strict-markers"]
+asyncio_default_fixture_loop_scope = "function"
+```
+
+`--strict-markers` turns a typo like `@pytest.mark.asynco` into an error instead of
+a test that silently never runs as async. The last line is a pytest-asyncio setting:
+it gives each test its own event loop, and setting it explicitly avoids a warning.
+
+<Callout type="in-the-field">
+  When you take over a customer's codebase with no tests, don't start by writing
+  hundreds. Write tests around the code you're about to change, starting with a test
+  that reproduces the bug or pins down the current behavior. Coverage grows where the
+  risk is, and every test you add earns its keep straight away.
+</Callout>
+
+<Exercise title="Tests for a webhook handler" minutes={30}>
+  Here's a handler for webhooks from a helpdesk. It checks an HMAC signature, ignores
+  events it has already seen, and returns what it did:
+
+  ```python title="src/support_bot/webhook.py"
+  import hashlib
+  import hmac
+  import json
+
+
+  class InvalidSignature(Exception):
+      pass
+
+
+  def sign(body: bytes, secret: str) -> str:
+      return hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+
+
+  def handle_webhook(body: bytes, signature: str, secret: str, seen: set[str]) -> str:
+      if not hmac.compare_digest(sign(body, secret), signature):
+          raise InvalidSignature
+      event = json.loads(body)
+      if event["id"] in seen:
+          return "duplicate"
+      seen.add(event["id"])
+      if event["type"] == "ticket.created":
+          return f"queued ticket {event['ticket_id']}"
+      return "ignored"
+  ```
+
+  Write `tests/test_webhook.py` covering: a valid `ticket.created` event, a wrong
+  signature, a body that was changed after signing, the same event delivered twice,
+  and an event type the handler doesn't know.
+
+  <div slot="hint">
+    Write a fixture that returns a fresh `set()` for `seen`, and a helper that builds
+    a signed body from a dict. Use `pytest.raises(InvalidSignature)` for the two
+    signature cases.
+  </div>
+
+  <div slot="solution">
+
+  ```python title="tests/test_webhook.py"
+  import json
+
+  import pytest
+
+  from support_bot.webhook import InvalidSignature, handle_webhook, sign
+
+  SECRET = "whsec_test"
+
+
+  def signed(event: dict[str, object]) -> tuple[bytes, str]:
+      body = json.dumps(event).encode()
+      return body, sign(body, SECRET)
+
+
+  @pytest.fixture
+  def seen() -> set[str]:
+      return set()
+
+
+  def test_ticket_created(seen: set[str]) -> None:
+      body, sig = signed({"id": "evt_1", "type": "ticket.created", "ticket_id": 42})
+      assert handle_webhook(body, sig, SECRET, seen) == "queued ticket 42"
+
+
+  def test_wrong_signature(seen: set[str]) -> None:
+      body, _ = signed({"id": "evt_1", "type": "ticket.created", "ticket_id": 42})
+      with pytest.raises(InvalidSignature):
+          handle_webhook(body, "0" * 64, SECRET, seen)
+
+
+  def test_tampered_body(seen: set[str]) -> None:
+      body, sig = signed({"id": "evt_1", "type": "ticket.created", "ticket_id": 42})
+      tampered = body.replace(b"42", b"43")
+      with pytest.raises(InvalidSignature):
+          handle_webhook(tampered, sig, SECRET, seen)
+
+
+  def test_duplicate_delivery(seen: set[str]) -> None:
+      body, sig = signed({"id": "evt_1", "type": "ticket.created", "ticket_id": 42})
+      assert handle_webhook(body, sig, SECRET, seen) == "queued ticket 42"
+      assert handle_webhook(body, sig, SECRET, seen) == "duplicate"
+
+
+  def test_unknown_event_type(seen: set[str]) -> None:
+      body, sig = signed({"id": "evt_2", "type": "user.updated"})
+      assert handle_webhook(body, sig, SECRET, seen) == "ignored"
+  ```
+
+  The `seen` fixture gives every test a fresh set, so tests can't affect each other
+  through shared state. The tampered-body test is the important one: it proves the
+  signature covers the content, not just that a signature is present.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Keep tests in `tests/`, use plain `assert`, and run them with `uv run pytest`.
+- Parametrize instead of copying tests, and add a row for every bug you fix.
+- Use fixtures for shared setup, and `tmp_path` and `monkeypatch` for files and
+  environment variables.
+- Mock HTTP with RESPX, and pass the model call in so tests can use a fake.
+- Unit tests check your code. Evals check whether the model is good enough. You need
+  both.
+</KeyTakeaways>

@@ -1,0 +1,33 @@
+questions:
+  - prompt: A reviewer asks whether the ticket summariser is SOC 2 compliant. You answer that Anthropic has a SOC 2 Type II report. What's missing?
+    options:
+      - Nothing, because the model provider's report covers the whole feature
+      - The ISO 42001 certificate
+      - Your own controls, because the provider's report covers its systems, not your code, hosting, logs, or team access
+      - A Type I report as well
+    answer: 2
+    explanation: A feature inherits a provider's controls only for the provider's part. The reviewer will ask separately about the parts you run.
+  - prompt: What does a SOC 2 Type II report show that a Type I report doesn't?
+    options:
+      - That controls operated effectively over a period, not only that they were designed properly at a point in time
+      - That the company is ISO certified
+      - That the AI models are accurate
+      - That every Trust Services Criterion is in scope
+    answer: 0
+    explanation: Type I checks the design of controls at a point in time. Type II tests that they worked over a period, often six to twelve months, which is why reviewers prefer it.
+  - prompt: In the ticket summariser, which role does Example Homeware have under the GDPR?
+    options:
+      - Processor
+      - Subprocessor
+      - Supervisory authority
+      - Controller, because it decides why and how the customers' data is processed
+    answer: 3
+    explanation: Example Homeware is the controller. A company running the service for it is a processor, and Anthropic, providing inference, is a subprocessor under a DPA.
+  - prompt: An answer says "Our layered defences guarantee that prompt injection is impossible." What should replace it?
+    options:
+      - The same claim with a link to the red-team report
+      - A description of what limits the damage, such as no tools and filtered output, and the honest result that screens miss new attacks
+      - 'Prompt injection is not applicable to this feature'
+      - A reference to the model provider's safety training
+    answer: 1
+    explanation: No one can guarantee that. An overclaim makes reviewers distrust every other answer; stating limits and the design that contains them is believable.

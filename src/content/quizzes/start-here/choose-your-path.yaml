@@ -1,0 +1,36 @@
+questions:
+  - prompt: You've been a backend engineer for five years and rarely talk to users. Where should you spend the most care?
+    options:
+      - Track 1, Engineering foundations
+      - The AI tracks and Track 10, Customer-facing craft
+      - Track 13, Career, first
+      - Only the capstones
+    answer: 1
+    explanation: You can already build. Your gaps are AI-specific skills and the customer side, which needs practice, not just reading.
+
+  - prompt: Why add a checkpoint project every few weeks?
+    options:
+      - It's required to unlock later tracks
+      - It shows what didn't stick and builds your portfolio
+      - It replaces the quizzes
+      - It counts double toward progress
+    answer: 1
+    explanation: Building something small from scratch exposes gaps that lessons hide, and finished projects with write-ups are what FDE hiring managers look at.
+
+  - prompt: A solutions engineer wants to skip Track 1 to save time. What's the risk?
+    options:
+      - None. Solutions engineers already know it
+      - Production engineering is usually their biggest gap, and later tracks assume it
+      - Track 1 is required for progress tracking
+      - The quizzes will be harder
+    answer: 1
+    explanation: Solutions engineers tend to be strong with customers and lighter on systems that run for months. Track 1 covers exactly that, and later tracks build on it.
+
+  - prompt: What makes a portfolio project convincing to an FDE hiring manager?
+    options:
+      - Its size and number of features
+      - A finished project with the problem, approach, measurement, and lessons written up
+      - Use of the newest framework
+      - A large number of GitHub stars
+    answer: 1
+    explanation: A small finished project with a clear write-up shows judgment and measurement, which is what the job needs.

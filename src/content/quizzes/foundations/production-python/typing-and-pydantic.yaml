@@ -1,0 +1,36 @@
+questions:
+  - prompt: 'A function is typed `def route(priority: Literal["low", "urgent"]) -> str`. What happens when you run `route("high")`?'
+    options:
+      - Python raises a TypeError
+      - It runs. Only a type checker flags the mistake
+      - Python converts "high" to "urgent"
+      - It returns None
+    answer: 1
+    explanation: Type hints aren't enforced at runtime. That's why data from outside your code needs runtime validation with something like Pydantic.
+
+  - prompt: A webhook sends several event types to one URL, each with a `type` field. What's the cleanest way to validate them?
+    options:
+      - One model with every field optional
+      - A discriminated union of one model per event type, keyed on `type`
+      - json.loads and dictionary lookups
+      - Skip validation for webhooks
+    answer: 1
+    explanation: The discriminator picks the right model from the type field, so errors are specific and the type checker knows which fields exist in each branch.
+
+  - prompt: Why store an API token in a `SecretStr` field?
+    options:
+      - It encrypts the token at rest
+      - It hides the value when the settings are printed, logged, or shown in errors
+      - It rotates the token automatically
+      - It makes the token optional
+    answer: 1
+    explanation: SecretStr prints as asterisks, so logging the settings object doesn't leak the credential. Call get_secret_value() only where it's needed.
+
+  - prompt: You call `client.messages.parse(..., output_format=TicketTriage)` and `response.parsed_output` is None. What's the most likely reason?
+    options:
+      - Pydantic isn't installed
+      - The response was cut off or refused, so there was nothing to parse
+      - The schema was too simple
+      - The model always returns None the first time
+    answer: 1
+    explanation: Check the stop reason. A max_tokens cut-off or a refusal leaves no complete structured output, so handle the None case instead of assuming success.

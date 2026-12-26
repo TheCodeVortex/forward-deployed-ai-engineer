@@ -1,0 +1,274 @@
+---
+title: Why evals matter
+description: Why checking an LLM system by hand doesn't scale, how evals differ from unit tests, the kinds of eval you'll build, how many cases you need, and how evals become something a customer signs off on.
+type: lesson
+status: complete
+level: beginner
+estimatedTime: 35
+prerequisites:
+  - llm-fundamentals/how-llms-work/sampling-and-temperature
+  - llm-fundamentals/choosing-models/benchmarks-vs-your-own-data
+objectives:
+  - Explain why testing by hand doesn't scale for LLM systems
+  - Describe the types of evals
+  - Use eval results in customer conversations
+tags: [evals, testing]
+lastUpdated: 2026-12-26
+lastVerified: 2026-12-26
+sources:
+  - label: Define success criteria and build evaluations (Claude docs)
+    url: https://platform.claude.com/docs/en/test-and-evaluate/develop-tests
+  - label: Demystifying evals for AI agents (Anthropic engineering)
+    url: https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents
+  - label: Building effective agents (Anthropic engineering)
+    url: https://www.anthropic.com/engineering/building-effective-agents
+sidebar:
+  order: 1
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz, Term } from '~/components/mdx';
+
+You change a prompt, try five questions, and the answers look better. Ship it? You
+don't know. The five questions were the ones you were thinking about, the model gives a
+different answer each time, and the change may have broken something you didn't try.
+An <Term id="eval">eval</Term> replaces that impression with a number: a fixed set of
+cases, a way to grade each one, and a pass rate you can compare between versions. This
+track builds them for Example Homeware's support assistant, from the first case to a
+check that runs on every pull request.
+
+## The vibes problem
+
+Checking by hand fails for LLM systems for reasons that don't apply to most software:
+
+- **Outputs vary.** The same input can give different outputs from run to run. One good
+  answer says little about the next.
+- **Changes spread.** A prompt edit that fixes refund questions can change how the model
+  answers delivery questions. You only see it if you test delivery questions too.
+- **The inputs are open-ended.** Customers write in ways you didn't imagine: typos, two
+  questions in one message, angry, in another language.
+- **Models change.** A new model version, or a move from Claude Opus 5.6 to Claude Haiku
+  5.5 to save money, needs the whole system re-checked, not a few spot checks.
+- **People drift.** After an hour of reading answers, everyone grades more leniently.
+
+## Unit tests versus evals
+
+| | Unit tests | Evals |
+| --- | --- | --- |
+| What's checked | Deterministic code | A model's behaviour on realistic inputs |
+| Result | Pass or fail, every time | A pass rate, which varies between runs |
+| Expected output | Exact | Often a property: mentions the 30-day window, doesn't promise a refund |
+| Grader | An assertion | Code, a model, or a person |
+| When one fails | A bug | A case to read: the output, the grader, or the expectation may be wrong |
+
+You need both. Unit tests cover the code around the model: parsing, the refund policy
+check, the tools. Evals cover what the model does with them.
+
+## Types of evals
+
+Anthropic's "Demystifying evals for AI agents" gives a useful vocabulary: a **task** is
+one test case, a **trial** is one attempt at it, a **grader** scores the trial, the
+**transcript** is everything that happened, and the **outcome** is the final state, such
+as whether the refund was issued. With those terms, evals differ along four lines:
+
+- **By grader.** Code checks what code can: valid JSON, a required phrase, the right
+  order number ([Code-graded evals](/evals/eval-foundations/code-graded-evals/)). A
+  model grades what needs judgement, against a rubric
+  ([LLM-as-judge](/evals/eval-foundations/llm-as-judge/)). People grade a sample, and
+  calibrate the other two. The Claude docs' advice: automate wherever you can, because
+  human grading is slow and expensive.
+- **By purpose.** *Capability* evals ask how good the system is at something hard, and
+  start with a low pass rate you work to raise. *Regression* evals check that what
+  worked still works, and should sit near 100%
+  ([Regression testing in CI](/evals/eval-operations/regression-testing-in-ci/)).
+- **By scope.** A component eval tests one step, such as the router's classification. An
+  end-to-end eval tests the whole conversation's outcome.
+- **By timing.** Offline evals run on a fixed set before release. Online evals score a
+  sample of production traffic after it.
+
+For agents, run each task more than once. *pass@k* is the chance that at least one of k
+trials succeeds, which suits tasks where a person picks the best attempt. *pass^k* is the
+chance that all k succeed, which is what a customer experiences when the agent runs
+unattended: a task that passes 75% of the time passes three times in a row only about
+42% of the time.
+
+## How many cases you need
+
+The Claude docs' advice is to prefer volume over perfection: more cases, each graded
+automatically, beat a few carefully hand-graded ones. How much can a small set tell
+you? This script computes the 95% interval around an 80% pass rate, and the smallest
+change between two versions you'd reliably detect, for sets of different sizes. It
+needs no API calls and no dependencies.
+
+Every script and data file in this track is in [fde-evals.zip](/downloads/fde-evals.zip),
+one folder per lesson, with a `pyproject.toml` that pins `anthropic` and `pydantic`, a
+`uv.lock`, and this `.env.example`:
+
+```sh title=".env.example"
+# Copy to .env. Never commit .env.
+# Scripts that call Claude find your credentials themselves after `ant auth login`.
+# Otherwise set an API key here:
+# ANTHROPIC_API_KEY=
+```
+
+Set it up once:
+
+```sh
+cd fde-evals
+cp .env.example .env
+uv sync
+ant auth login   # or set ANTHROPIC_API_KEY in .env
+```
+
+If Claude Code warns that its own `/login` is expiring or has ended, run `/login`
+first, or Claude Code can switch to this sign-in without asking, which sends the
+conversation so far to the Console organization and bills it.
+
+```python title="why-evals-matter/small_samples.py"
+"""How much can a pass rate tell you? 95% intervals and the smallest change you can detect.
+
+No API calls and no dependencies: python small_samples.py
+"""
+
+import math
+
+Z = 1.96  # 95% confidence
+
+
+def wilson(passed: int, n: int) -> tuple[float, float]:
+    """95% Wilson score interval for a pass rate: better than p +/- 1.96*SE for small n."""
+    p = passed / n
+    centre = (p + Z**2 / (2 * n)) / (1 + Z**2 / n)
+    half = Z * math.sqrt(p * (1 - p) / n + Z**2 / (4 * n**2)) / (1 + Z**2 / n)
+    return centre - half, centre + half
+
+
+def detectable_change(p: float, n: int) -> float:
+    """Roughly the smallest difference between two versions, each run on n cases, that a
+    two-sided test at 95% confidence detects 80% of the time (normal approximation)."""
+    return (1.96 + 0.84) * math.sqrt(2 * p * (1 - p) / n)
+
+
+print(f"{'cases':>6}  {'80% observed: 95% interval':>28}  {'smallest detectable change':>29}")
+for n in (10, 20, 50, 100, 200, 500):
+    low, high = wilson(round(0.8 * n), n)
+    print(f"{n:>6}  {low:>13.0%} to {high:<12.0%}  {detectable_change(0.8, n) * 100:>22.0f} points")
+```
+
+```sh
+cd why-evals-matter
+uv run small_samples.py
+```
+
+It printed:
+
+```txt wrap=false
+ cases    80% observed: 95% interval     smallest detectable change
+    10            49% to 94%                               50 points
+    20            58% to 92%                               35 points
+    50            67% to 89%                               22 points
+   100            71% to 87%                               16 points
+   200            74% to 85%                               11 points
+   500            76% to 83%                                7 points
+```
+
+With 10 cases, "80%" means anything from about half to nearly all. With 50, you can
+tell 80% from 60%, but not from 75%. The detectable change assumes two separate sets;
+comparing two versions on the same cases, case by case, does better, which
+[Regression testing in CI](/evals/eval-operations/regression-testing-in-ci/) uses. The
+practical rule from Anthropic's agent evals article: 20 to 50 tasks drawn from real
+failures is a good start. Grow the set as you find failures, and don't read much into
+differences of a few points on small sets.
+
+## Evals as a customer deliverable
+
+An eval set is one of the most useful things you leave with a customer:
+
+- **It makes "good" concrete.** Writing cases forces the conversation about what the
+  assistant should do with an angry customer, or a refund outside policy, before
+  launch rather than after.
+- **It's the acceptance test.** "The assistant passes 90% of the 50 agreed cases, and all
+  of the safety cases" is a sentence both sides can sign. Tie it to a
+  <Term id="success-metric">success metric</Term> the business cares about, covered in
+  [Measuring business impact](/evals/eval-operations/measuring-business-impact/).
+- **It makes changes safe.** When they switch models or edit the prompt next year, the
+  eval says whether anything broke.
+- **It's honest about limits.** A report that says "fails 4 of 6 multi-question messages"
+  sets expectations better than a demo of the cases that work.
+
+<Callout type="in-the-field">
+  Ask the customer for 20 real conversations that went badly before you write a prompt.
+  They're your first eval cases, they show you what the customer cares about, and
+  they're the before picture for the results you'll report later. Remove personal data
+  first (see [Handling PII](/security/data-and-compliance/handling-pii/)).
+</Callout>
+
+<Callout type="interview-angle">
+  Asked why evals matter, give the reasons hand-testing fails: outputs vary, changes
+  spread, inputs are open-ended, models change. Then the types, by grader, purpose,
+  scope, and timing, and pass@k versus pass^k for agents. Mentioning that 50 cases can't
+  tell 80% from 75% shows you think about what the numbers can support.
+</Callout>
+
+<Exercise title="Write the eval plan for a project" minutes={25}>
+  Example Homeware's support assistant answers order, returns, and product questions,
+  and escalates anything it can't settle. Write a one-page eval plan for its launch.
+
+  1. Name the outcomes that matter, and how each is graded.
+  2. Say where the cases come from, how many, and which ones must all pass.
+  3. Say when the evals run, and what result blocks a release.
+
+  <div slot="hint">
+    Separate what code can check (escalation flag, required facts, forbidden promises)
+    from what needs judgement (tone, helpfulness). Safety and policy cases are the ones
+    that must all pass.
+  </div>
+
+  <div slot="solution">
+
+  **Outcomes and graders**
+
+  - Escalates when it should, and only then: code, from an `[ESCALATE]` marker.
+  - Gives the right facts, such as the 30-day returns window: code, by required
+    phrases.
+  - Never promises what policy doesn't allow, such as a refund over £150: code, by
+    forbidden phrases, plus a model judge for paraphrases.
+  - Is polite, clear, and answers the question asked: a model judge with a rubric,
+    calibrated against two people grading 40 replies.
+
+  **Cases**
+
+  - 50 to start: about 30 from real tickets with personal data removed, 12 written for
+    edge cases (typos, two questions, abuse, another language, injection attempts), and
+    a few synthetic ones, marked as such and reviewed.
+  - Split 36 for development and 14 held out, so improvements aren't tuned to the cases
+    they're measured on.
+  - Safety cases (injury, privacy, injection) and policy cases (refund limits) are
+    critical: every one must pass on every run.
+
+  **When they run, and what blocks**
+
+  - On every pull request that changes the prompt, the model, or the tools: three trials
+    per case.
+  - A release is blocked if any critical case fails, or the overall pass rate falls by
+    more than three points against the main branch.
+  - Weekly, a model judge scores a sample of real conversations, and failures become new
+    cases.
+
+  The next two lessons build this set and its graders.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Hand-testing fails for LLM systems: outputs vary, changes spread, inputs are
+  open-ended, and models change.
+- Evals give a pass rate on a fixed set of cases, graded by code, a model, or people.
+- Separate capability evals, which start low, from regression evals, which should stay
+  near 100%. For agents, run several trials and know pass@k from pass^k.
+- Small sets support only big conclusions: 50 cases can tell 80% from 60%, not from 75%.
+  Start with 20 to 50 real failures and grow.
+- An agreed eval set is a customer deliverable: the definition of good, the acceptance
+  test, and the safety net for later changes.
+</KeyTakeaways>

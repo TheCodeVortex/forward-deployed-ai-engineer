@@ -1,0 +1,405 @@
+---
+title: Writing technical proposals
+description: Write a proposal that gets approved by readers who skim and readers who check. A structure for mixed audiences, trade-offs as rejected options, and a cost model with best, expected, and worst cases that shows when the project pays back.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 50
+prerequisites:
+  - customer-craft/discovery-and-scoping/defining-success-metrics
+  - claude-api/optimizing/token-counting-and-cost
+objectives:
+  - Structure a technical proposal for mixed readers
+  - Explain the approach and its trade-offs
+  - Present costs, risks, and a plan
+tags: [customer-craft, proposals, writing, cost]
+lastUpdated: 2026-12-26
+lastVerified: 2026-12-26
+sources:
+  - label: Pricing (Claude docs)
+    url: https://platform.claude.com/docs/en/about-claude/pricing
+sidebar:
+  order: 1
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz } from '~/components/mdx';
+
+A proposal asks someone to spend money and time on your plan. The sponsor reads the
+first paragraph and the costs. Finance checks the numbers. IT and security read the
+part that touches their systems. Users want to know what changes for them. One
+document has to work for all of them, in two pages, and end with a decision.
+
+The code is in the `writing-technical-proposals` folder of
+[fde-customer-craft.zip](/downloads/fde-customer-craft.zip). It needs only the
+standard library.
+
+## Who reads proposals
+
+| Reader | Reads | Wants to know |
+| --- | --- | --- |
+| Sponsor | The summary, costs, the decision | Is it worth it, and what do I have to approve? |
+| Finance | Costs and savings | Are the numbers honest, and what's the worst case? |
+| IT and security | What we'll build, risks | What touches our systems, and with what access? |
+| Users and their managers | What changes | Will this make my day better or worse? |
+
+Most of them stop reading after the summary. Write it last, and make it work alone:
+the problem, the proposal, the cost, the expected result, and the decision you need.
+
+## Structure
+
+The example proposal for the claims assistant, about 650 words:
+
+```md title="writing-technical-proposals/proposal_claims.md"
+# Proposal: a first-reply assistant for home claims
+
+For Dana Reyes, claims director, Example Insurance. 2026-11-21.
+
+## Summary
+
+Handlers spend about 190 hours a week answering policyholder emails, and only about
+60% get a first reply within a working day. We propose an assistant that drafts each
+reply from the claim's history, for a handler to check and send. A 4-week pilot with
+6 handlers would show whether it gets 75% of their emails answered within a day. The
+build and pilot take about 9 weeks, and the build costs about $38,000. If the pilot
+meets its target, the expected saving is around $130,000 a year in handler time.
+
+**Decision needed:** approval to start on 1 December, and two named contacts: one in
+IT for ClaimsHub access, and one in security for the review.
+
+## The problem
+
+"Handlers spend their mornings answering emails instead of moving claims on." Each
+reply means finding the claim, reading its history, and editing a template: about 8
+to 10 minutes. The emails then wait in a shared queue for 5 to 6 hours on average,
+longer in storm weeks. Complaints about slow replies rose after the October storms.
+
+## What we'll build
+
+- A panel in the shared inbox that shows a draft reply for the open email, with the
+  claim notes it used.
+- The assistant reads the claim in ClaimsHub. It can't change anything there.
+- Handlers send every reply. Nothing goes to a policyholder without a person.
+
+## What changes for handlers
+
+They open an email and see a draft with its sources. They check it against the
+notes, edit, and send. We expect each reply to take 4 to 6 minutes instead of 8 to
+10. The pilot measures the real figure.
+
+## Options we considered
+
+| Option | Why not, for now |
+| --- | --- |
+| Better templates only | Cheap, but handlers still read every claim history; saves about a minute |
+| Auto-send simple replies | Faster, but a wrong reply to a policyholder is costly; revisit after the pilot |
+| A cheaper model | Saves about $750 a year; we'll test it on the eval set and switch if quality holds |
+
+## Plan
+
+| Weeks | Work | Done when |
+| --- | --- | --- |
+| 1 to 2 | ClaimsHub access, sample emails, eval set of 200 | Eval set rated by two handlers |
+| 2 to 4 | Drafting, inbox panel, logging | 70% of eval drafts rated usable |
+| 3 to 5 | Security review | Review signed off |
+| 6 to 9 | Pilot with 6 handlers | Results against the agreed criteria |
+
+## Costs
+
+| Per year | Best | Expected | Worst |
+| --- | --- | --- | --- |
+| Model usage | $900 | $1,500 | $2,700 |
+| Hosting and support | $32,400 | $32,400 | $32,400 |
+| Handler time saved | $260,000 | $166,400 | $62,400 |
+| Build (once) | $30,000 | $38,400 | $48,000 |
+
+Expected payback is under 4 months; in the worst case, about 21 months. Savings are
+handler hours freed for claims work, not a reduction in staff.
+
+## Risks
+
+- **ClaimsHub access takes longer than two weeks.** Everything after it moves. We
+  ask IT to confirm the API in week one.
+- **The security review runs long.** We send the data flow in week one and book the
+  review before the build finishes.
+- **Claim notes are messy.** Drafts say when the status is unclear instead of
+  guessing; the eval set includes 40 messy cases.
+
+## What we need from you
+
+Approval, the two contacts, 200 past emails with their replies by 5 December, and
+two hours of two handlers' time a week for ratings.
+```
+
+What each section does:
+
+- **Summary** answers the sponsor's questions in one paragraph, and asks for the
+  decision in bold. A proposal without a decision request becomes a document people
+  agree with and nobody acts on.
+- **The problem** quotes the customer's words from discovery. They agree with
+  themselves.
+- **What we'll build** is concrete enough for IT to see its footprint: read-only
+  access, a panel in the inbox, a person sending every reply.
+- **What changes for handlers** is written for the people whose day changes. It's
+  the section most proposals skip.
+- **Plan** gives each phase a "done when", taken from the success criteria.
+- **What we need from you** lists the customer's dependencies, so delays on their
+  side are visible from the start.
+
+Write in plain language. "Retrieval-augmented generation over claim notes" becomes
+"the assistant reads the claim's history". The technical design goes in an appendix
+or a separate document for IT.
+
+## Explaining trade-offs
+
+Show the options you rejected, and why. It answers "did you consider…?" before it's
+asked, and it shows the recommendation is a choice, not the only thing you know how
+to do. Keep each option to a line: what it is, and why not for now. "For now" matters:
+auto-send is a reasonable phase two, and saying so keeps the door open.
+
+Trade-offs a sponsor can decide belong in the proposal. Trade-offs an engineer should
+decide, such as which retrieval method to use, don't.
+
+## Costs, risks, and timelines
+
+Costs need ranges. A single number is either padded or wrong, and finance knows it.
+The cost model combines the scope's estimate, the token sizes, current prices, and
+the savings from the workflow map:
+
+```toml title="writing-technical-proposals/costs_claims.toml"
+# Cost model inputs for the first-reply assistant. All money in US dollars.
+# Each range is [low, expected, high]. The best case pairs low costs with high savings.
+
+emails_per_week = [900, 1200, 1500]
+minutes_saved_per_email = [2, 4, 5]   # from 8 to 10 minutes today; the pilot measures it
+staff_cost_per_hour = 40              # loaded cost of a handler, from finance
+
+# Tokens per draft: the cached prefix (instructions, templates, policy summary), the
+# uncached part (claim history and the email), and the draft.
+cached_tokens = 6000
+uncached_tokens = [2500, 3400, 5000]
+output_tokens = [300, 400, 600]
+cache_write_share = 0.05              # share of requests that rewrite the cache
+
+build_days = [25, 32, 40]             # the scope's estimate, P80 in the middle
+day_rate = 1200
+hosting_per_month = 300
+support_days_per_month = 2
+
+[models]  # price per million tokens: input, cache write (5 min), cache read, output
+"claude-opus-5-6" = [4.00, 5.00, 0.20, 20.00]
+"claude-sonnet-5-6" = [2.00, 2.50, 0.10, 10.00]
+"claude-haiku-5-5" = [0.10, 0.125, 0.01, 0.50]
+```
+
+```python title="writing-technical-proposals/cost_model.py"
+"""The cost section of a proposal: what it costs to build and run, and when it pays back.
+
+  uv run cost_model.py costs_claims.toml claude-opus-5-6
+Every input range is [low, expected, high]. The report gives best, expected, and worst
+cases, so the proposal shows the uncertainty instead of one confident number.
+"""
+
+import sys
+import tomllib
+
+WEEKS = 52
+
+
+def per_request(c: dict, prices: list[float], i: int) -> float:
+    inp, write, read, out = (p / 1e6 for p in prices)
+    cached = c["cached_tokens"]
+    return (
+        cached * (read * (1 - c["cache_write_share"]) + write * c["cache_write_share"])
+        + c["uncached_tokens"][i] * inp
+        + c["output_tokens"][i] * out
+    )
+
+
+def main(path: str, model: str) -> None:
+    with open(path, "rb") as f:
+        c = tomllib.load(f)
+    cases = ("best", "expected", "worst")
+    print(f"model: {model}\n")
+    print(f"{'per year':28}" + "".join(f"{x:>12}" for x in cases))
+    rows: dict[str, list[float]] = {"API": [], "hosting and support": [], "savings": []}
+    for i in range(3):
+        # The best case pairs the low end of each cost with the high end of savings.
+        j = 2 - i
+        requests = c["emails_per_week"][i] * WEEKS
+        rows["API"].append(requests * per_request(c, c["models"][model], i))
+        rows["hosting and support"].append(
+            12 * (c["hosting_per_month"] + c["support_days_per_month"] * c["day_rate"])
+        )
+        hours = c["emails_per_week"][j] * WEEKS * c["minutes_saved_per_email"][j] / 60
+        rows["savings"].append(hours * c["staff_cost_per_hour"])
+    for name, values in rows.items():
+        print(f"{name:28}" + "".join(f"{v:>12,.0f}" for v in values))
+    build = [d * c["day_rate"] for d in c["build_days"]]
+    print(f"{'build (once)':28}" + "".join(f"{v:>12,.0f}" for v in build))
+    print()
+    for i, case in enumerate(cases):
+        net = rows["savings"][i] - rows["API"][i] - rows["hosting and support"][i]
+        payback = (
+            f"pays back in {build[i] / (net / 12):.1f} months" if net > 0 else "never pays back"
+        )
+        print(f"{case:>8}: net {net:>9,.0f} a year, {payback}")
+    print("\nAPI cost per year by model, expected case:")
+    for name, prices in c["models"].items():
+        cost = c["emails_per_week"][1] * WEEKS * per_request(c, prices, 1)
+        print(f"  {name:20}{cost:>8,.0f}")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1], sys.argv[2])
+```
+
+```sh
+uv run cost_model.py costs_claims.toml claude-opus-5-6
+```
+
+```txt
+model: claude-opus-5-6
+
+per year                            best    expected       worst
+API                                  872       1,513       2,702
+hosting and support               32,400      32,400      32,400
+savings                          260,000     166,400      62,400
+build (once)                      30,000      38,400      48,000
+
+    best: net   226,728 a year, pays back in 1.6 months
+expected: net   132,487 a year, pays back in 3.5 months
+   worst: net    27,298 a year, pays back in 21.1 months
+
+API cost per year by model, expected case:
+  claude-opus-5-6        1,513
+  claude-sonnet-5-6        756
+  claude-haiku-5-5          40
+```
+
+Three things to take into the proposal:
+
+- **The model isn't the cost.** At about 2.4 cents a draft, a year of Claude Opus 5.6
+  costs $1,500. Support and hosting cost twenty times that. Choosing a cheaper model
+  saves $750 a year, so the choice should be made on quality, and the proposal says
+  you'll test it.
+- **The worst case still pays back,** in about 21 months. Showing it is what makes
+  finance trust the expected case.
+- **Savings are freed time, not headcount.** Say so. A proposal read as a plan to cut
+  staff loses the users before the pilot starts.
+
+Prices change; check the [pricing page](https://platform.claude.com/docs/en/about-claude/pricing)
+before you send a proposal. These are the December 2026 prices per million tokens.
+
+Risks in a proposal are the three or four that would change the plan, each with
+what you'll do about it, from the scope. The timeline is the scope's P80, in weeks,
+with the customer's dependencies marked.
+
+<Callout type="in-the-field" title="Walk the sponsor through it before sending">
+Send the proposal after a 20-minute call, not instead of one. Walk the sponsor
+through the summary and the costs, hear the objections, and fix the document before
+it goes to their colleagues. A proposal that surprises the sponsor's boss is a
+proposal the sponsor won't defend.
+</Callout>
+
+<Callout type="interview-angle">
+  For "how do you write a proposal for an AI project?", say: lead with a summary that
+  ends in a decision request, write for each reader, show rejected options, give
+  costs as ranges with a worst case and payback, frame savings as time freed, and
+  list what you need from the customer.
+</Callout>
+
+<Exercise title="A two-page proposal" minutes={50}>
+Write a proposal for the garage invoice extraction project, using your scope from
+the scoping exercise and this cost input. Run the cost model first: the result
+changes what the proposal should recommend.
+
+```toml title="costs_invoices.toml"
+# Cost model inputs for garage invoice extraction. All money in US dollars.
+# Each range is [low, expected, high]. The best case pairs low costs with high savings.
+
+emails_per_week = [350, 400, 450]     # invoices a week
+minutes_saved_per_email = [3, 4, 5]   # from 6 minutes typing to 1 to 3 minutes reviewing
+staff_cost_per_hour = 35
+
+# Tokens per invoice: cached instructions and schema, the invoice PDF, the JSON out.
+cached_tokens = 3000
+uncached_tokens = [3000, 5000, 9000]  # PDF pages as text and images
+output_tokens = [500, 800, 1200]
+cache_write_share = 0.05
+
+build_days = [24, 29, 36]
+day_rate = 1200
+hosting_per_month = 300
+support_days_per_month = 2
+
+[models]  # price per million tokens: input, cache write (5 min), cache read, output
+"claude-opus-5-6" = [4.00, 5.00, 0.20, 20.00]
+"claude-sonnet-5-6" = [2.00, 2.50, 0.10, 10.00]
+"claude-haiku-5-5" = [0.10, 0.125, 0.01, 0.50]
+```
+
+  <div slot="hint">
+
+  ```sh
+  uv run cost_model.py costs_invoices.toml claude-opus-5-6
+  ```
+
+  Look at the worst case, and at which cost line is biggest. Then reread the brief:
+  what did Priya say mistakes cost them?
+
+  </div>
+
+  <div slot="solution">
+
+  ```txt
+  model: claude-opus-5-6
+
+  per year                            best    expected       worst
+  API                                  424         776       1,435
+  hosting and support               32,400      32,400      32,400
+  savings                           68,250      48,533      31,850
+  build (once)                      28,800      34,800      43,200
+
+      best: net    35,426 a year, pays back in 9.8 months
+  expected: net    15,357 a year, pays back in 27.2 months
+     worst: net    -1,985 a year, never pays back
+
+  API cost per year by model, expected case:
+    claude-opus-5-6          776
+    claude-sonnet-5-6        388
+    claude-haiku-5-5          20
+  ```
+
+  On typing time alone, the project is marginal: 27 months to pay back, and the worst
+  case never does. Support is the biggest cost. An honest proposal says so, and
+  offers ways to change it:
+
+  - **Count the overpayments.** Priya said mistakes mean overpayments chased for
+    weeks. The recovery log gives a figure; if overpayments cost even $30,000 a year
+    and the checks catch half, the case changes. Get the number before sending.
+  - **Share the support.** If the claims assistant goes ahead, one support
+    arrangement can cover both, which halves this project's largest line.
+  - **Phase it.** Start with the line-item checks and duplicate detection, which
+    need less build, and add extraction once the pilot shows the accuracy.
+
+  The summary might read: "Extracting invoice fields would save the payments team
+  about 27 hours a week. On time savings alone it pays back in about 27 months; with
+  the overpayments the checks prevent, likely much sooner. We propose a 4-week pilot
+  to measure both, at a build cost of about $35,000. Decision needed: approval, and
+  the overpayment figures from the recovery log by 3 December."
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Write for each reader; most read only the summary, so make it complete and end it
+  with a decision request.
+- Use the customer's words for the problem and plain language for the approach.
+- Show rejected options in a line each, with "why not for now".
+- Give costs as best, expected, and worst cases with payback; the model is rarely the
+  biggest cost.
+- Frame savings as time freed, list what you need from the customer, and walk the
+  sponsor through it before sending.
+</KeyTakeaways>

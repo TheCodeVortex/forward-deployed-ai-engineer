@@ -1,0 +1,351 @@
+---
+title: Setup and authentication
+description: Create a Claude Console account, sign in with the ant CLI or an API key, set up a Python or TypeScript project without hardcoded secrets, and check that everything works.
+type: lesson
+status: complete
+level: beginner
+estimatedTime: 30
+objectives:
+  - Get API access through a Claude Console account
+  - Authenticate locally with ant auth login, or with an API key from the environment
+  - Set up a Python or TypeScript project that keeps credentials out of the code
+  - Verify your setup and fix the most common errors
+tags: [claude-api, sdk, setup, security]
+lastUpdated: 2026-12-25
+lastVerified: 2026-12-25
+sources:
+  - label: Authentication (Claude docs)
+    url: https://platform.claude.com/docs/en/manage-claude/authentication
+  - label: CLI quickstart (Claude docs)
+    url: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
+  - label: Python SDK (GitHub)
+    url: https://github.com/anthropics/anthropic-sdk-python
+  - label: TypeScript SDK (GitHub)
+    url: https://github.com/anthropics/anthropic-sdk-typescript
+sidebar:
+  order: 1
+---
+
+import {
+  Callout,
+  Exercise,
+  KeyTakeaways,
+  Quiz,
+  Steps,
+  TabItem,
+  Tabs,
+} from '~/components/mdx';
+
+Everything in Tracks 3 to 7 calls the Claude API from your own machine. This lesson
+gets you there once, properly: an account, a credential that never appears in your
+code, and a project you can copy for every later lesson.
+
+## Get API access
+
+The API uses a **Claude Console** account at
+[platform.claude.com](https://platform.claude.com). It's separate from a claude.ai
+chat subscription and has its own billing. API usage is charged to your Console
+organization and never to a claude.ai plan. Before your first real request, add
+credits under **Billing** in the Console.
+
+<Callout type="note" title="Organizations and workspaces">
+  A Console account belongs to an organization, and an organization has one or more
+  workspaces. Credentials are tied to a workspace. On a customer engagement, you'll
+  usually get a workspace in the customer's organization so usage and data stay on
+  their side.
+</Callout>
+
+## Choose how to authenticate
+
+The SDKs look for credentials in a fixed order and use the first one they find:
+
+1. The `ANTHROPIC_API_KEY` environment variable
+2. The `ANTHROPIC_AUTH_TOKEN` environment variable
+3. A profile saved by `ant auth login`
+4. Workload identity federation settings, for cloud workloads
+
+So code written as `Anthropic()` or `new Anthropic()`, with no arguments, works with
+any of them. You change credentials without touching the code.
+
+| Where the code runs         | Use                                                                |
+| --------------------------- | ------------------------------------------------------------------ |
+| Your own machine            | `ant auth login`: browser sign-in, with no key to create or leak    |
+| A tool that only reads keys | An API key, set for that tool only                                 |
+| CI, servers, containers     | An API key from the platform's secret store, or workload identity  |
+
+### Option A: sign in with the ant CLI (recommended on your machine)
+
+`ant` is Anthropic's command-line tool. Signing in through it saves a profile under
+your user folder that the SDKs pick up automatically. You don't create an API key,
+so there's no key to paste into a file by mistake.
+
+<Steps>
+
+1. Install `ant`.
+
+   <Tabs syncKey="os">
+     <TabItem label="macOS">
+
+     ```bash
+     brew install anthropics/tap/ant
+     ```
+
+     </TabItem>
+     <TabItem label="Linux">
+
+     Follow the install command in the
+     [CLI quickstart](https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart).
+     It names a specific release, so copy it from there.
+
+     </TabItem>
+     <TabItem label="Windows">
+
+     There's no native installer yet. Use WSL and follow the Linux steps, install
+     with Go (below), or download a Windows zip from the
+     [releases page](https://github.com/anthropics/anthropic-cli/releases).
+
+     </TabItem>
+     <TabItem label="Any OS, with Go">
+
+     ```bash
+     go install github.com/anthropics/anthropic-cli/v2/cmd/ant@latest
+     ```
+
+     Then add Go's bin folder (`$(go env GOPATH)/bin`) to your `PATH`.
+
+     </TabItem>
+   </Tabs>
+
+2. Sign in. A browser tab opens. Pick your organization and workspace, and approve.
+
+   ```bash
+   ant auth login
+   ```
+
+3. Check the result. Look at the `Credentials` section: the row marked `(active)` is
+   what the SDKs will use.
+
+   ```bash
+   ant auth status
+   ```
+
+4. Confirm the credential works. Listing models is free.
+
+   ```bash
+   ant models list
+   ```
+
+</Steps>
+
+The sign-in expires after some weeks. When a request starts failing with a 401, run
+`ant auth login` again. `ant auth logout` removes it from the machine.
+
+<Callout type="warning" title="If you also use Claude Code">
+  If Claude Code warns that its own `/login` is about to expire or has ended, run
+  `/login` there before going on. Otherwise Claude Code can switch to this sign-in
+  without asking, and its usage is billed to your Console organization.
+</Callout>
+
+### Option B: an API key from the environment
+
+Create a key in the Console under
+[API keys](https://platform.claude.com/keys/api-keys), and copy it once. You can't
+see it again. Then put it in the environment, never in the code.
+
+<Callout type="warning" title="An exported key overrides your sign-in">
+  If `ANTHROPIC_API_KEY` is set, it wins over an `ant auth login` profile for
+  everything in that shell. A stale key gives you 401 errors even though your sign-in
+  is fine. Set keys for the one tool that needs them, and `unset` them when you're done.
+</Callout>
+
+Code that runs somewhere other than your laptop, such as CI, a server, or a container,
+always gets a key through that platform's secret store, or workload identity
+federation. Never copy your `ant` sign-in files to another machine.
+
+## Set up a project
+
+Use this layout for every lesson. Credentials come from your sign-in, or from a
+`.env` file that Git ignores.
+
+<Tabs syncKey="lang">
+  <TabItem label="Python">
+
+  ```bash
+  mkdir fde-path && cd fde-path
+  python -m venv .venv
+  source .venv/bin/activate      # Windows: .venv\Scripts\activate
+  pip install anthropic python-dotenv
+  ```
+
+  </TabItem>
+  <TabItem label="TypeScript">
+
+  ```bash
+  mkdir fde-path && cd fde-path
+  npm init -y
+  npm pkg set type=module         # allows top-level await
+  npm install @anthropic-ai/sdk dotenv
+  npm install -D tsx typescript @types/node
+  ```
+
+  Run TypeScript files with `npx tsx file.ts`.
+
+  </TabItem>
+</Tabs>
+
+Commit a `.env.example` that shows which variables exist, and ignore the real `.env`:
+
+```bash title=".env.example"
+# Copy to .env and fill in what you need. Never commit .env.
+# Signed in with `ant auth login`? Leave the key commented out.
+# ANTHROPIC_API_KEY=your-key-here
+```
+
+```bash title=".gitignore"
+.env
+.venv/
+node_modules/
+```
+
+<Callout type="tip" title="Leave the line commented out, don't leave it empty">
+  An empty `ANTHROPIC_API_KEY=` still sets the variable, to an empty string. That can
+  hide your sign-in and fail with a confusing error. Comment out what you don't use.
+</Callout>
+
+## Check that it works
+
+This script makes two calls. Listing models is free and proves your credential is
+accepted. A tiny message proves your organization has credits.
+
+<Tabs syncKey="lang">
+  <TabItem label="Python">
+
+  ```python title="check_setup.py"
+  import anthropic
+  from dotenv import load_dotenv
+
+  load_dotenv()  # reads .env if there is one; your sign-in works without it
+
+  client = anthropic.Anthropic()
+
+  try:
+      models = [model.id for model in client.models.list()]
+      print(f"Credential accepted. {len(models)} models available, e.g. {models[0]}")
+
+      message = client.messages.create(
+          model="claude-opus-5-6",
+          max_tokens=1024,
+          messages=[{"role": "user", "content": "Say hello in five words."}],
+      )
+      for block in message.content:
+          if block.type == "text":
+              print(f"Claude says: {block.text}")
+  except anthropic.AuthenticationError:
+      print("401: no valid credential. Run `ant auth login`, or check ANTHROPIC_API_KEY.")
+  except anthropic.PermissionDeniedError:
+      print("403: this credential's workspace can't do that. Check it in the Console.")
+  except anthropic.APIStatusError as error:
+      print(f"API error {error.status_code}: {error.message}")
+  ```
+
+  ```bash
+  python check_setup.py
+  ```
+
+  </TabItem>
+  <TabItem label="TypeScript">
+
+  ```ts title="check-setup.ts"
+  import "dotenv/config"; // reads .env if there is one; your sign-in works without it
+  import Anthropic from "@anthropic-ai/sdk";
+
+  const client = new Anthropic();
+
+  try {
+    const models: string[] = [];
+    for await (const model of client.models.list()) models.push(model.id);
+    console.log(`Credential accepted. ${models.length} models available, e.g. ${models[0]}`);
+
+    const message = await client.messages.create({
+      model: "claude-opus-5-6",
+      max_tokens: 1024,
+      messages: [{ role: "user", content: "Say hello in five words." }],
+    });
+    for (const block of message.content) {
+      if (block.type === "text") console.log(`Claude says: ${block.text}`);
+    }
+  } catch (error) {
+    if (error instanceof Anthropic.AuthenticationError) {
+      console.error("401: no valid credential. Run `ant auth login`, or check ANTHROPIC_API_KEY.");
+    } else if (error instanceof Anthropic.PermissionDeniedError) {
+      console.error("403: this credential's workspace can't do that. Check it in the Console.");
+    } else if (error instanceof Anthropic.APIError) {
+      console.error(`API error ${error.status}: ${error.message}`);
+    } else {
+      throw error;
+    }
+  }
+  ```
+
+  ```bash
+  npx tsx check-setup.ts
+  ```
+
+  </TabItem>
+</Tabs>
+
+### When it fails
+
+| What you see                                       | What it means                                       | Fix                                                                                   |
+| -------------------------------------------------- | --------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| "Could not resolve authentication method"         | The SDK found no credential at all                  | Run `ant auth login`, or set `ANTHROPIC_API_KEY`. If you're signed in, update the SDK |
+| 401 `authentication_error`                         | A credential was found but rejected                 | Sign in again. If a key is set, it overrides the sign-in: `unset` it or replace it     |
+| An error saying your credit balance is too low     | The credential works, but the organization has no credits | Add credits under Billing. Signing in again won't help                          |
+| 404 `not_found_error` naming the model             | A typo in the model ID, or a model your organization can't use | Copy the ID from `ant models list`                                           |
+
+<Callout type="in-the-field">
+  On a customer engagement, ask in the first week which organization and workspace the
+  project's API usage goes to, and who controls the keys. Using your own company's
+  account "just for the prototype" is how customer data ends up somewhere their
+  security team never approved.
+</Callout>
+
+<Exercise title="A project you can reuse" minutes={20}>
+  Set up the project above in the language you'll use for this track. Make sure that:
+
+  1. `check_setup.py` or `check-setup.ts` prints both lines.
+  2. `git status` doesn't list `.env`, even if you created one.
+  3. Searching your project for `sk-ant` finds nothing outside `.env`.
+
+  Then break it on purpose. Export an invalid key, such as
+  `export ANTHROPIC_API_KEY=sk-ant-invalid`, and run the check again. Which error do you
+  get, and why does your sign-in no longer help? Unset the key afterwards.
+
+  <div slot="hint">
+    Remember the order the SDK checks credentials in. Where does `ANTHROPIC_API_KEY`
+    come compared with your `ant` profile?
+  </div>
+
+  <div slot="solution">
+    The check fails with a 401 and prints the `AuthenticationError` message. The
+    environment variable comes first in the credential order, so the SDK sends the
+    invalid key and never looks at your sign-in. `unset ANTHROPIC_API_KEY` (or
+    `Remove-Item Env:ANTHROPIC_API_KEY` in PowerShell) puts your sign-in back in charge.
+
+    To check for leaked keys before every commit, use a search like this one:
+
+    ```bash
+    git grep -n --untracked "sk-ant" && echo "Key found: don't commit" || echo "Clean"
+    ```
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- API access comes from a Claude Console account, which is billed separately from claude.ai.
+- On your machine, `ant auth login` is the simplest credential, and the SDKs read it automatically.
+- API keys go in the environment or a secret store, never in code. Commit `.env.example`, not `.env`.
+- `ANTHROPIC_API_KEY` overrides your sign-in, so an old key causes 401s.
+- Listing models is a free way to check a credential.
+</KeyTakeaways>

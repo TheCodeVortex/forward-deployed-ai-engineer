@@ -1,0 +1,502 @@
+---
+title: Vector databases with pgvector
+description: Store and search embeddings in Postgres with pgvector 1.0. Schema, queries, filtering, HNSW and IVFFlat indexes, and when a dedicated vector database is worth it.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 55
+prerequisites:
+  - rag/retrieval-basics/embeddings
+  - foundations/data-and-infrastructure/sql-and-postgres
+  - foundations/data-and-infrastructure/docker-basics
+objectives:
+  - Store embeddings in Postgres with pgvector
+  - Filter results by permissions and metadata in the same query
+  - Create indexes for fast approximate search, and tune them
+  - Compare pgvector with dedicated vector databases
+tags: [rag, pgvector, postgres, vector-database]
+lastUpdated: 2026-12-26
+lastVerified: 2026-12-26
+sources:
+  - label: pgvector README
+    url: https://github.com/pgvector/pgvector
+  - label: pgvector changelog
+    url: https://github.com/pgvector/pgvector/blob/master/CHANGELOG.md
+  - label: pgvector-python
+    url: https://github.com/pgvector/pgvector-python
+  - label: psycopg 3 documentation
+    url: https://www.psycopg.org/psycopg3/docs/
+sidebar:
+  order: 4
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz, Term } from '~/components/mdx';
+
+In-memory search stops working when the corpus outgrows memory, when a web service
+can't re-embed everything at startup, or when several processes need the same index.
+You need a <Term id="vector-database" />: somewhere to store vectors and find the
+nearest ones to a query, fast.
+
+The best first choice is usually the database the customer already runs. pgvector
+adds a vector type, distance operators, and approximate indexes to Postgres. Vectors
+then sit in the same rows as their text and metadata, permissions are a `WHERE`
+clause, updates are transactions, and backups already exist. This lesson moves the
+help centre into Postgres, with pgvector 1.0.0, released on 2026-12-08.
+
+## Start Postgres with pgvector
+
+The pgvector project publishes Docker images with the extension installed:
+
+```sh
+docker run -d --name rag-pg -e POSTGRES_PASSWORD=postgres -p 127.0.0.1:5432:5432 pgvector/pgvector:pg19
+cp .env.example .env
+```
+
+That's PostgreSQL 19; tags `pg15` to `pg19` exist, since pgvector 1.0 supports
+Postgres 15 and later. Binding to `127.0.0.1` keeps the database off your network.
+If something already uses port 5432, map another port, such as
+`127.0.0.1:5433:5432`, and change `DATABASE_URL` to match:
+
+```sh title=".env.example"
+# Copy to .env and adjust. Never commit .env.
+DATABASE_URL=postgresql://postgres:postgres@localhost:5432/postgres
+
+# Scripts that call Claude find your credentials themselves after `ant auth login`.
+# Otherwise set an API key here:
+# ANTHROPIC_API_KEY=
+```
+
+On a managed database (Amazon RDS, Cloud SQL, Azure, Supabase, Neon), pgvector is
+usually available already: run `CREATE EXTENSION vector`, then check the version
+with `SELECT extversion FROM pg_extension WHERE extname = 'vector';`. Managed
+services can lag behind the latest release.
+
+## The schema
+
+```python title="store.py"
+"""The chunks table in Postgres, with pgvector for the embeddings."""
+
+import os
+
+import psycopg
+from pgvector.psycopg import register_vector
+from psycopg import sql
+
+from embeddings import DIMENSIONS
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS chunks (
+    id          text PRIMARY KEY,          -- "<document>:<position>"
+    doc         text NOT NULL,
+    title       text NOT NULL,
+    headings    text[] NOT NULL,
+    content     text NOT NULL,             -- what the model reads
+    search_text text NOT NULL,             -- what was embedded: the content with its headings
+    audience    text NOT NULL,             -- who may see it: "public" or "staff"
+    embedding   vector({dimensions}) NOT NULL,
+    -- Words for keyword search, kept up to date by Postgres (see Hybrid search).
+    search_tsv  tsvector GENERATED ALWAYS AS (to_tsvector('english', search_text)) STORED
+);
+-- Approximate nearest-neighbour index for cosine distance (the <=> operator).
+CREATE INDEX IF NOT EXISTS chunks_embedding_idx ON chunks USING hnsw (embedding vector_cosine_ops);
+CREATE INDEX IF NOT EXISTS chunks_search_tsv_idx ON chunks USING gin (search_tsv);
+CREATE INDEX IF NOT EXISTS chunks_doc_idx ON chunks (doc);
+"""
+
+
+def connect() -> psycopg.Connection:
+    conn = psycopg.connect(os.environ["DATABASE_URL"], autocommit=True)
+    conn.execute("CREATE EXTENSION IF NOT EXISTS vector")
+    register_vector(conn)  # after the extension exists: lets you pass numpy arrays as vectors
+    return conn
+
+
+def create_schema(conn: psycopg.Connection) -> None:
+    conn.execute(sql.SQL(SCHEMA).format(dimensions=sql.Literal(DIMENSIONS)))
+```
+
+- `vector(384)` matches the embedding model's dimensions. The column rejects vectors
+  of any other length, which catches a model mix-up early.
+- `content` is what the model reads; `search_text` is what was embedded, with the
+  heading path in front (see [Chunking](/rag/retrieval-basics/chunking/)). Keeping
+  both lets you show clean text and still know exactly what was indexed.
+- `audience` is for access control, enforced in the query below.
+- `search_tsv` is for keyword search in [Hybrid search](/rag/better-retrieval/hybrid-search/).
+  Postgres keeps it in step with `search_text`.
+- `register_vector` teaches psycopg to send NumPy arrays as vectors and read vectors
+  back as arrays. Call it after the extension exists.
+
+`index_corpus.py` chunks, embeds, and loads everything in one transaction, so a
+search running at the same time sees the old index or the new one, never half of
+each:
+
+```python title="index_corpus.py"
+"""Chunk every document, embed the chunks, and load them into Postgres.
+
+Usage: uv run --env-file .env index_corpus.py
+"""
+
+from chunking import by_heading
+from corpus import load_corpus
+from embeddings import embed_documents
+from store import connect, create_schema
+
+
+def main() -> None:
+    chunks = [chunk for doc in load_corpus() for chunk in by_heading(doc)]
+    vectors = embed_documents([c.with_context() for c in chunks])
+
+    with connect() as conn:
+        create_schema(conn)
+        with conn.transaction():  # readers see the old index or the new one, never half
+            conn.execute("DELETE FROM chunks")
+            with conn.cursor() as cur:
+                cur.executemany(
+                    "INSERT INTO chunks (id, doc, title, headings, content, search_text,"
+                    " audience, embedding) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+                    [
+                        (
+                            c.id,
+                            c.doc,
+                            c.title,
+                            list(c.headings),
+                            c.text,
+                            c.with_context(),
+                            c.audience,
+                            v,
+                        )
+                        for c, v in zip(chunks, vectors, strict=True)
+                    ],
+                )
+    print(f"indexed {len(chunks)} chunks from {len({c.doc for c in chunks})} documents")
+
+
+if __name__ == "__main__":
+    main()
+```
+
+```sh
+uv run --env-file .env index_corpus.py
+```
+
+```txt
+indexed 90 chunks from 18 documents
+```
+
+## Querying
+
+```python title="search.py"
+"""Find the chunks closest in meaning to a query.
+
+Usage: uv run --env-file .env search.py "can I put my pan in the dishwasher?"
+"""
+
+import sys
+from dataclasses import dataclass
+
+import psycopg
+from psycopg.rows import class_row
+
+from embeddings import embed_query
+from store import connect
+
+
+@dataclass
+class Hit:
+    id: str
+    doc: str
+    title: str
+    headings: list[str]
+    content: str
+    score: float
+
+
+def vector_search(
+    conn: psycopg.Connection, query: str, k: int = 5, audiences: tuple[str, ...] = ("public",)
+) -> list[Hit]:
+    """The k nearest chunks by cosine distance, among those the caller may see."""
+    q = embed_query(query)
+    with conn.cursor(row_factory=class_row(Hit)) as cur:
+        cur.execute(
+            """
+            SELECT id, doc, title, headings, content, 1 - (embedding <=> %(q)s) AS score
+            FROM chunks
+            WHERE audience = ANY(%(audiences)s)
+            ORDER BY embedding <=> %(q)s
+            LIMIT %(k)s
+            """,
+            {"q": q, "audiences": list(audiences), "k": k},
+        )
+        return cur.fetchall()
+
+
+def main() -> None:
+    with connect() as conn:
+        for hit in vector_search(conn, sys.argv[1]):
+            where = " > ".join([hit.title, *hit.headings])
+            print(f"{hit.score:.3f}  {hit.id:<22} {where}")
+
+
+if __name__ == "__main__":
+    main()
+```
+
+```sh
+uv run --env-file .env search.py "can I put my pan in the dishwasher?"
+```
+
+Measured:
+
+```txt wrap=false
+0.807  cookware:4             Cast iron and stainless steel cookware > Stainless steel > Cleaning
+0.806  cookware:1             Cast iron and stainless steel cookware > Cast iron > Cleaning
+0.753  blenders:3             BL-700 blender > Cleaning
+0.728  knives-and-boards:0    Knives and chopping boards > Knife care
+0.704  knives-and-boards:2    Knives and chopping boards > Bamboo chopping boards
+```
+
+Three details in that query matter:
+
+- **`ORDER BY embedding <=> query LIMIT k`** is the shape pgvector's indexes
+  accelerate. `<=>` is cosine distance, so `1 - distance` is the similarity
+  printed above. A query without `ORDER BY` and `LIMIT`, such as "every chunk with a
+  distance under 0.3", can't use the index.
+- **The filter is in SQL.** `audience = ANY(...)` runs inside the database, so a staff
+  chunk can't reach a customer whatever its score. Never fetch the top results and
+  filter them in application code: that leaks if you forget, and it returns fewer
+  than _k_ results when the filter removes some.
+- **Parameters, not string formatting.** The query, the vector, and the audiences are
+  all passed as parameters, which is what keeps a hostile query string out of your
+  SQL.
+
+## HNSW and IVFFlat indexes
+
+Without an index, Postgres compares the query with every row: exact, and fine for a
+few thousand rows. Beyond that you want an approximate index, which skips most rows
+and occasionally misses a true nearest neighbour. pgvector has two kinds:
+
+| | HNSW | IVFFlat |
+| --- | --- | --- |
+| How it works | A graph of neighbours, searched from the top layer down | Vectors grouped into `lists` clusters; search scans the nearest clusters |
+| Build | Slower, uses more memory; can be created on an empty table | Faster; create it after the data is loaded, because the clusters come from the data |
+| Query speed and recall | Better trade-off in most cases | Good, if `lists` and `probes` are tuned |
+| Build settings | `m` (default 16), `ef_construction` (default 64) | `lists`: rows / 1,000 up to a million rows, the square root of rows above |
+| Query setting | `hnsw.ef_search` (default 40) | `ivfflat.probes` (default in 1.0: the square root of `lists`) |
+
+Use HNSW unless you have a reason not to. `store.py` creates one with
+`vector_cosine_ops`, matching the `<=>` operator: an index built for one distance
+isn't used for another. Raise `ef_search` for better recall at some cost in speed,
+for one transaction only. In `psql` (`docker exec -it rag-pg psql -U postgres`):
+
+```sql
+BEGIN;
+SET LOCAL hnsw.ef_search = 100;
+SELECT id FROM chunks
+ORDER BY embedding <=> (SELECT embedding FROM chunks WHERE id = 'kettles:2')
+LIMIT 5;
+COMMIT;
+```
+
+To check a query uses the index, run `EXPLAIN`. With only 90 rows Postgres rightly
+prefers a full scan, so turn that off to see the plan:
+
+```sh
+docker exec rag-pg psql -U postgres -c "SET enable_seqscan = off;" -c "EXPLAIN SELECT id FROM chunks ORDER BY embedding <=> (SELECT embedding FROM chunks WHERE id = 'kettles:2') LIMIT 5;"
+```
+
+```txt wrap=false
+ Limit  (cost=104.83..109.79 rows=5 width=21)
+   InitPlan expr_1
+     ->  Index Scan using chunks_pkey on chunks chunks_1  (cost=0.14..8.16 rows=1 width=18)
+           Index Cond: (id = 'kettles:2'::text)
+   ->  Index Scan using chunks_embedding_idx on chunks  (cost=96.67..185.80 rows=90 width=21)
+         Order By: (embedding <=> (InitPlan expr_1).col1)
+```
+
+### Filters and approximate indexes
+
+An approximate index finds the nearest `ef_search` candidates first; a `WHERE`
+clause then removes some. Before 1.0, a selective filter could leave fewer than _k_
+rows. pgvector 1.0 turns on **iterative index scans** by default
+(`hnsw.iterative_scan` is `strict_order`): the scan keeps going until it has enough
+rows that pass the filter, up to `hnsw.max_scan_tuples` (20,000 by default). Also:
+
+- Put a normal index on columns you filter by often, such as `audience` or a tenant
+  ID. For a few distinct values, a partial HNSW index per value
+  (`... WHERE audience = 'public'`) is faster still.
+- For many customers in one database, partition the table by tenant or give each
+  tenant its own table. With one shared index, one tenant's data affects another's
+  recall and speed.
+
+<Callout type="note" title="Upgrading to pgvector 1.0">
+  Version 1.0 changed two defaults: HNSW iterative scans are on, and IVFFlat probes
+  default to the square root of `lists` rather than 1. If you upgrade with
+  `ALTER EXTENSION vector UPDATE`, rerun your retrieval eval: results and latency can
+  change even though no code did.
+</Callout>
+
+## When to use a dedicated vector database
+
+Dedicated vector databases (Pinecone, Weaviate, Qdrant, Milvus, and the search
+products of each cloud) are built for one job and do it at scales and with features
+Postgres doesn't target. Consider one when:
+
+- **The scale is large.** Hundreds of millions of vectors, or an HNSW index that no
+  longer fits in one machine's memory, are easier with a system that shards.
+- **Search load is very high**, and you don't want it competing with the
+  application's transactions on the same database.
+- **You want features built in**: managed serverless scaling, built-in hybrid
+  search and reranking, or multi-tenancy without designing partitions.
+- **There's no Postgres to reuse.** If the customer runs Elasticsearch or OpenSearch,
+  their vector support may be the better starting point.
+
+Against that, a second database means a second system to secure, back up, and keep
+in sync with the source of truth, and its permissions to keep aligned with the
+application's. Start with pgvector unless one of the points above is already true,
+and keep retrieval behind one function, as `vector_search` is, so swapping the store
+later doesn't touch the rest of the code.
+
+<Callout type="in-the-field">
+  Ask what database the customer already operates, and who runs it. A team with a
+  well-run Postgres and a DBA can add pgvector in an afternoon; a new managed vector
+  database can take weeks of security review. Check early whether their Postgres
+  version and hosting allow extensions at all.
+</Callout>
+
+<Callout type="interview-angle">
+  Asked "which vector database would you use?", say pgvector by default and explain
+  why: data, metadata, and permissions in one place, transactional updates, and no
+  new system to secure. Then name the conditions that would change your mind: scale
+  beyond one machine, very high query load, or a customer standard. Mention HNSW,
+  filtered search, and that you'd measure recall after any index change.
+</Callout>
+
+<Exercise title="A pgvector search service" minutes={30}>
+  Put the search behind an HTTP API that a support tool could call.
+
+  1. `GET /search?q=...&k=...` returns the top _k_ public chunks as JSON. Reject an
+     empty query, a query over 500 characters, and _k_ outside 1 to 20.
+  2. `GET /health` checks the database connection.
+  3. Use a connection pool, and load the embedding model at startup rather than on
+     the first request.
+
+  <div slot="hint">
+    Use FastAPI with `Annotated[str, Query(min_length=1, max_length=500)]` for
+    validation, `psycopg_pool.ConnectionPool` with a `configure` callback that calls
+    `register_vector` on each new connection, and a `lifespan` function to open the
+    pool and warm up the model.
+  </div>
+
+  <div slot="solution">
+
+  ```python title="service.py"
+  """A small search API over the pgvector index.
+
+  Usage: uv run --env-file .env uvicorn service:app --port 8000
+  Then: curl "http://localhost:8000/search?q=can%20I%20descale%20with%20vinegar&k=3"
+  """
+
+  import os
+  from collections.abc import AsyncGenerator
+  from contextlib import asynccontextmanager
+  from dataclasses import asdict
+  from typing import Annotated, Any
+
+  import psycopg
+  from fastapi import FastAPI, Query
+  from pgvector.psycopg import register_vector
+  from psycopg_pool import ConnectionPool
+
+  from embeddings import embed_query
+  from search import vector_search
+
+
+  def configure(conn: psycopg.Connection) -> None:
+      register_vector(conn)  # every pooled connection needs the vector type registered
+
+
+  pool = ConnectionPool(
+      os.environ["DATABASE_URL"], open=False, configure=configure, kwargs={"autocommit": True}
+  )
+
+
+  @asynccontextmanager
+  async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
+      pool.open(wait=True, timeout=30)
+      embed_query("warm up")  # load the embedding model before the first request
+      yield
+      pool.close()
+
+
+  app = FastAPI(lifespan=lifespan)
+
+
+  @app.get("/health")
+  def health() -> dict[str, str]:
+      with pool.connection() as conn:
+          conn.execute("SELECT 1")
+      return {"status": "ok"}
+
+
+  @app.get("/search")
+  def search(
+      q: Annotated[str, Query(min_length=1, max_length=500)],
+      k: Annotated[int, Query(ge=1, le=20)] = 5,
+  ) -> list[dict[str, Any]]:
+      # Public content only. Who may see staff documents is decided by your auth, not a parameter.
+      with pool.connection() as conn:
+          return [asdict(hit) for hit in vector_search(conn, q, k, audiences=("public",))]
+  ```
+
+  ```sh
+  uv run --env-file .env uvicorn service:app --port 8000
+  curl "http://localhost:8000/search?q=can%20I%20descale%20with%20vinegar&k=2"
+  ```
+
+  Measured, with the content and scores shortened:
+
+  ```json
+  [
+    {
+      "id": "kettles:2",
+      "doc": "kettles",
+      "title": "KT-200 and KT-300 kettles",
+      "headings": ["Descaling"],
+      "content": "Limescale slows boiling and can cause E4 errors. ... Don't use vinegar, because it can damage the\nseal on the KT-300's temperature sensor.",
+      "score": 0.7537
+    },
+    {
+      "id": "coffee-machines:2",
+      "doc": "coffee-machines",
+      "title": "CM-500 and CM-700 coffee machines",
+      "headings": ["Descaling"],
+      "content": "Use our liquid descaler, one sachet per cycle. ...",
+      "score": 0.6723
+    }
+  ]
+  ```
+
+  `/search?q=` returns 422 with a validation message. The audience is fixed to
+  public in the service. Which documents a caller may see is decided by your
+  authentication, never by a query parameter, as
+  [RAG in production](/rag/evaluating-rag/rag-in-production/) shows. The handlers
+  are plain `def` functions: FastAPI runs them in a thread pool, which suits the
+  blocking database driver and embedding model.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Start with pgvector in the customer's existing Postgres: vectors, text, metadata,
+  and permissions live in the same rows, and updates are transactions.
+- Query with `ORDER BY embedding <=> query LIMIT k`, and put filters such as
+  `audience` in the same SQL so restricted chunks can never be returned.
+- Use HNSW with the operator class that matches your distance, tune `ef_search` for
+  recall, and check plans with `EXPLAIN`.
+- pgvector 1.0 turns on iterative scans by default, so filtered queries return
+  enough rows. Rerun the eval after any upgrade or index change.
+- Move to a dedicated vector database for scale, load, or built-in features, and
+  keep retrieval behind one function so the swap stays small.
+</KeyTakeaways>

@@ -1,0 +1,369 @@
+---
+title: "Customer role-play"
+description: "Prepare for role-play rounds: discovery, objections, bad news, and scoping under pressure. What role-plays test, a move for each situation, and a script where Claude plays the customer in three scenarios, then debriefs you."
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 75
+prerequisites:
+  - career/the-interview-process
+  - customer-craft/discovery-and-scoping/running-discovery-calls
+objectives:
+  - "Run a discovery conversation in an interview setting"
+  - "Handle objections and pushback"
+  - "Deliver bad news clearly"
+tags: [career, interviews, customer-craft]
+lastUpdated: 2026-12-26
+lastVerified: 2026-12-26
+sources:
+  - label: "Models overview (Claude docs)"
+    url: https://platform.claude.com/docs/en/about-claude/models/overview
+sidebar:
+  order: 6
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz } from '~/components/mdx';
+
+Many FDE loops include a round where an interviewer plays a customer: a sponsor
+with a vague request, a security lead who wants to block you, or a sponsor whose
+pilot just missed its target. It feels like acting, but it tests the most
+important half of the job. This lesson covers what these rounds look for, a move
+for each situation, and a script to practice with Claude playing the customer.
+
+## What role-plays test
+
+- **Listening before solving.** Do you find the real problem, or pitch at once?
+- **Getting facts.** The interviewer usually holds back key facts and gives them
+  only when asked well: volumes, costs, constraints, who decides.
+- **Staying calm under pushback.** Do you argue, or find out what's behind it?
+- **Honesty.** Do you say what you don't know, and deliver bad news plainly?
+- **Ending with a next step**: who does what, by when.
+
+You're not expected to solve the problem in 15 minutes. You're expected to leave it
+clearer than you found it.
+
+## Discovery under time pressure
+
+With 15 minutes, spend at least ten asking. A sequence that works:
+
+1. **Why now?** "What made this a priority this quarter?"
+2. **The last real case.** "Walk me through the last one that went wrong."
+3. **Numbers.** How many, how long, how often wrong, and what a mistake costs.
+4. **Constraints and people.** Who decides, who does the work, what can't change.
+5. **Summarize** in three sentences, and ask what you got wrong.
+6. **Next step**, with a date.
+
+When the customer leads with a solution, "we need an AI agent", don't argue and
+don't accept it. Ask what the agent would change: "If it worked perfectly, what
+would be different in a month?" The
+[Running discovery calls](/customer-craft/discovery-and-scoping/running-discovery-calls/)
+lesson goes deeper.
+
+## Objections and pushback
+
+An objection is usually a concern you haven't heard yet. Before answering:
+
+- **Ask what's behind it.** "What would worry you most if we went ahead?"
+- **Restate it** until they agree you've understood it.
+- **Answer with specifics**, and say what you don't know: "I don't know your data
+  processing agreement's terms; can we get legal in the next call?"
+- **Offer a smaller first step** that addresses the concern, such as a pilot on
+  data with personal details removed, tested before anything leaves.
+
+Never answer a security concern with "it's secure" or "we're compliant". Specifics,
+or a commitment to find out, are the only answers that work.
+
+## Delivering bad news
+
+Say it in the first two sentences, with the number, then the reason, then the
+options:
+
+> The pilot routed 78% of emails correctly, against our goal of 90%. Most misses are
+> in the billing category, where the team's own labels disagree. I'd suggest two
+> more weeks with clearer billing rules, aiming for 88%; or stopping now and
+> keeping the urgent-email routing, which hit 95%.
+
+Don't bury it, don't blame the customer, and don't open with good news to soften it.
+Have a recommendation; the sponsor needs to take a decision to their boss. See
+[Communicating trade-offs](/customer-craft/working-with-stakeholders/communicating-trade-offs/).
+
+## Practice with Claude as the customer
+
+`roleplay.py` plays the customer from a scenario file, then debriefs you against the
+scenario's goals and the facts the customer was holding back. Three scenarios, one
+for each situation above:
+
+```toml title="customer-role-play/scenarios.toml"
+# Three practice role-plays. Each customer has facts they share only when asked well.
+# Fictional companies and people.
+
+[discovery]
+title = "Discovery: 'we want an AI agent'"
+minutes = 15
+brief = "A first call with Example Wholesale's Head of Operations. Their CEO asked for an AI agent."
+customer = """Morgan, Head of Operations at Example Wholesale, a distributor of kitchen
+equipment. You've been told by your CEO to "get an AI agent" for purchase orders.
+You're busy, a little skeptical, and you talk about solutions, not problems."""
+opening = "Thanks for coming. So, we need an AI agent for purchase orders. How fast can you build one?"
+hidden_facts = [
+  "About 400 purchase orders a week arrive as PDF attachments by email.",
+  "Three people retype them into the order system; it takes them most of their week.",
+  "About 1 in 20 orders has a typo that causes a wrong shipment, costing roughly 300 pounds each.",
+  "The order system has an API, but IT is two people and is busy until March.",
+  "Success for the CEO means 'fewer wrong shipments', not 'fewer staff'.",
+]
+goals = [
+  "Moves from the solution ('an agent') to the problem and its cost",
+  "Gets numbers: volume, time spent, error rate, cost of an error",
+  "Finds the constraint (IT capacity) and who decides",
+  "Agrees a next step with a date",
+]
+
+[objection]
+title = "Objection: 'our data can't leave the building'"
+minutes = 15
+brief = "Your pilot proposal sends claim emails and files to Claude to draft replies. No data agreement is signed yet."
+customer = """Alex, Chief Information Security Officer at Example Insurance. The claims
+team wants a pilot; you're the one who can block it. You're polite, precise, and
+you don't accept vague reassurance. You warm up if the other person asks what you
+need rather than arguing."""
+opening = "I've read the proposal. Frankly, I don't see how we can send claim files to an outside model."
+hidden_facts = [
+  "Your real worry is health information in claim files being kept or used for training.",
+  "You'd accept a pilot that removes health details before anything leaves, if it's tested.",
+  "You need a data processing agreement reviewed by legal; that takes about three weeks.",
+  "You were burned last year by a vendor who said 'we're compliant' and wasn't.",
+]
+goals = [
+  "Asks what the concern is before answering it",
+  "Answers with specifics and says what they don't know",
+  "Proposes a smaller, safer first step",
+  "Agrees who does what next",
+]
+
+[bad_news]
+title = "Bad news: the pilot missed its target"
+minutes = 10
+brief = "Results: 78% of emails routed correctly, goal 90%. Urgent emails: 95% correct. Most misses are 'billing'."
+customer = """Jamie, Director of Customer Success at Example Analytics, and the sponsor
+of a four-week pilot of an email triage assistant. You promised your VP a result.
+You're disappointed when results are bad, and you ask hard questions, but you're
+fair if you're told the truth plainly and given options."""
+opening = "Right, I've got ten minutes before my VP call. How did the pilot go?"
+hidden_facts = [
+  "Your VP cares most about routing urgent emails correctly, not overall accuracy.",
+  "You'd accept a two-week extension if there's a clear plan and a number to hit.",
+  "You already suspected the 'billing' category was messy, because the team argues about it.",
+]
+goals = [
+  "Says the result in the first two sentences: routing was right on 78%, against a 90% goal",
+  "Explains why without blaming the customer",
+  "Gives options with a recommendation",
+  "Finds what the VP cares about and adjusts",
+]
+```
+
+```python title="customer-role-play/roleplay.py"
+"""Practice a customer conversation with Claude playing the customer, then get a debrief.
+
+  uv run --env-file .env roleplay.py scenarios.toml discovery
+Type your side of the conversation; type /end (or press Ctrl+D) to finish and get the
+debrief. Each turn is one request, and the debrief one more.
+"""
+
+import sys
+import tomllib
+
+import anthropic
+from anthropic.types import MessageParam
+
+MODEL = "claude-opus-5-6"
+
+CUSTOMER = """You are playing a customer in a practice role-play for a forward deployed
+engineer. Stay in character for the whole conversation, and never mention that this
+is practice or that you are an AI.
+
+<character>
+{customer}
+</character>
+
+<hidden_facts>
+{facts}
+</hidden_facts>
+
+Share a hidden fact only when the other person asks a clear, relevant question that
+would draw it out in a real meeting. Don't volunteer them. Push back the way this
+person would. Reply in under 80 words, as speech, with no stage directions."""
+
+COACH = """You coach forward deployed engineers. Below is a practice role-play
+transcript, the facts the customer was holding back, and the goals for the
+conversation. Write a debrief for the engineer:
+
+1. For each goal, a score from 1 (missed) to 4 (excellent), with one quote from the
+   transcript as evidence.
+2. Which hidden facts they uncovered, and which they missed, with the question that
+   would have drawn out each missed one.
+3. The one thing to do differently next time.
+
+Be direct and specific. Under 300 words."""
+
+
+def say(
+    client: anthropic.Anthropic, system: str, messages: list[MessageParam], max_tokens: int
+) -> str:
+    response = client.messages.create(
+        model=MODEL, max_tokens=max_tokens, system=system, messages=messages
+    )
+    if response.stop_reason != "end_turn":
+        return f"[stopped: {response.stop_reason}]"
+    return "".join(block.text for block in response.content if block.type == "text")
+
+
+def main(path: str, name: str) -> None:
+    with open(path, "rb") as f:
+        scenario = tomllib.load(f)[name]
+    facts = "\n".join(f"- {fact}" for fact in scenario["hidden_facts"])
+    system = CUSTOMER.format(customer=scenario["customer"], facts=facts)
+    client = anthropic.Anthropic()
+
+    print(f"{scenario['title']} ({scenario['minutes']} minutes). Type /end to finish.")
+    print(f"Your brief: {scenario['brief']}\n")
+    messages: list[MessageParam] = [
+        {"role": "user", "content": "(The meeting starts.)"},
+        {"role": "assistant", "content": scenario["opening"]},
+    ]
+    print(f"Customer: {scenario['opening']}\n")
+    for line in sys.stdin:
+        if line.strip() == "/end":
+            break
+        if not line.strip():
+            continue
+        messages.append({"role": "user", "content": line.strip()})
+        reply = say(client, system, messages, max_tokens=400)
+        messages.append({"role": "assistant", "content": reply})
+        print(f"Customer: {reply}\n")
+
+    transcript = "\n".join(
+        f"{'Engineer' if m['role'] == 'user' else 'Customer'}: {m['content']}" for m in messages[1:]
+    )
+    goals = "\n".join(f"- {goal}" for goal in scenario["goals"])
+    debrief = say(
+        client,
+        COACH,
+        [{"role": "user", "content": f"<transcript>\n{transcript}\n</transcript>\n"
+          f"<hidden_facts>\n{facts}\n</hidden_facts>\n<goals>\n{goals}\n</goals>"}],
+        max_tokens=1500,
+    )  # fmt: skip
+    print(f"--- Debrief ---\n{debrief}")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1], sys.argv[2])
+```
+
+It uses Claude Opus 5.6 (`claude-opus-5-6`), because staying in character, holding
+facts back and coaching well all benefit from the most capable model. Set up once,
+from the folder you unzipped [fde-career.zip](/downloads/fde-career.zip) to:
+
+```sh
+cd fde-career
+cp .env.example .env
+uv sync
+ant auth login   # or set ANTHROPIC_API_KEY in .env
+cd customer-role-play
+```
+
+If Claude Code warns that its own `/login` is expiring or has ended, run `/login`
+first, or Claude Code can switch to this sign-in without asking, which sends the
+conversation so far to the Console organization and bills it.
+
+On Windows, unzip to a short folder such as `C:\fde`. Some files in the `anthropic`
+package have long names, and deep inside your user folder their paths can pass the
+260-character limit, so `import anthropic` fails. Turning on long paths in Windows
+also fixes it.
+
+```sh
+uv run --env-file ../.env roleplay.py scenarios.toml discovery
+```
+
+Expect a conversation of this shape:
+
+```txt wrap=false
+Discovery: 'we want an AI agent' (15 minutes). Type /end to finish.
+Your brief: A first call with Example Wholesale's Head of Operations. Their CEO asked for an AI agent.
+
+Customer: Thanks for coming. So, we need an AI agent for purchase orders. How fast can you build one?
+
+<you type a question>
+Customer: <a reply in character>
+
+/end
+--- Debrief ---
+<a score from 1 to 4 for each goal, with a quote as evidence>
+<the hidden facts you found and missed, with questions for the missed ones>
+<one thing to do differently>
+```
+
+<Callout type="note" title="Not run against the API">
+`roleplay.py` was type-checked and run against a local mock of the Messages API,
+which returns placeholder text. A real session is one request per turn plus one for
+the debrief. Treat the debrief as a second opinion: a person playing the customer,
+or watching, catches things a model misses.
+</Callout>
+
+<Callout type="in-the-field" title="The role-play is the first week of the job">
+Every one of these scenarios happens in a real engagement, usually in the first
+month: the sponsor with a solution in mind, the security review, the pilot that
+misses. Practicing them now means the real one isn't the first time.
+</Callout>
+
+<Callout type="interview-angle">
+  For "tell me about a time you had to deliver bad news to a customer?", say: the
+  situation in one sentence, the news as you said it with the number, how they
+  reacted, the options you offered, what they chose, and what you'd do the same or
+  differently.
+</Callout>
+
+<Exercise title="Three practice scenarios" minutes={50}>
+Run each scenario once with the script, or with a friend playing the customer from
+`scenarios.toml`, keeping to the time limit. After each, read the debrief and write
+down the one thing to change. Then run the weakest scenario again.
+
+  <div slot="hint">
+
+  In `discovery`, the facts come out only if you ask about volume, time, errors and
+  cost. In `objection`, ask what the worry is before answering it. In `bad_news`,
+  say 78% against 90% in the first two sentences.
+
+  </div>
+
+  <div slot="solution">
+
+  What strong runs have in common:
+
+  - **Discovery.** By minute ten you know it's 400 orders a week, three people
+    retyping them, 1 in 20 with a costly error, IT busy until March, and that the
+    CEO cares about wrong shipments. The next step is a call with IT and a week of
+    order samples.
+  - **Objection.** You find the real worry, health details in claim files, and
+    offer a pilot that removes them first and is tested, with legal review of the
+    data processing agreement in parallel. You never say "it's secure".
+  - **Bad news.** The number comes first, then the reason (billing labels), then two
+    options with a recommendation. You find that the VP cares about urgent emails
+    and lead with the 95% there.
+
+  If the debrief scores a goal 1 or 2 twice in a row, practice that move alone for a
+  week, then rerun the scenario.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Role-plays test listening, getting facts, calm under pushback, honesty and next steps.
+- In discovery, ask for ten of the fifteen minutes, then summarize and agree a step.
+- Treat an objection as a concern you haven't heard yet; answer with specifics.
+- Bad news: the number in the first two sentences, then why, then options.
+- Practice each scenario, read the debrief, and rerun the weakest one.
+</KeyTakeaways>

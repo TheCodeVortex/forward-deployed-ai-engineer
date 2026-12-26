@@ -1,0 +1,36 @@
+questions:
+  - prompt: A teammate clones your repo six weeks from now. What makes sure they get exactly the package versions you tested with?
+    options:
+      - The version ranges in pyproject.toml
+      - The committed uv.lock file
+      - A requirements.txt written by hand
+      - Running the latest Python
+    answer: 1
+    explanation: pyproject.toml lists allowed ranges, which can resolve to newer versions later. uv.lock records the exact versions and hashes that were installed.
+
+  - prompt: Which command should CI run so it fails when the lockfile is out of date?
+    options:
+      - uv sync --locked
+      - uv lock
+      - uv add --dev
+      - pip install -r requirements.txt
+    answer: 0
+    explanation: --locked refuses to update uv.lock. If pyproject.toml changed without a new lockfile, the build fails instead of quietly resolving new versions.
+
+  - prompt: You join a customer repository that uses Poetry and mypy. What should you do?
+    options:
+      - Switch it to uv and ty on your first day
+      - Use their tools in their repository, and suggest changes in writing if they'd help
+      - Use uv locally and Poetry in CI
+      - Remove type checking to move faster
+    answer: 1
+    explanation: Their team keeps the code after you leave. Follow their conventions in existing repositories and bring your own setup to new ones.
+
+  - prompt: Why use `uv run` instead of activating the virtual environment?
+    options:
+      - It runs code faster
+      - It checks that .venv matches the lockfile, syncs it if needed, and runs the command inside it
+      - It skips installing dependencies
+      - It only works on Linux
+    answer: 1
+    explanation: uv run keeps the environment in step with uv.lock every time, so nobody runs code against stale packages.

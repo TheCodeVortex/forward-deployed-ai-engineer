@@ -1,0 +1,36 @@
+questions:
+  - prompt: In what order does the API read a request when matching the cache?
+    options:
+      - Messages, then system, then tools
+      - System, then tools, then messages
+      - Tools, then system, then messages
+      - It depends on the model
+    answer: 2
+    explanation: The prefix is tools, then system, then messages. A change at one level invalidates that level and everything after it.
+
+  - prompt: Your system prompt starts with the current date and time, then a long handbook. cache_read_input_tokens is always zero. Why?
+    options:
+      - The handbook is too long to cache
+      - The timestamp changes the start of the prefix on every request
+      - Caching only works for tools
+      - The output is too short
+    answer: 1
+    explanation: Caching needs a byte-for-byte identical prefix. Move changing values after the breakpoint, for example into the last user message.
+
+  - prompt: Questions about a cached handbook arrive about every 20 minutes. Which cache setting saves the most?
+    options:
+      - The default 5-minute cache
+      - The 1-hour cache
+      - No caching
+      - Four breakpoints instead of one
+    answer: 1
+    explanation: The 5-minute cache would expire between requests, so every request would pay for a write. The 1-hour cache costs more to write but is read on most requests.
+
+  - prompt: What does prompt caching change about Claude's response?
+    options:
+      - It makes answers shorter
+      - Nothing; the response is the same, only cheaper and faster to start
+      - It reuses the previous answer
+      - It lowers quality slightly
+    answer: 1
+    explanation: Caching only affects how the input is processed and billed. The output is the same as without caching.

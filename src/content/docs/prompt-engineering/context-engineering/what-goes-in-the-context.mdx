@@ -1,0 +1,453 @@
+---
+title: What goes in the context
+description: Treat the context as a budget, audit what each request carries, remove what adds cost without adding quality, and order what's left for caching.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 45
+prerequisites:
+  - llm-fundamentals/how-llms-work/context-windows
+  - claude-api/optimizing/prompt-caching
+objectives:
+  - Audit what a request's context contains, part by part
+  - Remove context that adds cost without adding quality, and check that quality holds
+  - Order context for quality and caching, and keep volatile content out of the prefix
+tags: [prompt-engineering, context-engineering, cost, caching]
+lastUpdated: 2026-12-25
+lastVerified: 2026-12-25
+sources:
+  - label: Token counting (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/token-counting
+  - label: Prompt caching (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/prompt-caching
+  - label: Mid-conversation system messages (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/mid-conversation-system-messages
+  - label: Effective context engineering for AI agents (Anthropic)
+    url: https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents
+sidebar:
+  order: 1
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz } from '~/components/mdx';
+
+Prompt engineering asks how to phrase an instruction. Context engineering asks a
+wider question: of everything you could send with a request, what should the model
+actually see? A production request carries a system prompt, policies, tool
+definitions, conversation history, retrieved documents, and the user's message, and
+each one grew for a good reason. Together they often make requests several times
+larger than the task needs, which costs money and latency and can cost quality too.
+
+## Context as a budget
+
+Every token in a request is paid for on every request, and every token competes for
+the model's attention. Three costs:
+
+- **Money.** Input tokens are billed each time, and a large prefix that isn't
+  cached is billed in full.
+- **Latency.** More input means a longer wait before the first output token.
+- **Quality.** Irrelevant content distracts. Anthropic's compaction docs note that
+  response quality degrades as a conversation grows, and a policy about staff leave
+  can only hurt an answer about kettle returns.
+
+A [1 million token context window](/llm-fundamentals/how-llms-work/context-windows/)
+is a limit, not a target. The goal is the smallest context that answers well.
+
+## Instructions, knowledge, history, and tools
+
+A request's context falls into four kinds, each with its own failure mode:
+
+| Kind | Examples | How it bloats |
+| --- | --- | --- |
+| Instructions | Role, rules, output format | Rules for every feature in one shared prompt |
+| Knowledge | Policies, FAQs, retrieved documents | Whole handbooks "just in case" |
+| History | Earlier turns, tool results | Finished topics and large tool results kept forever |
+| Tools | Tool names, descriptions, schemas | Every tool in the system offered to every feature |
+
+Tool definitions are easy to forget because they aren't in the prompt you read, but
+they're sent and billed with every request that includes them.
+
+## Audit a request
+
+`context_audit.py` takes a request as you'd send it and shows where its input tokens
+go. It uses the free [token counting](/claude-api/optimizing/token-counting-and-cost/)
+endpoint: the size of each part is how many tokens the request loses when that part
+is removed. It also flags timestamps and IDs in the tools or system prompt, which
+break caching.
+
+```python title="context_audit.py"
+"""Show where a request's input tokens go, and flag content that breaks caching.
+
+Usage: python context_audit.py request.json
+The file holds a request's model, system, tools, and messages, as you'd send them.
+"""
+
+import json
+import re
+import sys
+from pathlib import Path
+from typing import Any
+
+import anthropic
+
+client = anthropic.Anthropic()
+VOLATILE = {
+    "a timestamp": r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}",
+    "a session or request ID": r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}\b",
+}
+
+
+def count(request: dict[str, Any], **changes: Any) -> int:
+    """Input tokens for the request with some parts replaced. Token counting is free."""
+    params = {k: request[k] for k in ("model", "system", "tools", "messages") if k in request}
+    params.update(changes)
+    params = {k: v for k, v in params.items() if v is not None}
+    return client.messages.count_tokens(**params).input_tokens
+
+
+def main() -> None:
+    request = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+    last = request["messages"][-1:]
+    total = count(request)
+    # Each part's share is what removing it saves. The last message always stays.
+    parts = {
+        "system prompt": total - count(request, system=None),
+        "tool definitions": total - count(request, tools=None),
+        "earlier messages": total - count(request, messages=last),
+    }
+    parts["latest message and overhead"] = total - sum(parts.values())
+
+    print(f"{'part':<30}{'tokens':>8}{'share':>8}")
+    for name, tokens in parts.items():
+        print(f"{name:<30}{tokens:>8,}{tokens / total:>8.0%}")
+    print(f"{'total':<30}{total:>8,}")
+
+    tools = request.get("tools", [])
+    if tools:
+        # A tool's size is what removing it saves. Any tools at all add a fixed overhead.
+        sizes = sorted(
+            (
+                (total - count(request, tools=[x for x in tools if x is not t] or None), t["name"])
+                for t in tools
+            ),
+            reverse=True,
+        )
+        print(f"\n{len(tools)} tools; the largest:")
+        for tokens, name in sizes[:5]:
+            print(f"  {name:<28}{tokens:>6,}")
+
+    stable = json.dumps([request.get("tools"), request.get("system")])
+    found = [label for label, pattern in VOLATILE.items() if re.search(pattern, stable)]
+    if found:
+        print(f"\nwarning: the tools or system prompt contain {' and '.join(found)}.")
+        print("They change on every request, so nothing after them is read from the cache.")
+        print("Move them to the latest user message.")
+
+
+if __name__ == "__main__":
+    main()
+```
+
+To try it, generate a deliberately bloated request: a support assistant whose system
+prompt holds seven policy sections (three of them for other teams), 24 tools (four of
+them for support), a finished earlier conversation, and a timestamp:
+
+```python title="make_bloated_request.py"
+"""Write bloated_request.json: a realistic support request that carries far too much.
+
+Usage: python make_bloated_request.py
+"""
+
+import json
+from pathlib import Path
+
+SECTIONS = {
+    "returns_policy": "Returns are accepted within 30 days of delivery for unused items in "
+    "their original packaging. The customer pays 4.95 return shipping unless the item "
+    "was faulty. Refunds reach the card 5 to 7 working days after we receive the item.",
+    "warranty_policy": "Faulty items get a full refund or replacement within 90 days of "
+    "delivery, used or not. After 90 days, electrical items have a one-year repair "
+    "warranty through the manufacturer.",
+    "delivery_policy": "Standard delivery takes 3 to 5 working days. Express arrives the "
+    "next working day if ordered before 2pm. We don't deliver on Sundays.",
+    "brand_voice": "Write warmly and plainly. Use the customer's first name once. Never "
+    "blame the courier or the customer.",
+    "hr_leave_policy": "Staff accrue 2.08 days of annual leave per month. Requests over "
+    "five days need two weeks' notice and manager approval in the HR portal. " * 6,
+    "marketing_calendar": "January: winter sale, 20% off textiles. February: spring "
+    "preview for loyalty members. March: garden furniture launch. " * 8,
+    "internal_it_faq": "To reset your VPN token, open the IT portal and choose 'Reissue "
+    "token'. Printers on floor 2 are named PR-2A to PR-2F. " * 8,
+}
+
+RELEVANT_TOOLS = {
+    "orders_get": "Look up an order by its number, such as SO-104233.",
+    "returns_check_eligibility": "Check whether an order line can be returned, and how.",
+    "delivery_track": "Get the latest tracking events for an order's parcel.",
+    "tickets_escalate": "Hand the conversation to a human agent, with a reason.",
+}
+OTHER_TOOLS = [
+    f"{area}_{verb}"
+    for area in ("inventory", "marketing", "hr", "finance", "warehouse")
+    for verb in ("list", "update", "export", "report")
+]
+
+
+def tool(name: str, description: str) -> dict:
+    return {
+        "name": name,
+        "description": description,
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "id": {"type": "string", "description": "The record's identifier."},
+                "fields": {"type": "array", "items": {"type": "string"}},
+                "notes": {"type": "string", "description": "Optional free-text notes."},
+            },
+            "required": ["id"],
+        },
+    }
+
+
+def main() -> None:
+    system = (
+        "You are the support assistant for an online homeware shop.\n"
+        "Current date and time: 2026-12-25T10:42:17Z. Session: 7f3c9a2e-41b8-4d0e.\n\n"
+        + "\n\n".join(f"<{tag}>\n{text.strip()}\n</{tag}>" for tag, text in SECTIONS.items())
+    )
+    tools = [tool(n, d) for n, d in RELEVANT_TOOLS.items()]
+    tools += [tool(n, f"Internal: {n.replace('_', ' ')} for the back office.") for n in OTHER_TOOLS]
+
+    history = []
+    for i in range(1, 8):  # an earlier, finished conversation about the customer's account
+        history.append(
+            {"role": "user", "content": f"(earlier) Question {i} about my account email."}
+        )
+        history.append({"role": "assistant", "content": f"(earlier) Answer {i}: " + "detail " * 40})
+    history.append(
+        {
+            "role": "user",
+            "content": "My kettle from order SO-105310 stopped working "
+            "after three weeks. Can I return it, and do I pay shipping?",
+        }
+    )
+
+    request = {"model": "claude-opus-5-6", "system": system, "tools": tools, "messages": history}
+    Path("bloated_request.json").write_text(json.dumps(request, indent=2), encoding="utf-8")
+    print(f"wrote bloated_request.json: {len(tools)} tools, {len(history)} messages")
+
+
+if __name__ == "__main__":
+    main()
+```
+
+```sh
+uv add anthropic
+uv run make_bloated_request.py
+uv run context_audit.py bloated_request.json
+```
+
+Expect a report of this shape; real counts depend on the model's tokenizer:
+
+```txt
+part                            tokens   share
+system prompt                      <n>     <%>
+tool definitions                   <n>     <%>
+earlier messages                   <n>     <%>
+latest message and overhead        <n>     <%>
+total                              <n>
+
+24 tools; the largest:
+  returns_check_eligibility        <n>
+  ...
+
+warning: the tools or system prompt contain a timestamp and a session or request ID.
+They change on every request, so nothing after them is read from the cache.
+Move them to the latest user message.
+```
+
+## Relevance versus completeness
+
+The case for sending everything is that the model might need it. The case against is
+that it rarely does, and everything else gets worse. Decide per feature:
+
+- **Instructions:** one system prompt per feature, built from shared
+  [templates](/prompt-engineering/prompting-patterns/prompt-templates/), not one
+  prompt for all features.
+- **Knowledge:** the sections the feature needs. When the knowledge is large or
+  changes often, retrieve the relevant parts per request instead
+  ([Retrieval-augmented generation](/rag/) covers how).
+- **History:** what the current task needs. A finished topic can go, and old tool
+  results can be cleared or summarized
+  ([Memory and summarization](/prompt-engineering/context-engineering/memory-and-summarization/)).
+- **Tools:** the ones this feature can use. Fewer tools also means fewer wrong
+  tool choices.
+
+Trimming is a prompt change, so measure it like one: run the same labeled cases with
+the full and the trimmed context, and keep the trim only if the pass rate holds. The
+exercise does exactly that.
+
+## Ordering for caching
+
+The API reads a request in a fixed order: tools, then the system prompt, then the
+messages. [Prompt caching](/claude-api/optimizing/prompt-caching/) reuses the
+longest prefix that's identical to an earlier request, so order your content from
+most stable to most volatile:
+
+1. **Tools**, in a fixed order, the same on every request for the feature.
+2. **System prompt**: role, rules, and stable knowledge such as policies.
+3. **Long documents** that several questions share, with a cache breakpoint after
+   them.
+4. **Conversation history**, which only grows at the end.
+5. **The latest message**, with anything that changes every time: today's date, the
+   user's name, a request ID.
+
+One timestamp in the system prompt changes the prefix on every request, and nothing
+after it is ever read from the cache. That's why the audit flags it.
+
+Instructions that become relevant partway through a conversation don't belong in
+the system prompt either. Append them as a mid-conversation message with
+`"role": "system"`, as [System prompts](/claude-api/api-essentials/system-prompts/)
+shows. On Claude Opus 5.6 and other models with preserved thinking, editing the
+system prompt of a conversation that has already started can also fail the prefix
+check with a 400 error; change it only in new conversations.
+
+<Callout type="in-the-field">
+  Run the audit on a customer's busiest feature in the first week. Teams often find
+  that tool definitions for features the request can't use, or a handbook pasted
+  into every prompt, are most of their bill. It's one of the quickest cost reductions
+  available, and the numbers make the case for you.
+</Callout>
+
+<Callout type="interview-angle">
+  Asked to cut a feature's latency and cost without changing the model, talk about
+  context: measure what each request carries, drop the instructions, knowledge,
+  history, and tools the feature doesn't need, order the rest for caching, and
+  confirm on an eval set that quality held. It shows you think about the whole
+  request, not only the prompt text.
+</Callout>
+
+<Exercise title="Trim a bloated context by half" minutes={45}>
+  Start from `bloated_request.json`. Produce a trimmed request that has at most half
+  the input tokens and gives answers that are just as good.
+
+  1. Run the audit, and decide what to remove in each part.
+  2. Write a script that produces `trimmed_request.json`, and audit it.
+  3. Check quality: compare the full and trimmed system prompts on six support
+     questions, scored by facts each answer must mention.
+
+  <div slot="hint">
+    The feature is customer support for returns and deliveries. Which policy
+    sections and tools does it use? Is the earlier conversation about the same
+    topic? Where should the date go? For the quality check, the questions need
+    answers that are in the policies, such as the return shipping cost.
+  </div>
+
+  <div slot="solution">
+
+  ```python title="trim_request.py"
+  """Trim the bloated request, then check that answers still hold up (exercise solution).
+
+  Usage: python trim_request.py   (reads bloated_request.json and questions.jsonl;
+  needs compare_prompts.py next to it)
+  """
+
+  import json
+  import re
+  from pathlib import Path
+
+  from compare_prompts import Case, Variant, compare
+
+  KEEP_SECTIONS = ("returns_policy", "warranty_policy", "delivery_policy", "brand_voice")
+  KEEP_TOOLS = ("orders_get", "returns_check_eligibility", "delivery_track", "tickets_escalate")
+
+
+  def trim_system(system: str) -> str:
+      """Keep the role line and the sections this feature needs; drop the volatile line."""
+      role = system.split("\n", 1)[0]
+      sections = [
+          m.group(0)
+          for m in re.finditer(r"<(\w+)>\n.*?\n</\1>", system, flags=re.DOTALL)
+          if m.group(1) in KEEP_SECTIONS
+      ]
+      return "\n\n".join([role, *sections])
+
+
+  def main() -> None:
+      request = json.loads(Path("bloated_request.json").read_text(encoding="utf-8"))
+      trimmed = {
+          "model": request["model"],
+          "system": trim_system(request["system"]),
+          "tools": [t for t in request["tools"] if t["name"] in KEEP_TOOLS],
+          # The earlier conversation was finished and about something else: start fresh,
+          # and put today's date in the user turn, after anything the cache needs.
+          "messages": [
+              {
+                  "role": "user",
+                  "content": "Today is 2026-12-25.\n\n" + request["messages"][-1]["content"],
+              }
+          ],
+      }
+      Path("trimmed_request.json").write_text(json.dumps(trimmed, indent=2), encoding="utf-8")
+      print("wrote trimmed_request.json; audit it with context_audit.py\n")
+
+      # Quality: the trimmed system prompt must still answer the feature's questions.
+      lines = Path("questions.jsonl").read_text(encoding="utf-8").splitlines()
+      cases = [json.loads(line) for line in lines if line]
+
+      def score(case: Case, text: str) -> str | None:
+          missing = [fact for fact in case["must_mention"] if fact.lower() not in text.lower()]
+          return f"missing {missing}" if missing else None
+
+      def user(case: Case) -> str:
+          return case["question"]
+
+      compare(
+          [
+              Variant("full system prompt", request["system"], user),
+              Variant("trimmed system prompt", trimmed["system"], user),
+          ],
+          cases,
+          score,
+          effort="low",
+      )
+
+
+  if __name__ == "__main__":
+      main()
+  ```
+
+  ```json title="questions.jsonl"
+  {"id": "q1", "question": "My kettle stopped working after three weeks. Can I return it, and do I pay shipping?", "must_mention": ["refund", "90 days"]}
+  {"id": "q2", "question": "I want to return an unused lamp I got 10 days ago. What does it cost me?", "must_mention": ["4.95"]}
+  {"id": "q3", "question": "If I order express at 3pm on a Wednesday, when does it arrive?", "must_mention": ["Friday"]}
+  {"id": "q4", "question": "How long until my refund shows up after I send something back?", "must_mention": ["5 to 7 working days"]}
+  {"id": "q5", "question": "My toaster broke after five months. What can I do?", "must_mention": ["repair", "manufacturer"]}
+  {"id": "q6", "question": "Do you deliver on Sundays?", "must_mention": ["Sunday"]}
+  ```
+
+  Run `uv run trim_request.py`, then `uv run context_audit.py trimmed_request.json`.
+  The trimmed request keeps four policy sections and four tools, drops the finished
+  conversation, and moves the date to the user turn, so the audit's cache warning
+  disappears. Expect the total to fall to well under half; on the mock API used to
+  test this lesson, it went from about 3,900 tokens to about 630.
+
+  If a question fails only with the trimmed prompt, the trim removed something the
+  feature needed: put that section back, even if it looked unrelated. If both fail,
+  the policy doesn't answer the question, which is worth knowing too.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Every token in the context costs money and latency on every request, and
+  irrelevant content can lower quality.
+- Audit requests by part: instructions, knowledge, history, and tools. Tool
+  definitions are often the largest part, and the easiest to miss.
+- Send what the feature needs, and measure that quality holds after a trim.
+- Order context from stable to volatile, tools first and the latest message last,
+  and keep timestamps and IDs out of the cached prefix.
+- Add instructions mid-conversation as system messages instead of editing the
+  system prompt.
+</KeyTakeaways>

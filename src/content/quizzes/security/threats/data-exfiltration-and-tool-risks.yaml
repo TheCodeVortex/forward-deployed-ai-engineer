@@ -1,0 +1,33 @@
+questions:
+  - prompt: Which three capabilities make up the lethal trifecta?
+    options:
+      - Streaming, tool use, and long context
+      - Access to private data, exposure to untrusted content, and the ability to communicate externally
+      - Admin keys, web search, and code execution
+      - A system prompt, a user message, and a tool result
+    answer: 1
+    explanation: With all three, one injected message can make the agent read private data and send it out. Removing or gating any leg breaks that attack.
+  - prompt: Why is a fetch tool an exfiltration path even if the agent ignores the response?
+    options:
+      - The response might contain instructions
+      - Fetches are slow
+      - The request itself carries data, for example in the query string of https://attacker.example/?d=...
+      - It isn't, as long as the response is discarded
+    answer: 2
+    explanation: Data leaves in the URL as soon as the request is made. That's why the gate allowlists hosts and refuses long query strings.
+  - prompt: 'The allowlisted host api.carryco.example suddenly resolves to 169.254.169.254. What should the fetch tool do?'
+    options:
+      - Refuse, because the address isn't public, which is the server-side request forgery the check exists for
+      - Fetch it, because the name is on the allowlist
+      - Retry until DNS returns something else
+      - Ask the model whether it's safe
+    answer: 0
+    explanation: An allowed name can point anywhere. The check resolves it and refuses non-public addresses, and the container should have no route to the metadata service anyway.
+  - prompt: What should a person approving a drafted email be shown?
+    options:
+      - The model's explanation of why the email is needed
+      - Only the recipient's domain
+      - Nothing; approvals should be automatic after the first week
+      - The exact recipient, subject, and body that would be sent
+    answer: 3
+    explanation: An injected model explains convincingly. Show what will actually happen, and gate only the exits, so approvers have few enough requests to read them.

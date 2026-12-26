@@ -1,0 +1,401 @@
+---
+/**
+ * Landing page: value proposition, roadmap preview, outcomes, track cards, and how a
+ * lesson works. Built with StarlightPage so it shares the site header, search, theme,
+ * and footer. Progress (rings, bars, "Continue") is painted by progress-dom.ts.
+ */
+import { LinkButton } from '@astrojs/starlight/components';
+import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
+import {
+  BookOpen,
+  Bot,
+  Code,
+  Database,
+  FlaskConical,
+  Handshake,
+  ListChecks,
+  Target,
+} from 'lucide-react';
+
+import PathPreview from '~/components/landing/PathPreview.astro';
+import TrackCard from '~/components/landing/TrackCard.astro';
+import LessonOrder from '~/components/progress/LessonOrder.astro';
+import Meter from '~/components/progress/Meter.astro';
+import { getCurriculum, getStartHref } from '~/lib/curriculum';
+import { SITE } from '~/lib/site';
+
+const { tracks, order } = await getCurriculum();
+const startHref = await getStartHref();
+const total = tracks.reduce((sum, t) => sum + t.total, 0);
+const available = order.filter((l) => l.status !== 'stub').length;
+const sample = order.find((l) => l.status !== 'stub');
+const trackBySlug = new Map<string, (typeof tracks)[number]>(tracks.map((t) => [t.slug, t]));
+const linkTo = (slug: string) => trackBySlug.get(slug)?.entryHref ?? `/roadmap/#${slug}`;
+
+const outcomes = [
+  {
+    icon: Bot,
+    title: 'Build agents that use tools',
+    text: 'Design tools, run the agent loop, and connect real systems through MCP.',
+    track: 'agents',
+  },
+  {
+    icon: Database,
+    title: 'Ship RAG on customer data',
+    text: 'Chunk, embed, retrieve, and rerank, then show the answers hold up.',
+    track: 'rag',
+  },
+  {
+    icon: FlaskConical,
+    title: 'Prove quality with evals',
+    text: 'Build eval sets and catch regressions before the customer does.',
+    track: 'evals',
+  },
+  {
+    icon: Handshake,
+    title: 'Lead discovery and scoping',
+    text: 'Turn a vague request into a scoped pilot with agreed success metrics.',
+    track: 'customer-craft',
+  },
+];
+
+const steps = [
+  { icon: BookOpen, title: 'Learn', text: 'A focused explanation, with diagrams where they help.' },
+  { icon: Code, title: 'Code', text: 'Complete, runnable examples in Python and TypeScript.' },
+  { icon: Target, title: 'Practice', text: 'A hands-on exercise, with hints and a solution.' },
+  { icon: ListChecks, title: 'Check', text: 'A short quiz that explains every answer.' },
+];
+---
+
+<StarlightPage
+  frontmatter={{
+    title: 'Become a Forward Deployed AI Engineer',
+    description: SITE.description,
+    template: 'splash',
+    type: 'reference',
+    pagefind: false,
+    hero: {
+      title: 'Become a Forward Deployed AI Engineer.',
+      tagline:
+        'Learn to scope, build, and ship production AI with customers: agents, RAG, and evals, from the first discovery call to the system running in production. Free, hands-on, and kept up to date.',
+      actions: [
+        {
+          text: 'Start here',
+          link: startHref,
+          icon: 'right-arrow',
+          attrs: { 'data-fp-continue': '' },
+        },
+        { text: 'View the roadmap', link: '/roadmap/', variant: 'secondary' },
+      ],
+    },
+  }}
+>
+  <LessonOrder />
+  <div class="fp-landing not-content">
+    <section class="fp-landing__path" aria-labelledby="fp-path-title">
+      <Meter class="fp-landing__path-head" lessons={order} total={total} available={available}>
+        <h2 id="fp-path-title" class="fp-landing__h2">
+          The path
+        </h2>
+        <p class="fp-landing__path-meta">
+          <span data-fp-when="none">
+            {tracks.length} tracks · {total} lessons
+          </span>
+          <span data-fp-when="progress" hidden>
+            <span data-fp-count>0</span> of {total} lessons complete
+          </span>
+        </p>
+        <a class="fp-landing__more" href="/roadmap/">
+          Open the roadmap <span aria-hidden="true">→</span>
+        </a>
+      </Meter>
+      <PathPreview />
+    </section>
+
+    <section aria-labelledby="fp-outcomes-title">
+      <h2 id="fp-outcomes-title" class="fp-landing__h2">
+        What you'll be able to do
+      </h2>
+      <ul class="fp-outcomes" role="list">
+        {outcomes.map(({ icon: Icon, title, text, track }) => (
+          <li class="fp-outcome">
+            <span class="fp-outcome__icon" aria-hidden="true">
+              <Icon size={20} />
+            </span>
+            <h3 class="fp-outcome__title">
+              <a href={linkTo(track)}>{title}</a>
+            </h3>
+            <p>{text}</p>
+          </li>
+        ))}
+      </ul>
+    </section>
+
+    <section aria-labelledby="fp-tracks-title">
+      <div class="fp-landing__section-head">
+        <h2 id="fp-tracks-title" class="fp-landing__h2">
+          Tracks
+        </h2>
+        <p>
+          Each track holds modules of three to eight lessons. Start at the top, or go straight to
+          what your current project needs.
+        </p>
+      </div>
+      <div class="fp-tracks">
+        {tracks.map((track) => (
+          <TrackCard track={track} />
+        ))}
+      </div>
+    </section>
+
+    <section aria-labelledby="fp-how-title">
+      <div class="fp-landing__section-head">
+        <h2 id="fp-how-title" class="fp-landing__h2">
+          How each lesson works
+        </h2>
+        {sample && (
+          <p>
+            Every lesson follows the same four steps. <a href={sample.href}>See a sample lesson</a>.
+          </p>
+        )}
+      </div>
+      <ol class="fp-steps" role="list">
+        {steps.map(({ icon: Icon, title, text }, i) => (
+          <li class="fp-step">
+            <span class="fp-step__num" aria-hidden="true">
+              {i + 1}
+            </span>
+            <span class="fp-step__icon" aria-hidden="true">
+              <Icon size={18} />
+            </span>
+            <h3 class="fp-step__title">{title}</h3>
+            <p>{text}</p>
+          </li>
+        ))}
+      </ol>
+    </section>
+
+    <section class="fp-cta" aria-labelledby="fp-cta-title">
+      <div>
+        <h2 id="fp-cta-title" class="fp-landing__h2">
+          No account, no paywall.
+        </h2>
+        <p>Your progress is saved in this browser, and nothing is sent anywhere.</p>
+      </div>
+      <LinkButton href={startHref} icon="right-arrow" data-fp-continue>
+        <span data-fp-continue-label>Start here</span>
+      </LinkButton>
+    </section>
+  </div>
+</StarlightPage>
+
+<style>
+  .fp-landing {
+    display: grid;
+    gap: clamp(3.5rem, 6vw, 5.5rem);
+    padding-bottom: 1rem;
+  }
+  .fp-landing p {
+    margin: 0;
+  }
+  .fp-landing__h2 {
+    margin: 0;
+    color: var(--fp-text-strong);
+    font-size: clamp(var(--fp-text-xl), 1.2vw + 1rem, var(--fp-text-2xl));
+    font-weight: 700;
+    line-height: 1.2;
+    letter-spacing: -0.025em;
+  }
+  .fp-landing__section-head {
+    display: grid;
+    gap: 0.5rem;
+    margin-bottom: 1.5rem;
+  }
+  .fp-landing__section-head p {
+    max-width: 60ch;
+    color: var(--fp-text-muted);
+  }
+  .fp-landing a:not(:global(.sl-link-button)) {
+    color: var(--fp-accent);
+    text-underline-offset: 0.2em;
+  }
+
+  /* The path */
+  .fp-landing__path {
+    display: grid;
+    gap: 1.25rem;
+    padding: 1.25rem 1.25rem 0.75rem;
+    border: 1px solid var(--fp-border);
+    border-radius: var(--fp-radius);
+    background:
+      radial-gradient(
+        120% 140% at 0% 0%,
+        color-mix(in srgb, var(--fp-accent) 7%, transparent),
+        transparent 60%
+      ),
+      var(--fp-surface);
+  }
+  .fp-landing__path-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.25rem 1rem;
+  }
+  .fp-landing__path-head .fp-landing__h2 {
+    font-size: var(--fp-text-lg);
+  }
+  .fp-landing__path-meta {
+    color: var(--fp-text-muted);
+    font-size: var(--fp-text-sm);
+    font-variant-numeric: tabular-nums;
+  }
+  .fp-landing__more {
+    margin-inline-start: auto;
+    font-size: var(--fp-text-sm);
+    font-weight: 600;
+    text-decoration: none;
+  }
+  .fp-landing__more:hover {
+    text-decoration: underline;
+  }
+
+  /* Outcomes */
+  .fp-outcomes {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+    gap: 1rem;
+    margin: 1.5rem 0 0;
+    padding: 0;
+    list-style: none;
+  }
+  .fp-outcome {
+    position: relative;
+    display: grid;
+    gap: 0.5rem;
+    align-content: start;
+    padding: 1.25rem;
+    border: 1px solid var(--fp-border);
+    border-radius: var(--fp-radius);
+    transition: border-color var(--fp-duration) var(--fp-ease);
+  }
+  .fp-outcome:hover {
+    border-color: color-mix(in srgb, var(--fp-accent) 60%, var(--fp-border));
+  }
+  .fp-outcome__icon {
+    display: grid;
+    place-items: center;
+    width: 2.25rem;
+    height: 2.25rem;
+    margin-bottom: 0.25rem;
+    border-radius: var(--fp-radius-sm);
+    background: var(--fp-accent-soft);
+    color: var(--fp-accent);
+  }
+  .fp-outcome__title {
+    margin: 0;
+    font-size: var(--fp-text-base);
+    font-weight: 650;
+    line-height: 1.35;
+  }
+  .fp-landing .fp-outcome__title a {
+    color: var(--fp-text-strong);
+    text-decoration: none;
+  }
+  /* The whole card is the link's hit area. */
+  .fp-outcome__title a::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+  }
+  .fp-outcome:has(a:focus-visible) {
+    outline: 2px solid var(--fp-accent);
+    outline-offset: 2px;
+  }
+  .fp-outcome__title a:focus-visible {
+    outline: none;
+  }
+  .fp-outcome p {
+    color: var(--fp-text-muted);
+    font-size: var(--fp-text-sm);
+    line-height: 1.55;
+  }
+
+  /* Tracks */
+  .fp-tracks {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 17rem), 1fr));
+    gap: 1rem;
+  }
+
+  /* Steps */
+  .fp-steps {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
+    gap: 1rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    counter-reset: none;
+  }
+  .fp-step {
+    position: relative;
+    display: grid;
+    grid-template-columns: auto 1fr;
+    align-items: center;
+    column-gap: 0.75rem;
+    row-gap: 0.375rem;
+    padding: 1.125rem 1.25rem;
+    border-top: 2px solid var(--fp-border);
+  }
+  .fp-step:first-child {
+    border-top-color: var(--fp-accent);
+  }
+  .fp-step__num {
+    position: absolute;
+    top: 1.125rem;
+    right: 1.25rem;
+    color: var(--fp-text-subtle);
+    font-size: var(--fp-text-xs);
+    font-variant-numeric: tabular-nums;
+  }
+  .fp-step__icon {
+    color: var(--fp-accent);
+    display: inline-grid;
+  }
+  .fp-step__title {
+    margin: 0;
+    color: var(--fp-text-strong);
+    font-size: var(--fp-text-base);
+    font-weight: 650;
+  }
+  .fp-step p {
+    grid-column: 1 / -1;
+    color: var(--fp-text-muted);
+    font-size: var(--fp-text-sm);
+    line-height: 1.55;
+  }
+
+  /* Closing call to action */
+  .fp-cta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1.25rem 2rem;
+    padding: 1.75rem;
+    border: 1px solid var(--fp-border);
+    border-radius: var(--fp-radius);
+    background: var(--fp-surface);
+  }
+  .fp-cta > div {
+    display: grid;
+    gap: 0.375rem;
+  }
+  .fp-cta p {
+    color: var(--fp-text-muted);
+  }
+  .fp-cta :global(.sl-link-button) {
+    margin: 0;
+  }
+</style>

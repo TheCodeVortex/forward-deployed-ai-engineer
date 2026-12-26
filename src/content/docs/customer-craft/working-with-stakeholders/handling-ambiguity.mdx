@@ -1,0 +1,498 @@
+---
+title: Handling ambiguity
+description: Make progress when goals, data, and requirements are unclear, without guessing or stalling. Separate unknowns from undecided choices, test the cheapest important assumptions first, give every open decision a date and a default, and report what changed each week.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 40
+prerequisites:
+  - customer-craft/working-with-stakeholders/stakeholder-mapping
+  - customer-craft/discovery-and-scoping/scoping-and-requirements
+objectives:
+  - Separate what's unknown from what's undecided
+  - Run small experiments to reduce uncertainty
+  - Communicate progress under ambiguity
+tags: [customer-craft, ambiguity, experiments, communication]
+lastUpdated: 2026-12-26
+sidebar:
+  order: 3
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz } from '~/components/mdx';
+
+After home claims, Grace, the chief operating officer, sends a one-line brief: "Use
+what you learned in home claims across customer service." No scope, no metric, no
+first team. Ambiguity like this is normal for FDE work, and there are two ways to
+get it wrong: wait for clear requirements that never come, or guess quietly and
+build the wrong thing. This lesson is a third way: make the ambiguity visible,
+shrink it on purpose, and report each week.
+
+The code is in the `handling-ambiguity` folder of
+[fde-customer-craft.zip](/downloads/fde-customer-craft.zip). It needs only the
+standard library.
+
+## Kinds of ambiguity
+
+Sort each open question into one of two kinds, because they need different work:
+
+| | Unknown | Undecided |
+| --- | --- | --- |
+| What it is | A fact nobody has checked yet | A choice nobody has made yet |
+| Example | Which teams get the most routine email | Which team goes first |
+| Who resolves it | You, by finding out | The owner, by deciding |
+| How | A test: a count, a question, a small trial | Options, a recommendation, a date |
+
+The common mistake is treating one as the other. No amount of data decides which
+team goes first; that's Grace's call, and researching it delays it. And asking Grace
+to decide how many emails billing gets wastes her time on something an export
+answers.
+
+Two more kinds turn up. **Conflicting asks**, where two people want different
+things, are undecided choices with two owners: put them in the same room. **Vague
+goals**, like "use AI across customer service", are undecided until someone says
+what success means; until then, write down the default you're working to.
+
+## Assumptions and experiments
+
+Write down what you believe for each unknown, and the cheapest test that could prove
+it wrong. Then rank them: impact times uncertainty, divided by the days the test
+takes. Cheap, important tests go first.
+
+```toml title="handling-ambiguity/assumptions.toml"
+# Grace's brief: "Use what you learned in home claims across customer service."
+# unknown: a fact you can find out. undecided: a choice someone has to make.
+# impact and uncertainty from 1 (low) to 5 (high); days is the cost of finding out.
+project = "Customer service assistant, week 1"
+
+[[item]]
+kind = "unknown"
+what = "Which teams get the most routine email"
+believe = "Motor and home claims, then billing"
+test = "Count last quarter's emails by team and type from the mail export"
+impact = 5
+uncertainty = 3
+days = 0.5
+owner = "FDE"
+status = "open"
+
+[[item]]
+kind = "unknown"
+what = "Whether billing replies need data we can reach"
+believe = "They need the payment system, which has no API"
+test = "Ask Lena; read 30 billing emails and list what each reply needs"
+impact = 4
+uncertainty = 4
+days = 1
+owner = "FDE"
+status = "open"
+
+[[item]]
+kind = "unknown"
+what = "Whether the home claims prompt works for other teams"
+believe = "Mostly, with a template per team"
+test = "Draft replies to 30 emails from two teams; their leads rate them"
+impact = 4
+uncertainty = 3
+days = 2
+owner = "FDE"
+status = "open"
+
+[[item]]
+kind = "unknown"
+what = "Whether the security review covers other teams"
+believe = "No: new data means a new review"
+test = "Ask Tom"
+impact = 3
+uncertainty = 2
+days = 0.1
+owner = "FDE"
+status = "open"
+
+[[item]]
+kind = "unknown"
+what = "How team leads feel about it"
+believe = "Positive, after home claims"
+test = "15 minutes with each of the five team leads"
+impact = 3
+uncertainty = 2
+days = 1.5
+owner = "FDE"
+status = "resolved"
+learned = "Four keen; the billing lead worries about wrong refund amounts"
+
+[[item]]
+kind = "undecided"
+what = "What success means for the programme"
+default = "First reply within one working day, measured per team"
+decide_by = 2027-03-09
+owner = "Grace"
+status = "open"
+
+[[item]]
+kind = "undecided"
+what = "Which team goes first"
+default = "Motor claims, which already has a PoC plan"
+decide_by = 2027-03-12
+owner = "Grace"
+status = "open"
+
+[[item]]
+kind = "undecided"
+what = "Budget for the first quarter"
+default = "Nothing committed until the first team's PoC reports"
+decide_by = 2027-03-19
+owner = "Raj"
+status = "open"
+```
+
+```python title="handling-ambiguity/assumptions.py"
+"""Keep unknowns and undecided choices apart, rank what to test, and draft a status note.
+
+  uv run assumptions.py assumptions.toml 2027-03-10
+Unknowns are ranked by impact x uncertainty / days to find out, so cheap, important
+tests come first. Each undecided choice has a decide-by date and a default: when the
+date passes, the default goes ahead unless the owner says otherwise.
+"""
+
+import datetime as dt
+import sys
+import tomllib
+
+
+def lower_first(text: str) -> str:
+    return text[:1].lower() + text[1:]
+
+
+def main(path: str, today: dt.date) -> None:
+    with open(path, "rb") as f:
+        log = tomllib.load(f)
+    items = log["item"]
+    unknown = [i for i in items if i["kind"] == "unknown" and i["status"] == "open"]
+    undecided = [i for i in items if i["kind"] == "undecided" and i["status"] == "open"]
+    learned = [i for i in items if i["status"] == "resolved"]
+    for i in unknown:
+        i["score"] = i["impact"] * i["uncertainty"] / i["days"]
+    unknown.sort(key=lambda i: -i["score"])
+
+    print(f"{log['project']}, as of {today}\n")
+    print("unknowns, best to test first:")
+    print(f"  {'score':>5}  {'days':>4}  what, then the test")
+    for i in unknown:
+        print(f"  {i['score']:>5.0f}  {i['days']:>4g}  {i['what']}")
+        print(f"  {'':>13}test: {i['test']}")
+
+    print("\nundecided:")
+    for i in sorted(undecided, key=lambda i: i["decide_by"]):
+        print(f"  {i['what']} ({i['owner']})")
+        if i["decide_by"] < today:
+            print(
+                f"    was due {i['decide_by']}: going ahead with the default unless told otherwise"
+            )
+        else:
+            print(f"    decide by {i['decide_by']}")
+        print(f"    default: {i['default']}")
+
+    print("\nstatus note:")
+    print("  Learned:")
+    for i in learned or [{"what": "Nothing yet", "learned": "keep testing"}]:
+        print(f"    - {i['what']}: {lower_first(i['learned'])}")
+    print("  Testing next:")
+    for i in unknown[:2]:
+        print(f"    - {i['what']}")
+    print("  Decisions needed:")
+    for i in undecided:
+        late = i["decide_by"] < today
+        when = (
+            f"Was due {i['decide_by']}; going ahead with"
+            if late
+            else f"By {i['decide_by']}; if not, we go with"
+        )
+        print(f"    - {i['owner']}: {lower_first(i['what'])}. {when}:")
+        print(f"      {lower_first(i['default'])}")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1], dt.date.fromisoformat(sys.argv[2]))
+```
+
+```sh
+uv run assumptions.py assumptions.toml 2027-03-10
+```
+
+```txt
+Customer service assistant, week 1, as of 2027-03-10
+
+unknowns, best to test first:
+  score  days  what, then the test
+     60   0.1  Whether the security review covers other teams
+               test: Ask Tom
+     30   0.5  Which teams get the most routine email
+               test: Count last quarter's emails by team and type from the mail export
+     16     1  Whether billing replies need data we can reach
+               test: Ask Lena; read 30 billing emails and list what each reply needs
+      6     2  Whether the home claims prompt works for other teams
+               test: Draft replies to 30 emails from two teams; their leads rate them
+
+undecided:
+  What success means for the programme (Grace)
+    was due 2027-03-09: going ahead with the default unless told otherwise
+    default: First reply within one working day, measured per team
+  Which team goes first (Grace)
+    decide by 2027-03-12
+    default: Motor claims, which already has a PoC plan
+  Budget for the first quarter (Raj)
+    decide by 2027-03-19
+    default: Nothing committed until the first team's PoC reports
+
+status note:
+  Learned:
+    - How team leads feel about it: four keen; the billing lead worries about wrong refund amounts
+  Testing next:
+    - Whether the security review covers other teams
+    - Which teams get the most routine email
+  Decisions needed:
+    - Grace: what success means for the programme. Was due 2027-03-09; going ahead with:
+      first reply within one working day, measured per team
+    - Grace: which team goes first. By 2027-03-12; if not, we go with:
+      motor claims, which already has a PoC plan
+    - Raj: budget for the first quarter. By 2027-03-19; if not, we go with:
+      nothing committed until the first team's PoC reports
+```
+
+"Ask Tom" tops the list because it takes almost no time. Many unknowns close with one
+question to the right person, and you should ask it before anything else. The prompt
+trial comes last despite being the most interesting: it takes two days, and the
+first three answers may change which teams it's worth trying on.
+
+A good test is small and has a result you'd act on. "Draft replies to 30 emails from
+two teams and have their leads rate them" is a two-day test with a clear answer.
+"Build a prototype for billing" is a project.
+
+## Time-boxing decisions
+
+Every undecided item gets three things: an owner, a decide-by date, and a default.
+Agree with the owner up front that if the date passes, the default goes ahead, and
+that you'll tell them when it does. It turns waiting into progress, and owners
+usually prefer it to being chased.
+
+The success definition was due on 9 March. Grace hasn't answered, so the work goes
+ahead measuring first replies within a working day, per team, and the status note
+says so. If Grace wants a different measure, she can say so, and nothing built so far
+depends heavily on it.
+
+Defaults are for choices you can reverse. "Measure reply times per team" is easy to
+change later. "Sign a 12-month contract" is not: for a choice like that, wait for an
+explicit answer, and say what the wait is costing.
+
+<Callout type="note" title='Why the budget default is "nothing committed"'>
+A default should be the safe choice, not the convenient one. "Nothing committed
+until the first PoC reports" lets the work continue without spending money nobody
+approved.
+</Callout>
+
+## Keeping stakeholders informed
+
+Under ambiguity, the weekly note matters more than usual, because nobody can see
+progress in a finished feature yet. Three parts are enough, and the script drafts
+them: what you learned, what you're testing next, and the decisions you need, each
+with its date and default.
+
+Send it on the same day each week, to the same people. Edit the draft: it's a
+starting point, and people read the note more carefully than the log. In the first
+week, send it twice. A sponsor who sees uncertainty shrinking every few days trusts
+the process even before there's anything to show.
+
+<Callout type="in-the-field" title="Say what you're assuming, out loud">
+Start the first meeting of a vague project with "Here's what I'm assuming. Tell me
+what's wrong." People who won't write requirements will happily correct a list.
+</Callout>
+
+<Callout type="interview-angle">
+  For "how do you handle a vague brief?", say: split the open questions into
+  unknowns, which I test, and undecided choices, which the owner makes. I rank tests
+  by impact, uncertainty, and cost, and do the cheap ones first. Every decision gets
+  an owner, a date, and a reversible default, and a weekly note says what we learned
+  and what we need.
+</Callout>
+
+<Exercise title="Plan a first week with unclear goals" minutes={35}>
+You start at Example Freight on Monday. Write the assumptions log for it, run it as
+of Tuesday 6 April, and plan the rest of the week day by day.
+
+```txt title="brief_freight.txt"
+Email from Noor, CEO of Example Freight, Friday 2 April:
+
+  We want an AI agent for operations. The ops team is drowning. The board meets in
+  six weeks and I'd like to show them something. Can you start Monday?
+
+What you know so far:
+
+- Operations is about 40 people. They track shipments, answer "where is my
+  shipment?" from customers, and rebook missed collections.
+- Shipments live in a transport management system (TMS). Someone on the call said
+  it "probably has an API".
+- Kofi, the operations director, wasn't on the call. Noor says he's "on board".
+- Nobody said what "drowning" means in numbers, or what the board should see.
+- On Monday you met Kofi. He said half the team's day goes on "where is my
+  shipment?" calls and emails, and that customers phone more than they email.
+```
+
+  <div slot="hint">
+
+  Kofi's support is already tested: mark it resolved. "What the board sees" and
+  "what counts as less drowning" are choices, not facts. One of Kofi's remarks
+  changes what's worth building first; which test checks it?
+
+  </div>
+
+  <div slot="solution">
+
+  ```toml title="assumptions_freight.toml"
+  project = "Example Freight operations, week 1"
+
+  [[item]]
+  kind = "unknown"
+  what = "Where the ops team's time actually goes"
+  believe = "About half on 'where is my shipment?', as Kofi said"
+  test = "Sit with three ops staff for two hours each and log every task"
+  impact = 5
+  uncertainty = 3
+  days = 1
+  owner = "FDE"
+  status = "open"
+
+  [[item]]
+  kind = "unknown"
+  what = "Whether the TMS has an API we can read shipment status from"
+  believe = "Probably, from the call"
+  test = "Ask for the TMS docs and a test account; make one status call"
+  impact = 5
+  uncertainty = 4
+  days = 0.5
+  owner = "FDE"
+  status = "open"
+
+  [[item]]
+  kind = "unknown"
+  what = "How customers ask: calls or emails, and how many of each"
+  believe = "More calls than emails, as Kofi said"
+  test = "Export last month's call log and the shared inbox counts"
+  impact = 4
+  uncertainty = 3
+  days = 0.5
+  owner = "FDE"
+  status = "open"
+
+  [[item]]
+  kind = "unknown"
+  what = "Whether Kofi supports the project"
+  believe = "Yes, Noor says so"
+  test = "Meet Kofi"
+  impact = 4
+  uncertainty = 3
+  days = 0.2
+  owner = "FDE"
+  status = "resolved"
+  learned = "He does, and says the shipment questions are the pain"
+
+  [[item]]
+  kind = "undecided"
+  what = "What the board should see in six weeks"
+  default = "Measured results from a small pilot, not a demo"
+  decide_by = 2027-04-09
+  owner = "Noor"
+  status = "open"
+
+  [[item]]
+  kind = "undecided"
+  what = "Which process goes first"
+  default = "Answering 'where is my shipment?' emails"
+  decide_by = 2027-04-09
+  owner = "Kofi"
+  status = "open"
+
+  [[item]]
+  kind = "undecided"
+  what = "What 'less drowning' means in numbers"
+  default = "Hours a week on shipment questions, measured before and after"
+  decide_by = 2027-04-14
+  owner = "Kofi"
+  status = "open"
+  ```
+
+  ```sh
+  uv run assumptions.py assumptions_freight.toml 2027-04-06
+  ```
+
+  ```txt
+  Example Freight operations, week 1, as of 2027-04-06
+
+  unknowns, best to test first:
+    score  days  what, then the test
+       40   0.5  Whether the TMS has an API we can read shipment status from
+                 test: Ask for the TMS docs and a test account; make one status call
+       24   0.5  How customers ask: calls or emails, and how many of each
+                 test: Export last month's call log and the shared inbox counts
+       15     1  Where the ops team's time actually goes
+                 test: Sit with three ops staff for two hours each and log every task
+
+  undecided:
+    What the board should see in six weeks (Noor)
+      decide by 2027-04-09
+      default: Measured results from a small pilot, not a demo
+    Which process goes first (Kofi)
+      decide by 2027-04-09
+      default: Answering 'where is my shipment?' emails
+    What 'less drowning' means in numbers (Kofi)
+      decide by 2027-04-14
+      default: Hours a week on shipment questions, measured before and after
+
+  status note:
+    Learned:
+      - Whether Kofi supports the project: he does, and says the shipment questions are the pain
+    Testing next:
+      - Whether the TMS has an API we can read shipment status from
+      - How customers ask: calls or emails, and how many of each
+    Decisions needed:
+      - Noor: what the board should see in six weeks. By 2027-04-09; if not, we go with:
+        measured results from a small pilot, not a demo
+      - Kofi: which process goes first. By 2027-04-09; if not, we go with:
+        answering 'where is my shipment?' emails
+      - Kofi: what 'less drowning' means in numbers. By 2027-04-14; if not, we go with:
+        hours a week on shipment questions, measured before and after
+  ```
+
+  The week:
+
+  | Day | Work |
+  | --- | --- |
+  | Mon 5 | Met Kofi. Ask for the TMS docs, a test account, the call log, and inbox counts |
+  | Tue 6 | Status call against the TMS test account. Shadow one ops person for two hours. First status note |
+  | Wed 7 | Call and email counts. Shadow two more people. Draft options for the first process |
+  | Thu 8 | Meet Kofi on the first process and the success measure, with what you've found |
+  | Fri 9 | Noor on what the board should see. Second status note, with the decisions made or defaulted |
+
+  The test that matters most after the API is calls versus emails. If most "where is
+  my shipment?" questions come by phone, drafting email replies won't help much. A
+  better first step might be a lookup tool for ops staff on calls, which needs the
+  same TMS access and no voice agent.
+
+  For the board, the default is measured results from a small pilot, because a demo
+  shows the board an idea and a pilot shows them evidence. If Noor still wants a
+  demo, it's her call, but tell her what it can't show.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Sort open questions into unknowns, which you test, and undecided choices, which
+  their owner makes. Don't research a decision or ask someone to decide a fact.
+- Write what you believe and the cheapest test that could prove it wrong; rank tests
+  by impact times uncertainty over cost.
+- Give every decision an owner, a decide-by date, and a safe, reversible default
+  that goes ahead if the date passes.
+- Send a short weekly note: learned, testing next, decisions needed. Twice in the
+  first week.
+</KeyTakeaways>

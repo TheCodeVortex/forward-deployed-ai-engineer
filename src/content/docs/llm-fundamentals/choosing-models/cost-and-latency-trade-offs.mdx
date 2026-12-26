@@ -1,0 +1,367 @@
+---
+title: Cost and latency trade-offs
+description: Estimate the cost and latency of an AI feature, and the levers that change them.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 45
+prerequisites:
+  - llm-fundamentals/how-llms-work/tokens-and-tokenization
+  - llm-fundamentals/how-llms-work/reasoning-and-extended-thinking
+objectives:
+  - Estimate cost per request and per month from token counts
+  - Break latency into time to first token and generation time, and measure both
+  - Choose levers to cut cost or latency, in the right order
+  - Build a cost model a customer can check
+tags: [llm-fundamentals, cost, latency, caching]
+lastUpdated: 2026-12-25
+lastVerified: 2026-12-25
+sources:
+  - label: Pricing
+    url: https://platform.claude.com/docs/en/about-claude/pricing
+  - label: Prompt caching
+    url: https://platform.claude.com/docs/en/build-with-claude/prompt-caching
+  - label: Batch processing
+    url: https://platform.claude.com/docs/en/build-with-claude/batch-processing
+  - label: Fast mode
+    url: https://platform.claude.com/docs/en/build-with-claude/fast-mode
+  - label: Reducing latency
+    url: https://platform.claude.com/docs/en/test-and-evaluate/strengthen-guardrails/reduce-latency
+sidebar:
+  order: 2
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz, Term } from '~/components/mdx';
+
+Two questions decide whether an AI feature ships: "What will it cost?" and "Is it
+fast enough?" Customers ask both early, usually before anything is built, and
+they'll hold you to your answers. This lesson shows how to estimate both from
+token counts, and which levers to pull when the numbers are too high.
+
+## What you pay for
+
+Every request is billed by the token, in four categories:
+
+| Category | What it is | Claude Opus 5.6 price per million tokens |
+| --- | --- | --- |
+| Input | Tokens you send that aren't cached | $4.00 |
+| Cache write | Prompt prefix stored for reuse (5-minute cache) | $5.00 |
+| Cache read | Prompt prefix read back from the cache | $0.20 |
+| Output | Tokens the model writes, thinking included | $20.00 |
+
+Three consequences shape every cost model:
+
+- **Output costs five times as much as input** on this model, and
+  <Term id="thinking" /> counts as output. A short answer with a long think can cost
+  more than a long document read.
+- **Cached input is very cheap.** A cache read costs 1/20th of normal input on Opus
+  and Sonnet. Anything you send on every request, such as a long system prompt or a
+  reference document, is a candidate for <Term id="prompt-caching" />.
+- **The Batch API halves every price** for work that can wait, typically up to 24
+  hours. The discount stacks with caching.
+
+Claude Haiku 5.5 has a second price band: prompts over 100,000 tokens cost five
+times as much per token as shorter ones. Check the pricing page for the band edges
+on any model you use.
+
+## A cost model in code
+
+A cost model is a function of token counts. Keep it in code rather than a
+spreadsheet, so you can test it and rerun it when prices or assumptions change:
+
+```python title="cost_model.py"
+"""Estimate the cost of Claude API requests. Prices in USD per million tokens."""
+
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Price:
+    input: float
+    output: float
+    cache_write: float  # 5-minute cache
+    cache_read: float
+
+
+# From the pricing page, checked 2026-12-25. Prices change: check before you quote.
+PRICES = {
+    "claude-fable-5-2": Price(8.00, 40.00, 10.00, 0.20),
+    "claude-opus-5-6": Price(4.00, 20.00, 5.00, 0.20),
+    "claude-opus-5-5": Price(4.00, 20.00, 5.00, 0.20),
+    "claude-sonnet-5-6": Price(2.00, 10.00, 2.50, 0.10),
+    "claude-sonnet-5-5": Price(2.00, 10.00, 2.50, 0.10),
+    "claude-haiku-5-5": Price(0.10, 0.50, 0.125, 0.01),
+}
+HAIKU_LONG_PROMPT = Price(0.50, 2.50, 0.625, 0.05)  # prompts over 100,000 tokens
+
+
+def request_cost(
+    model: str,
+    *,
+    input_tokens: int,
+    output_tokens: int,
+    cache_read: int = 0,
+    cache_write: int = 0,
+    batch: bool = False,
+) -> float:
+    """Cost of one request. input_tokens excludes cached tokens; output includes thinking."""
+    price = PRICES[model]
+    if model == "claude-haiku-5-5" and input_tokens + cache_read + cache_write > 100_000:
+        price = HAIKU_LONG_PROMPT
+    cost = (
+        input_tokens * price.input
+        + output_tokens * price.output
+        + cache_write * price.cache_write
+        + cache_read * price.cache_read
+    ) / 1_000_000
+    return cost / 2 if batch else cost  # the Batch API halves every price
+
+
+if __name__ == "__main__":
+    # A request with a 20,000-token system prompt, a 1,000-token question,
+    # and 1,500 output tokens (thinking plus answer), 100,000 times a month.
+    monthly = 100_000
+    print(f"{'model':<20}{'uncached':>11}{'cached':>11}{'per month, cached':>20}")
+    for model in ("claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"):
+        plain = request_cost(model, input_tokens=21_000, output_tokens=1_500)
+        cached = request_cost(model, input_tokens=1_000, cache_read=20_000, output_tokens=1_500)
+        print(f"{model:<20}{plain:>11.4f}{cached:>11.4f}{cached * monthly:>20,.0f}")
+```
+
+```sh
+uv run cost_model.py
+```
+
+```text
+model                  uncached     cached   per month, cached
+claude-opus-5-6          0.1140     0.0380               3,800
+claude-sonnet-5-6        0.0570     0.0190               1,900
+claude-haiku-5-5         0.0029     0.0010                 105
+```
+
+Caching the system prompt cuts this request's cost by about two thirds on every model.
+The script makes no API calls; it's arithmetic on token counts. Get real token
+counts with [token counting](/llm-fundamentals/how-llms-work/tokens-and-tokenization/),
+and real output and thinking counts from the `usage` field of real responses.
+
+<Callout type="warning" title="Estimate output from measurements">
+  Input is easy to count before you build anything; output isn't. Thinking tokens in
+  particular vary with the task and the effort level. Run 20 to 50 realistic
+  requests, record `usage.output_tokens`, and use the average and the 90th
+  percentile, not a guess.
+</Callout>
+
+## Latency: where the time goes
+
+A streamed response has two phases:
+
+1. **Time to first token (<Term id="ttft">TTFT</Term>).** The network round trip,
+   processing your input, and, on models that think, the thinking. Longer input
+   means a longer wait; cached input is processed faster.
+2. **Generation.** Output tokens, one after another. Generation time is roughly
+   output tokens divided by the model's output speed, so twice the output takes
+   about twice as long.
+
+The user's experience depends on which phase dominates. A chat reply is judged on
+time to first text, because streaming shows progress after that. A background job
+that writes a 2,000-token report is judged on the total.
+
+Measure both on the real model, with your real prompts:
+
+```python title="latency.py"
+"""Measure time to first token and output speed for one streamed request."""
+
+import time
+
+import anthropic
+
+client = anthropic.Anthropic()
+
+start = time.perf_counter()
+first_event: float | None = None
+first_text: float | None = None
+
+with client.messages.stream(
+    model="claude-opus-5-6",
+    max_tokens=4_000,
+    output_config={"effort": "low"},
+    messages=[{"role": "user", "content": "Explain what an SLA is, in three short paragraphs."}],
+) as stream:
+    for event in stream:
+        now = time.perf_counter()
+        if first_event is None:
+            first_event = now
+        if event.type == "text" and first_text is None:
+            first_text = now
+    response = stream.get_final_message()
+
+end = time.perf_counter()
+if first_event is None or first_text is None:
+    raise SystemExit("the response had no text")
+
+print(f"time to first event:  {first_event - start:.2f} s")
+print(f"time to first text:   {first_text - start:.2f} s  (includes thinking)")
+print(f"total:                {end - start:.2f} s")
+streaming = end - first_event
+print(f"output tokens:        {response.usage.output_tokens:,}, thinking included")
+print(f"tokens per second:    {response.usage.output_tokens / streaming:.0f}")
+```
+
+```sh
+uv add anthropic
+uv run latency.py
+```
+
+Run it several times and look at the spread, not one number: latency varies with
+load and with how much the model chooses to think. Authenticate with
+`ant auth login` or `ANTHROPIC_API_KEY`, as in
+[Secrets and configuration](/foundations/data-and-infrastructure/secrets-and-configuration/).
+
+## The levers, in order
+
+Start with the levers that cost nothing in quality, then move to the ones that
+trade quality for cost or speed:
+
+**Free wins**
+
+1. **Cache stable prefixes.** Put the system prompt, tool definitions, and reference
+   documents first and keep them byte-for-byte identical across requests. This
+   lowers cost and time to first token. The 5-minute cache pays for itself after one
+   read. Prefixes below a model-specific minimum length aren't cached; check
+   `usage.cache_read_input_tokens` to confirm hits.
+2. **Send less.** Trim boilerplate, old conversation turns, and documents the task
+   doesn't need. See [Context windows](/llm-fundamentals/how-llms-work/context-windows/).
+3. **Ask for less.** Set length in the prompt ("three bullet points"), and use
+   structured output instead of prose wrapped around data.
+4. **Batch what can wait.** Nightly classification, report generation, and
+   backfills go through the Batch API at half price.
+5. **Stream** anything a person waits for. It doesn't make the response faster, but
+   it makes the wait feel much shorter.
+
+**Trade-offs: measure quality before and after each one**
+
+6. **Lower effort.** Less thinking means fewer output tokens and a shorter wait.
+   See [Reasoning and thinking](/llm-fundamentals/how-llms-work/reasoning-and-extended-thinking/).
+7. **A smaller model** for routes where it holds quality. Sonnet costs half as much
+   as Opus, and Haiku far less.
+8. **Fast mode** generates output up to 2.5 times faster, at a premium: $8 / $40 per
+   million tokens for Claude Opus, twice the standard price. Use it where speed is
+   worth paying for, such as a live voice agent. Availability varies by model and
+   platform: on the Claude API, Claude Opus 5.5 and Claude Fable 5.2 have it, while
+   Claude Opus 5.6 has it only on Google Cloud for now. Check the fast mode page
+   before you design around it.
+
+<Callout type="in-the-field">
+  Give customers a cost model, not a number. Show the assumptions (requests per
+  month, tokens per request, cache hit rate) in a form they can change, plus a range
+  from measured requests. When volume doubles or a document gets longer, they can
+  rerun it themselves instead of asking whether your old estimate still holds.
+</Callout>
+
+<Callout type="interview-angle">
+  "This feature costs too much. What do you do?" Start by measuring where the tokens
+  go: input, cache, output, thinking. Then go down the list: caching and trimming
+  first, because they don't cost quality, then effort and model choice, measured on
+  an eval. Judge cost per completed task, not per request.
+</Callout>
+
+<Exercise title="Cost out a support assistant" minutes={35}>
+  A customer wants a support assistant on their website. Their numbers:
+
+  - 40,000 conversations a month, averaging 4 turns each.
+  - An 18,000-token system prompt and help-center content, the same on every turn.
+  - Customer messages of about 200 tokens, answers of about 350 tokens.
+  - Assume 1,000 thinking tokens per turn until you can measure it.
+
+  Estimate the monthly cost on Claude Opus 5.6, Claude Sonnet 5.6, and Claude Haiku
+  5.5, with and without caching the 18,000-token prefix. Remember that each turn
+  resends the conversation so far. Then answer: once caching is on, what is the next
+  biggest cost, and which lever addresses it?
+
+  <div slot="hint">
+    Loop over the turns, keeping a running total of the history. On the first turn
+    the prefix is a cache write; on later turns, within five minutes, it's a cache
+    read. Reuse `request_cost` from `cost_model.py`.
+  </div>
+
+  <div slot="solution">
+
+  Put this next to `cost_model.py`, which it imports:
+
+  ```python title="support_assistant.py"
+  """Monthly cost of a support assistant, with and without prompt caching."""
+
+  from cost_model import request_cost
+
+  CONVERSATIONS = 40_000  # per month
+  TURNS = 4  # per conversation, on average
+  PREFIX = 18_000  # system prompt plus help-center articles, identical on every turn
+  USER = 200  # tokens per customer message
+  ANSWER = 350  # tokens per visible answer
+  THINKING = 1_000  # thinking tokens per turn: an assumption to replace with a measurement
+
+
+  def conversation_cost(model: str, cached: bool) -> float:
+      total = 0.0
+      history = 0
+      for turn in range(TURNS):
+          new_input = history + USER
+          total += request_cost(
+              model,
+              input_tokens=new_input if cached else PREFIX + new_input,
+              cache_write=PREFIX if cached and turn == 0 else 0,
+              cache_read=PREFIX if cached and turn > 0 else 0,
+              output_tokens=ANSWER + THINKING,
+          )
+          history += USER + ANSWER
+      return total
+
+
+  print(f"{'model':<20}{'no cache':>12}{'cached':>12}{'saving':>9}")
+  for model in ("claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"):
+      plain = conversation_cost(model, cached=False) * CONVERSATIONS
+      cached = conversation_cost(model, cached=True) * CONVERSATIONS
+      print(f"{model:<20}{plain:>12,.0f}{cached:>12,.0f}{1 - cached / plain:>9.0%}")
+  ```
+
+  ```sh
+  uv run support_assistant.py
+  ```
+
+  ```text
+  model                   no cache      cached   saving
+  claude-opus-5-6           16,496       9,008      45%
+  claude-sonnet-5-6          8,248       4,504      45%
+  claude-haiku-5-5             412         236      43%
+  ```
+
+  Caching saves 45%, about $7,500 a month on Opus, for one setting. After that,
+  **output is the biggest cost**: on Opus, 5,400 output tokens per conversation
+  cost $0.108 of the $0.225 total, and thinking is $0.08 of that. So the next lever
+  is effort. Measure answer quality at `low` and `medium` on real questions; if
+  quality holds at lower effort, thinking tokens drop, and so do cost and wait
+  time. After effort, compare models: Sonnet 5.6 halves the cost if it answers as
+  well on the customer's questions.
+
+  The model is a simplification. The 5-minute cache only holds if turns come within
+  five minutes of each other; caching the growing history as well would save more;
+  and the 1,000 thinking tokens is an assumption. Replace each assumption with a
+  measurement before you quote the number.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- You pay for input, cache writes, cache reads, and output. Output costs several
+  times as much as input, and thinking counts as output.
+- Cache reads cost a small fraction of normal input, and the Batch API halves every
+  price for work that can wait.
+- Latency is time to first token plus generation time. Long input and thinking
+  delay the first token; output length drives generation time.
+- Pull the free levers first: caching, sending less, asking for less, batching, and
+  streaming. Then trade quality carefully with effort, model choice, and fast mode.
+- Keep the cost model in code with explicit assumptions, and replace each
+  assumption with a measurement.
+</KeyTakeaways>

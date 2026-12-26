@@ -1,0 +1,16 @@
+# Netlify: build and publish settings. Response headers are in public/_headers, which
+# Netlify and Cloudflare Pages both read. See README.md, "Deploy".
+
+[build]
+  # Mermaid diagrams render at build time in Playwright's Chromium, so install it first.
+  command = "npx playwright install chromium && npm run build"
+  publish = "dist"
+
+[build.environment]
+  # Same version as .nvmrc and package.json#engines.
+  NODE_VERSION = "26.15.1"
+  # Install Chromium inside node_modules, which Netlify caches between builds.
+  PLAYWRIGHT_BROWSERS_PATH = "0"
+
+# Pages end in "/" (trailingSlash: 'always'). Netlify serves dist/404.html for unknown
+# paths on its own, so no redirect rules are needed.

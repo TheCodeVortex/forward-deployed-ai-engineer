@@ -1,0 +1,33 @@
+questions:
+  - prompt: You change a prompt and try five questions by hand; all five look better. What's the main problem with shipping on that basis?
+    options:
+      - Five questions take too long to read
+      - Outputs vary between runs, and the change may have broken cases you didn't try
+      - Prompts can't be tested by hand
+      - The model remembers the questions
+    answer: 1
+    explanation: Hand checks see a few chosen cases once. An eval runs a fixed, broad set and gives a rate you can compare between versions.
+  - prompt: An agent completes a task 75% of the time. It runs unattended three times a day. How often do all three runs succeed?
+    options:
+      - 75%
+      - 98%, since at least one usually succeeds
+      - About 42%
+      - 25%
+    answer: 2
+    explanation: That's pass^3, 0.75 cubed. pass@k, at least one success in k, is the right measure only when a person picks the best attempt.
+  - prompt: With 50 cases and an 80% pass rate, which conclusion can you support?
+    options:
+      - A new version scoring 82% is better
+      - The true pass rate is between 79% and 81%
+      - The system is ready for production
+      - The system is clearly better than one scoring 60% on a similar set
+    answer: 3
+    explanation: The 95% interval around 80% at 50 cases is about 67% to 89%, and the smallest reliably detectable change is about 22 points.
+  - prompt: Which describes a regression eval?
+    options:
+      - Cases the system already passes, which should stay near 100% and run on every change
+      - Hard cases you hope to improve over time
+      - A sample of production traffic scored after release
+      - A benchmark from a research paper
+    answer: 0
+    explanation: Capability evals start low and measure progress. Regression evals protect what already works.

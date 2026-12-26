@@ -1,0 +1,33 @@
+questions:
+  - prompt: Which question gets you the most reliable picture of the current process?
+    options:
+      - '"Would AI help your team?"'
+      - '"Is the process slow?"'
+      - '"Walk me through the last email you answered."'
+      - '"What are your requirements?"'
+    answer: 2
+    explanation: People describe real, recent work accurately and imagined work badly. A specific case also gives you the steps, the systems, and a time to measure.
+  - prompt: The team lead says replies take "8 to 10 minutes, I think". How should that appear in the write-up?
+    options:
+      - As "replies take 9 minutes"
+      - As an estimate, marked as not measured, with a next step to measure it
+      - Leave it out, because it isn't measured
+      - As "replies take 10 minutes", to be safe
+    answer: 1
+    explanation: Estimates are useful, but they must stay labelled. Otherwise the guess becomes the baseline that the pilot is judged against.
+  - prompt: Why avoid proposing a solution in the first discovery call?
+    options:
+      - An early solution anchors everyone, and you'll defend it before you understand the problem
+      - Customers never want solutions
+      - It's against most contracts
+      - Solutions should only come from sales
+    answer: 0
+    explanation: Discovery is for understanding. A solution offered too early narrows the conversation and steers it toward confirming your idea.
+  - prompt: The coverage check shows the call never covered "data" or "history". What do you do?
+    options:
+      - Nothing, because the call is over
+      - Fill them in with your best guess
+      - Drop those topics from the guide
+      - Add them as open questions in the write-up and ask them in the next conversation
+    answer: 3
+    explanation: Gaps after a first call are normal. Writing them down as open questions makes sure they're asked, and the customer sees what's still unknown.

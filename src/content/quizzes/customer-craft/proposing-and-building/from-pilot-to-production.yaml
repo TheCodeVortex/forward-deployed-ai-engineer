@@ -1,0 +1,33 @@
+questions:
+  - prompt: During the pilot you restarted a sync job by hand twice. What should happen before production?
+    options:
+      - Nothing, since it only happened twice
+      - It becomes a readiness item with an owner, so the job restarts itself and alerts someone who isn't you
+      - Ask the handlers to tell you when it stops
+      - Mention it in the handoff email
+    answer: 1
+    explanation: Anything only the FDE knows how to do is hidden operations work. It goes on the readiness list, with an owner and a due date, before you leave.
+  - prompt: When should you start the security review for a pilot that might reach production?
+    options:
+      - In the first week of the pilot, with the data flow and access scopes, so the review runs alongside it
+      - After the pilot succeeds, when the design is final
+      - The week before launch
+      - Only if security asks
+    answer: 0
+    explanation: Reviews take weeks, and starting late is one of the most common reasons pilots stall. A reviewer who has seen the design early asks fewer questions later.
+  - prompt: Team draft use rose from 51% to 64% over the pilot, but one handler went from 63% to 4%. What do you do?
+    options:
+      - Report the team trend; one handler doesn't matter
+      - Remove that handler from the pilot results
+      - Make drafts mandatory for everyone
+      - Talk to them before the rollout, because whatever made them stop will happen to others
+    answer: 3
+    explanation: An average hides the conversations you need most. The reason one person stopped is often a real problem, here wrong payment dates, that the next wave will hit too.
+  - prompt: A blocking readiness item is due a week after the planned launch. What is the right response?
+    options:
+      - Launch anyway and finish it later
+      - Mark it as not blocking
+      - Decide now whether the date or the launch moves, and tell the sponsor
+      - Wait and see whether it gets done early
+    answer: 2
+    explanation: A blocker due after launch is a decision, not a detail. Making it early, with the sponsor, avoids a last-minute slip that costs trust.

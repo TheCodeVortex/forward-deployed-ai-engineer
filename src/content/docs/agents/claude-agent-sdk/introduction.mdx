@@ -1,0 +1,451 @@
+---
+title: Introduction to the Claude Agent SDK
+description: Run agents on the Claude Code harness from Python, with built-in file and search tools, sessions, typed results, and limits, and know when to use it instead of the Messages API or Managed Agents.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 50
+prerequisites:
+  - agents/agent-fundamentals/the-agent-loop
+  - foundations/production-python/async-python
+objectives:
+  - Explain what the Agent SDK provides
+  - Run a first agent with built-in tools
+  - Choose between the Agent SDK and the Messages API
+tags: [agents, agent-sdk, claude-code]
+lastUpdated: 2026-12-26
+lastVerified: 2026-12-26
+sources:
+  - label: Agent SDK overview (Claude Code docs)
+    url: https://code.claude.com/docs/en/agent-sdk/overview
+  - label: Agent SDK quickstart (Claude Code docs)
+    url: https://code.claude.com/docs/en/agent-sdk/quickstart
+  - label: Agent SDK Python reference (Claude Code docs)
+    url: https://code.claude.com/docs/en/agent-sdk/python
+  - label: Sessions (Claude Code docs)
+    url: https://code.claude.com/docs/en/agent-sdk/sessions
+  - label: Tracking cost (Claude Code docs)
+    url: https://code.claude.com/docs/en/agent-sdk/cost-tracking
+  - label: Managed Agents overview (Claude docs)
+    url: https://platform.claude.com/docs/en/managed-agents/overview
+sidebar:
+  order: 1
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz, Term } from '~/components/mdx';
+
+The research agent in [The agent loop](/agents/agent-fundamentals/the-agent-loop/)
+took 150 lines, and it could only search and read. An agent that also edits files,
+runs commands, manages a long context, and resumes tomorrow is thousands of lines.
+The Claude Agent SDK gives you that harness ready-made: it's the engine of Claude Code,
+packaged as a library. This lesson runs a first agent, keeps a session going across
+queries, gets a typed result back, and compares the SDK with the Messages API and
+Managed Agents.
+
+## The SDK's harness and tools
+
+The docs describe the SDK as "a library that runs the Claude Code binary". You get the
+same agent loop, tools, and context management Claude Code uses, driven from your
+code:
+
+- **Built-in tools**: `Read`, `Write`, `Edit`, `Glob`, `Grep`, `Bash`, `WebSearch`,
+  `WebFetch`, `TodoWrite`, `Agent` for subagents, and more. You choose which ones an
+  agent gets.
+- **The loop**: the SDK sends requests, runs tools, returns results, and stops on
+  `max_turns`, a budget, or the model finishing.
+- **Context management**: long runs are compacted automatically.
+- **Controls**: permissions, hooks, subagents, sessions, custom tools, and MCP servers,
+  covered in the next lessons.
+
+The Python package is `claude-agent-sdk`, and it bundles the Claude Code CLI, so there's
+nothing else to install. It's already in `fde-agents.zip`; in a new project:
+
+```sh
+uv add claude-agent-sdk
+```
+
+### Credentials
+
+The SDK reads `ANTHROPIC_API_KEY` from the environment, or a cloud provider's settings
+(`CLAUDE_CODE_USE_BEDROCK=1`, `CLAUDE_CODE_USE_VERTEX=1`, or
+`CLAUDE_CODE_USE_FOUNDRY=1` with that provider's credentials). It doesn't read `.env`
+files itself, so put the key in `.env` and load it with `uv run --env-file`:
+
+```sh title=".env"
+ANTHROPIC_API_KEY=<your key from the Claude Console>
+```
+
+<Callout type="warning" title="Your own Claude login is not for products">
+  Anthropic doesn't allow third-party developers to offer claude.ai login or its rate
+  limits in their products. An agent you build for a customer runs on an API key or a
+  cloud provider's credentials, billed to their organization.
+</Callout>
+
+## A first agent
+
+This agent explores a folder and explains it, with read-only tools:
+
+```python title="agent-sdk-introduction/first_agent.py"
+"""A first Agent SDK agent: it explores a folder with read-only tools and reports back.
+
+Usage: python first_agent.py PATH_TO_A_PROJECT
+"""
+
+import asyncio
+import sys
+
+from claude_agent_sdk import (
+    AssistantMessage,
+    ClaudeAgentOptions,
+    ResultError,
+    ResultMessage,
+    TextBlock,
+    ToolUseBlock,
+    query,
+)
+
+READ_ONLY = ["Read", "Glob", "Grep"]
+
+
+async def main(project: str) -> None:
+    options = ClaudeAgentOptions(
+        model="claude-opus-5-6",
+        cwd=project,
+        tools=READ_ONLY,  # the only built-in tools the agent has at all
+        allowed_tools=READ_ONLY,  # run them without asking
+        permission_mode="dontAsk",  # anything not allowed is denied, never prompted
+        setting_sources=[],  # ignore settings files and CLAUDE.md on this machine
+        max_turns=30,
+        max_budget_usd=1.00,
+    )
+    prompt = "Explain what this project does, how it's laid out, and how to run its tests."
+    try:
+        async for message in query(prompt=prompt, options=options):
+            if isinstance(message, AssistantMessage):
+                for block in message.content:
+                    if isinstance(block, TextBlock):
+                        print(block.text)
+                    elif isinstance(block, ToolUseBlock):
+                        print(f"  [{block.name}] {block.input}")
+            elif isinstance(message, ResultMessage):
+                cost = message.total_cost_usd or 0  # an estimate, not your bill
+                print(
+                    f"\n{message.subtype}: {message.num_turns} turns, ~${cost:.4f}, "
+                    f"session {message.session_id}"
+                )
+    except ResultError as exc:  # raised after the ResultMessage when a run fails
+        print(f"stopped early: {exc.subtype}")  # e.g. error_max_turns, error_max_budget_usd
+
+
+if __name__ == "__main__":
+    asyncio.run(main(sys.argv[1]))
+```
+
+The options that matter, and the mistakes they prevent:
+
+- **`tools`** is the list of built-in tools the agent has at all. Leave it out and the
+  agent gets the full default set, including `Bash` and `Write`.
+- **`allowed_tools`** approves tools to run without asking. It doesn't restrict: a tool
+  that isn't listed can still run if the permission mode allows it. That's why this
+  agent sets both.
+- **`permission_mode="dontAsk"`** denies anything that would otherwise prompt for
+  permission, so a script never hangs waiting for an answer nobody gives.
+- **`setting_sources=[]`** ignores settings files and `CLAUDE.md` on the machine. By
+  default the SDK loads user, project, and local settings like Claude Code does, which
+  means a `CLAUDE.md` in a folder you point the agent at becomes part of its
+  instructions. For any folder you didn't write, turn that off.
+- **`max_turns` and `max_budget_usd`** stop a run that goes on too long. When one is
+  reached, the SDK yields the `ResultMessage` with a subtype like `error_max_turns`,
+  then raises `ResultError`, which the script catches.
+
+`query` streams messages as the run happens: `AssistantMessage` for each model turn,
+with `TextBlock` and `ToolUseBlock` content, and a `ResultMessage` at the end with the
+turn count, the session ID, and `total_cost_usd`. That cost is the SDK's client-side
+estimate, not your bill.
+
+```sh
+cd agent-sdk-introduction
+uv run --env-file ../.env first_agent.py ../the-agent-loop
+```
+
+Expect output of this shape:
+
+```txt
+  [Glob] {'pattern': '**/*'}
+  [Read] {'file_path': '.../research_agent.py'}
+<an explanation of the research agent, its budget module, and how to run test_budget.py>
+
+success: <n> turns, ~$<cost>, session <session id>
+```
+
+<Callout type="note" title="Run against the real SDK with a mocked model">
+  These scripts ran on claude-agent-sdk 0.2.205 and its bundled CLI, with the model
+  replaced by a local mock and settings isolated from this machine. The SDK's side was
+  real: `Glob` ran on the folder, and with `max_turns=1` the run ended with
+  `stopped early: error_max_turns`. The model's text and the cost were not.
+</Callout>
+
+## Sessions and streaming
+
+Each `query` call starts a new session unless you resume one. The `ResultMessage`
+carries a `session_id`; pass it as `resume` to continue the same conversation, with
+everything the agent already read still in context:
+
+```python title="agent-sdk-introduction/sessions.py"
+"""Resume a session: the second query continues the first one's conversation.
+
+Usage: python sessions.py PATH_TO_A_PROJECT
+"""
+
+import asyncio
+import sys
+from dataclasses import replace
+
+from claude_agent_sdk import ClaudeAgentOptions, ResultMessage, query
+
+
+async def ask(prompt: str, options: ClaudeAgentOptions) -> ResultMessage:
+    """Run one query and return its final message, which carries the session ID."""
+    result = None
+    async for message in query(prompt=prompt, options=options):
+        if isinstance(message, ResultMessage):
+            result = message
+    if result is None:
+        raise RuntimeError("The query ended without a result")
+    return result
+
+
+async def main(project: str) -> None:
+    options = ClaudeAgentOptions(
+        model="claude-opus-5-6",
+        cwd=project,
+        tools=["Read", "Glob", "Grep"],
+        allowed_tools=["Read", "Glob", "Grep"],
+        permission_mode="dontAsk",
+        setting_sources=[],
+        max_turns=20,
+    )
+    first = await ask("List the Python files in this project and what each one is for.", options)
+    print(f"first:  {first.session_id} -> {(first.result or '')[:80]}")
+
+    # Same session: Claude remembers the file list, so it doesn't have to search again.
+    second = await ask(
+        "Which of those files has no tests?", replace(options, resume=first.session_id)
+    )
+    print(f"second: {second.session_id} -> {(second.result or '')[:80]}")
+
+
+if __name__ == "__main__":
+    asyncio.run(main(sys.argv[1]))
+```
+
+- `ask` reads the whole stream and keeps the last `ResultMessage`. Don't `return` or
+  `break` from inside the `async for`: leaving the stream early can break the SDK's
+  cleanup, so collect what you need and let the loop finish.
+- The second query reused the session ID, which the mock run confirmed: both lines
+  printed the same ID.
+- `fork_session=True` with `resume` starts a new branch from that point instead of
+  extending the original.
+
+For a chat-style app where each message depends on the user's reply, or where you
+need to interrupt a run, use `ClaudeSDKClient`, which keeps one session open across
+calls.
+
+## Agent SDK versus Messages API
+
+| | Messages API, your own loop | Claude Agent SDK | Managed Agents (beta) |
+| --- | --- | --- | --- |
+| You write | The loop, every tool, context handling | A prompt and options | An agent configuration and custom tools |
+| Tools | Only the ones you define | Built-in file, shell, search, and web tools, plus yours and MCP | A hosted sandbox with bash and files, plus Skills, MCP, and yours |
+| Runs on | Your servers | Your servers: the SDK runs the Claude Code CLI there | Anthropic's infrastructure, a container per session |
+| Best for | Fine-grained control: approvals between steps, custom logging, unusual control flow | Coding and file-based agents on your own machines or containers | Long-running, asynchronous work without hosting a harness |
+| Watch for | You build and test everything | It acts on the machine it runs on: sandbox it (next lessons) | Beta; bills session runtime on top of tokens; not currently eligible for zero data retention or HIPAA |
+
+A rule of thumb: if the agent needs files and a shell, use the SDK or Managed Agents
+rather than writing those tools. If the agent only calls your company's APIs and every
+step needs custom handling, the Messages API keeps you in control.
+
+## Measuring an SDK agent
+
+Every run ends with a `ResultMessage`. Log, per task:
+
+- `subtype`: `success`, or why it stopped (`error_max_turns`,
+  `error_max_budget_usd`, `error_during_execution`).
+- `num_turns` and `duration_ms`.
+- `total_cost_usd` as an estimate, and `usage` for the token counts. Reconcile with
+  the Console's usage page weekly.
+- For coding agents, the outcome: did the tests pass, did a reviewer accept it.
+
+<Callout type="in-the-field">
+  Customers' security teams will ask what the agent can touch. Answer with the
+  options: which tools it has, which run without asking, which settings it ignores,
+  and its limits. A short table with `tools`, `allowed_tools`, `permission_mode`, and
+  `setting_sources` answers most of the questions before the meeting.
+</Callout>
+
+<Callout type="interview-angle">
+  Asked what the Agent SDK is, say it's Claude Code's harness as a library, with
+  built-in tools, the loop, context management, permissions, hooks, and sessions.
+  Then contrast it with the Messages API (you write the loop) and Managed Agents
+  (Anthropic hosts the loop and the sandbox). Knowing that `allowed_tools` approves but
+  doesn't restrict is the detail that shows you've used it.
+</Callout>
+
+<Exercise title="An agent that reviews a repository" minutes={40}>
+  Build a read-only agent that reviews a repository before a customer handover and
+  returns its findings as typed JSON.
+
+  1. Define a `Review` model with a summary and up to 10 findings, each with a file,
+     a line, a severity, the problem, and a suggestion.
+  2. Pass its JSON schema to the agent through `output_format`, and read the result
+     from `ResultMessage.structured_output`.
+  3. Check in code that every finding points at a file and line that exist.
+
+  <div slot="hint">
+    `output_format={"type": "json_schema", "schema": Review.model_json_schema()}`.
+    The result is a dict; validate it with `Review.model_validate`. For step 3, resolve
+    each path under the project folder and count its lines.
+  </div>
+
+  <div slot="solution">
+
+  ```python title="agent-sdk-introduction/review_repo.py"
+  """Exercise solution: a read-only agent that reviews a repository and returns JSON findings.
+
+  Usage: python review_repo.py PATH_TO_A_PROJECT
+  """
+
+  import asyncio
+  import json
+  import sys
+  from typing import Literal
+
+  from claude_agent_sdk import ClaudeAgentOptions, ResultError, ResultMessage, query
+  from pydantic import BaseModel
+
+
+  class Finding(BaseModel):
+      file: str
+      line: int | None
+      severity: Literal["high", "medium", "low"]
+      problem: str
+      suggestion: str
+
+
+  class Review(BaseModel):
+      summary: str
+      findings: list[Finding]
+
+
+  PROMPT = """Review this repository for a customer handover.
+  Look for: secrets committed to the repo, missing error handling around network calls,
+  missing tests for the main code paths, and setup steps the README doesn't mention.
+  Only report problems you have seen in a file, with its path and line number.
+  At most 10 findings, most severe first."""
+
+
+  async def main(project: str) -> Review:
+      options = ClaudeAgentOptions(
+          model="claude-opus-5-6",
+          cwd=project,
+          tools=["Read", "Glob", "Grep"],
+          allowed_tools=["Read", "Glob", "Grep"],
+          permission_mode="dontAsk",
+          setting_sources=[],
+          max_turns=40,
+          max_budget_usd=2.00,
+          output_format={"type": "json_schema", "schema": Review.model_json_schema()},
+      )
+      result = None
+      try:
+          async for message in query(prompt=PROMPT, options=options):
+              if isinstance(message, ResultMessage):  # keep reading: leaving the loop early
+                  result = message  # can break the SDK's cleanup
+      except ResultError as exc:  # hit max_turns or the budget before finishing
+          raise RuntimeError(f"Review stopped early: {exc.subtype}") from exc
+      if result is None or result.is_error or result.structured_output is None:
+          raise RuntimeError(f"No review: {result.subtype if result else 'no result'}")
+      print(f"{result.num_turns} turns, ~${result.total_cost_usd or 0:.4f}", file=sys.stderr)
+      return Review.model_validate(result.structured_output)
+
+
+  if __name__ == "__main__":
+      review = asyncio.run(main(sys.argv[1]))
+      print(json.dumps(review.model_dump(), indent=2))
+  ```
+
+  And the check, which runs without the API:
+
+  ```python title="agent-sdk-introduction/check_review.py"
+  """Check that a review's findings point at real files and lines, without calling the API.
+
+  Usage: python review_repo.py PROJECT > review.json && python check_review.py PROJECT review.json
+  """
+
+  import json
+  import sys
+  from pathlib import Path
+
+
+  def check(project: Path, review: dict) -> list[str]:
+      root = project.resolve()
+      problems = []
+      for n, finding in enumerate(review["findings"], 1):
+          path = (root / finding["file"]).resolve()
+          if not path.is_relative_to(root) or not path.is_file():
+              problems.append(f"finding {n}: no file {finding['file']}")
+              continue
+          lines = len(path.read_text(encoding="utf-8", errors="replace").splitlines())
+          if finding["line"] is not None and not 1 <= finding["line"] <= lines:
+              problems.append(f"finding {n}: {finding['file']} has only {lines} lines")
+      return problems
+
+
+  if __name__ == "__main__":
+      project, review = Path(sys.argv[1]), json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
+      problems = check(project, review)
+      for problem in problems:
+          print("-", problem)
+      print(f"{len(review['findings'])} findings, {len(problems)} that don't point at real code")
+      sys.exit(1 if problems else 0)
+  ```
+
+  ```sh
+  uv run --env-file ../.env review_repo.py ../the-agent-loop > review.json
+  uv run check_review.py ../the-agent-loop review.json
+  ```
+
+  Expect the review to cost well under its $2 budget on a small folder like this one;
+  the turn count and estimate go to stderr. With the mock, `structured_output` came back
+  as a dict and validated.
+
+  `check_review.py` was tested on a hand-written review of `the-agent-loop` with four
+  findings, two of them deliberately wrong: a line past the end of `budget.py`, and a
+  file that doesn't exist. It printed, and exited with code 1:
+
+  ```txt
+  - finding 2: budget.py has only 48 lines
+  - finding 3: no file missing.py
+  4 findings, 2 that don't point at real code
+  ```
+
+  A finding that doesn't point at real code is a strong sign the agent invented it.
+  Count them over a few repositories: that rate is the first number to report about a
+  review agent, before anyone reads the findings themselves.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- The Agent SDK is Claude Code's harness as a library: built-in tools, the loop,
+  context management, permissions, hooks, and sessions.
+- Set `tools` to limit what an agent has, `allowed_tools` to approve tools, and
+  `permission_mode="dontAsk"` so scripts never wait for a prompt.
+- Use `setting_sources=[]` for folders you didn't write, and set `max_turns` and
+  `max_budget_usd` on every agent.
+- Resume sessions with the `session_id`, and get typed results with `output_format`.
+- Use the Messages API for full control, the SDK for file and shell agents on your
+  machines, and Managed Agents to have Anthropic host the loop and sandbox.
+</KeyTakeaways>

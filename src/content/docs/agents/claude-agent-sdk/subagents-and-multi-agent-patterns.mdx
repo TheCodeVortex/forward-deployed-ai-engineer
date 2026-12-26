@@ -1,0 +1,327 @@
+---
+title: Subagents and multi-agent patterns
+description: Split work across subagents with their own context, tools, and model, choose the orchestrator pattern that fits, and measure whether the extra coordination pays for itself.
+type: lesson
+status: complete
+level: advanced
+estimatedTime: 50
+prerequisites:
+  - agents/claude-agent-sdk/introduction
+  - agents/agent-fundamentals/workflows-vs-agents
+objectives:
+  - Define and invoke subagents
+  - Choose multi-agent patterns that fit the task
+  - Avoid the costs of unnecessary coordination
+tags: [agents, agent-sdk, subagents, multi-agent]
+lastUpdated: 2026-12-26
+lastVerified: 2026-12-26
+sources:
+  - label: Subagents in the SDK (Claude Code docs)
+    url: https://code.claude.com/docs/en/agent-sdk/subagents
+  - label: Agent SDK Python reference (Claude Code docs)
+    url: https://code.claude.com/docs/en/agent-sdk/python
+  - label: Tracking cost (Claude Code docs)
+    url: https://code.claude.com/docs/en/agent-sdk/cost-tracking
+  - label: Building effective agents (Anthropic engineering)
+    url: https://www.anthropic.com/engineering/building-effective-agents
+  - label: Effective context engineering for AI agents (Anthropic engineering)
+    url: https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents
+sidebar:
+  order: 2
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz, Term } from '~/components/mdx';
+
+One agent with a long task fills its context with everything it reads: every search
+result, every file, every dead end. By the time it writes the answer, the useful parts
+are a small fraction of what it's carrying. Subagents fix that by giving a piece of the
+work to a separate agent with its own fresh context, which returns only its result.
+They also let you run pieces in parallel and use a cheaper model for simple ones. They
+cost coordination, though, and a multi-agent design that doesn't need to be one is
+slower, dearer, and harder to debug than a single agent. This lesson builds a small
+research team and shows how to tell which one you have.
+
+## Why split work
+
+Four reasons hold up in practice:
+
+- **Context isolation.** A subagent reads twenty files and returns five quotes. The
+  orchestrator's context grows by five quotes, not twenty files.
+- **Parallelism.** Independent sub-questions run at the same time, so the answer
+  comes sooner.
+- **Specialization.** Each subagent gets its own instructions and tools, so a
+  fact-checker can be strict without making the writer timid.
+- **Cheaper models for narrow work.** A search that only finds and quotes can run on
+  Claude Haiku 5.5 while the orchestrator, which plans and writes, uses Claude Opus 5.6.
+
+If none of those applies, one agent is better.
+
+## Subagents in the SDK
+
+A subagent is an `AgentDefinition`: a description that tells the orchestrator when to
+use it, a prompt, a tool list, and a model. The orchestrator calls it through the
+built-in `Agent` tool, so `Agent` must be in `tools` and `allowed_tools`.
+
+```python title="subagents/research_team.py"
+"""An orchestrator agent that hands focused searches to cheaper subagents.
+
+Usage: python research_team.py DOCS_FOLDER "question"
+"""
+
+import asyncio
+import sys
+
+from claude_agent_sdk import (
+    AgentDefinition,
+    AssistantMessage,
+    ClaudeAgentOptions,
+    ResultError,
+    ResultMessage,
+    TextBlock,
+    ToolUseBlock,
+    query,
+)
+
+READ_ONLY = ["Read", "Grep", "Glob"]
+
+AGENTS = {
+    "doc-searcher": AgentDefinition(
+        description="Finds what the documents say about ONE narrow sub-question and returns "
+        "short quotes with file names. Use one per sub-question; run several at once.",
+        prompt="You search a folder of company documents. Answer only the sub-question you "
+        "are given. Return at most 5 quotes, each with its file name, then one sentence "
+        "saying whether the documents fully answer it. Never guess beyond the quotes.",
+        tools=READ_ONLY,
+        model="claude-haiku-5-5",  # many cheap, narrow searches: the smallest model that works
+    ),
+    "fact-checker": AgentDefinition(
+        description="Checks a finished draft answer against the documents and lists any "
+        "claim the documents don't support. Use once, on the final draft.",
+        prompt="You check a draft answer against the documents. For each claim, find the "
+        "supporting sentence or say it's unsupported. Be strict.",
+        tools=READ_ONLY,
+        model="claude-sonnet-5-6",
+    ),
+}
+
+ORCHESTRATOR = """You answer questions from the documents in the working folder.
+1. Split the question into independent sub-questions and give each to a doc-searcher.
+2. Write the answer from their quotes, naming the files.
+3. Give the draft to the fact-checker, and remove or fix anything it flags."""
+
+
+async def main(docs: str, question: str) -> None:
+    options = ClaudeAgentOptions(
+        model="claude-opus-5-6",
+        system_prompt=ORCHESTRATOR,
+        cwd=docs,
+        agents=AGENTS,
+        tools=["Agent", *READ_ONLY],
+        allowed_tools=["Agent", *READ_ONLY],
+        permission_mode="dontAsk",
+        setting_sources=[],
+        env={"CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "1"},  # subagents can't spawn more
+        max_turns=25,
+        max_budget_usd=2.00,  # covers the subagents' spending too
+    )
+    try:
+        async for message in query(prompt=question, options=options):
+            if isinstance(message, AssistantMessage) and message.parent_tool_use_id is None:
+                for block in message.content:  # only the orchestrator's own messages
+                    if isinstance(block, ToolUseBlock) and block.name in ("Agent", "Task"):
+                        agent = block.input.get("subagent_type")
+                        print(f"  -> {agent}: {block.input.get('description')}")
+                    elif isinstance(block, TextBlock):
+                        print(block.text)
+            elif isinstance(message, ResultMessage):
+                print(
+                    f"\n{message.subtype}, {message.num_turns} turns, "
+                    f"~${message.total_cost_usd or 0:.4f} in total"
+                )
+                for model, usage in (message.model_usage or {}).items():
+                    print(
+                        f"  {model}: {usage['inputTokens']:,} in, {usage['outputTokens']:,} out, "
+                        f"~${usage['costUSD']:.4f}"
+                    )
+    except ResultError as exc:  # max_turns or max_budget_usd reached
+        print(f"stopped early: {exc.subtype}")
+
+
+if __name__ == "__main__":
+    asyncio.run(main(sys.argv[1], sys.argv[2]))
+```
+
+- **Descriptions are routing instructions.** The orchestrator decides which subagent
+  to call from its `description`, so say what it does and when to use it: "Use one per
+  sub-question; run several at once."
+- **Tools are per subagent.** Both get read-only tools. A subagent never needs more
+  than its job; a doc-searcher with `Write` is a risk with no benefit.
+- **Models are per subagent.** Doc-searchers run on Claude Haiku 5.5 because there are
+  several per question and each only finds and quotes. The fact-checker uses Claude
+  Sonnet 5.6, because missing an unsupported claim costs more than the extra tokens.
+- **Nesting is limited.** `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1` stops subagents from
+  starting subagents of their own. The default allows deeper nesting, which is rarely
+  what you want.
+- **The budget is shared.** `max_budget_usd` covers the orchestrator and every
+  subagent, and `model_usage` in the `ResultMessage` breaks the spending down by
+  model.
+- **Only the orchestrator's messages are printed.** Messages from inside a subagent
+  carry a `parent_tool_use_id`; the script skips them, so the output shows the plan,
+  not every search.
+
+What the subagent sees is only what the orchestrator writes in the `Agent` call: its
+own prompt, the task, and its tools. Not the user's question, unless the orchestrator
+includes it, and none of the orchestrator's history. That's the point of isolation,
+and the most common cause of bad subagent results: a task description that's clear to
+the orchestrator and missing the context the subagent needs.
+
+```sh
+cd subagents
+uv run --env-file ../.env research_team.py ../docs "What can a team lead approve, and what goodwill can they offer?"
+```
+
+Expect output of this shape:
+
+```txt
+  -> doc-searcher: <refund approval limits>
+  -> doc-searcher: <goodwill gestures>
+<a draft from the quotes: team leads approve refunds up to £500, and goodwill vouchers up to £50, naming staff-refund-approvals.md>
+  -> fact-checker: <check the draft>
+<the final answer>
+
+success, <n> turns, ~$<cost> in total
+  claude-opus-5-6: <n> in, <n> out, ~$<cost>
+  claude-haiku-5-5: <n> in, <n> out, ~$<cost>
+  claude-sonnet-5-6: <n> in, <n> out, ~$<cost>
+```
+
+<Callout type="warning" title="Partly verified: background subagents">
+  This ran on claude-agent-sdk 0.2.205 and its bundled CLI with the model replaced by
+  a local mock. Verified: two `Agent` calls in one turn each started a doc-searcher; their requests
+  held only its own prompt and its three tools; `model_usage` listed
+  `claude-haiku-5-5` for them; and their messages carried a `parent_tool_use_id`. Not
+  verified: how the run finishes. In this SDK version subagents run in the background
+  by default (the `Agent` tool has a `run_in_background` option), and their results
+  come back as task notifications in a later turn. With the mock, those later turns
+  didn't complete, so check the end of the run, and the total cost, on a real run
+  before you rely on this script.
+</Callout>
+
+## Orchestrator and worker patterns
+
+Three shapes cover most uses:
+
+| Pattern | How it works | Use when |
+| --- | --- | --- |
+| Fan-out | The orchestrator splits the task, workers run in parallel, the orchestrator combines | Sub-questions are independent: compare five suppliers, search three systems |
+| Reviewer | One agent writes, a separate one checks, and the writer fixes what's flagged | Mistakes are costly and a fresh context catches them: the fact-checker above |
+| Specialist router | The orchestrator hands each request to the subagent built for it | Requests differ in tools and instructions: billing, technical, returns |
+
+The orchestrator is the [orchestrator-workers](/agents/agent-fundamentals/workflows-vs-agents/)
+pattern with a model deciding the split. If the split is always the same, say three
+fixed searches, write it as a workflow: run three queries in parallel in code, then
+combine. You save the orchestrator's planning turns and get the same answer every
+time.
+
+## Costs and failure modes
+
+- **Tokens multiply.** Every subagent re-reads its prompt and tools, and searches on its
+  own. A team can spend several times what one agent would on the same question, so
+  only the speed or quality gain justifies it.
+- **Context gets lost in handoffs.** The subagent knows only what the task says. If the
+  orchestrator writes "check the refund limits" without the order value, the subagent
+  can't answer the real question.
+- **Work gets duplicated.** Two searchers given overlapping sub-questions read the same
+  files. Ask the orchestrator for independent sub-questions, as the prompt above does.
+- **Errors are harder to trace.** A wrong answer could come from the plan, a worker, or
+  the combination. Log each subagent's task and result, and keep the
+  `parent_tool_use_id` so you can rebuild the tree.
+- **Coordination takes turns.** Planning, dispatching, and combining are model calls
+  that a single agent doesn't make. On easy questions, a team is slower.
+
+### Measuring it
+
+Compare the team with a single agent on the same questions, with the same tools:
+
+- **Quality**: correct and fully supported answers, graded as in
+  [Answer quality](/rag/evaluating-rag/answer-quality/).
+- **Cost per question**, with the split by model from `model_usage`.
+- **Latency**: wall-clock time per question. Parallel subagents should win on
+  multi-part questions and lose on simple ones.
+- **Context per call**: the orchestrator's input tokens on its final turn, which
+  isolation should keep small.
+
+<Callout type="in-the-field">
+  Customers have often seen a "team of agents" demo and want one. Show them the
+  single-agent baseline next to it, with cost and accuracy per question. If the team
+  wins only on multi-part questions, a router that sends only those to the team is a
+  common outcome, and a cheaper one.
+</Callout>
+
+<Callout type="interview-angle">
+  Asked when to use multiple agents, give the reasons that hold up: context isolation,
+  parallelism, specialization, and cheaper models for narrow work. Then name the
+  costs: multiplied tokens, lost context in handoffs, duplicate work, harder
+  debugging. Saying you'd measure against a single-agent baseline is what interviewers
+  are listening for.
+</Callout>
+
+<Exercise title="A research agent with subagents" minutes={45}>
+  Measure whether the research team beats a single agent.
+
+  1. Write five questions over `docs/`: two that need one document and three that need
+     two or more, such as "What can a team lead approve, and what goodwill can they
+     offer?"
+  2. Run `research_team.py` and a single agent with the same read-only tools and
+     model on each, and record answer quality, cost, and time.
+  3. Change one thing to improve the team's worst result: a subagent's description,
+     its prompt, or its model. Run that question again.
+
+  <div slot="hint">
+    For the single agent, use `first_agent.py` from the introduction with
+    `cwd` set to `../docs` and the question as the prompt. Use `time.monotonic()`
+    around the `query` loop for wall-clock time, and `total_cost_usd` for cost.
+  </div>
+
+  <div slot="solution">
+
+  Record a table like this. The cells here are placeholders, not results:
+
+  ```txt wrap=false
+  question                          design   correct  supported  cost     seconds
+  q1 who can approve £300?          single   <y/n>    <y/n>      $<cost>  <s>
+  q1 who can approve £300?          team     <y/n>    <y/n>      $<cost>  <s>
+  q3 team lead approvals + goodwill single   <y/n>    <y/n>      $<cost>  <s>
+  q3 team lead approvals + goodwill team     <y/n>    <y/n>      $<cost>  <s>
+  ```
+
+  Expect the team to cost more on every question: it adds an orchestrator's planning
+  turns, and the fact-checker reads the documents again. It should be at least as
+  accurate on multi-part questions, where the fact-checker catches claims the draft
+  can't support, and it may be faster when the searches run in parallel. On the
+  single-document questions, expect the single agent to be cheaper, faster, and just
+  as good.
+
+  For step 3, read the orchestrator's `Agent` calls in the full message stream
+  (remove the `parent_tool_use_id` filter). The usual fault is the task text: a
+  searcher told "find refund rules" instead of "find the refund amount a team lead can
+  approve without a manager". Tighten the doc-searcher's description to ask for
+  self-contained sub-questions, and rerun.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Subagents give a piece of work its own context, tools, and model, and return only
+  their result.
+- Define them with `AgentDefinition`, add `Agent` to `tools` and `allowed_tools`,
+  and limit nesting.
+- A subagent sees only the task it's given: write tasks that carry the context they
+  need.
+- Use fan-out for independent parts, a reviewer for costly mistakes, and a router for
+  different kinds of request; use a workflow when the split is always the same.
+- Tokens multiply and errors get harder to trace. Measure the team against a single
+  agent on quality, cost, and latency.
+</KeyTakeaways>

@@ -1,0 +1,33 @@
+questions:
+  - prompt: An article is moved from public to staff-only, with no change to its text. What must the re-index do?
+    options:
+      - Nothing, since the text and embeddings are unchanged
+      - Update the chunks' audience, which reindex.py treats as a change like any text edit
+      - Delete the whole index and rebuild it
+      - Add a line to the system prompt telling the model not to use it
+    answer: 1
+    explanation: Permission changes must reach the index as quickly as content changes, or customers keep seeing a document they've lost access to.
+  - prompt: Where should the list of audiences a request may search come from?
+    options:
+      - A query parameter sent by the client
+      - The model, based on the question
+      - The signed-in user's session or token, mapped to audiences on the server
+      - The document's title
+    answer: 2
+    explanation: Access must come from authentication. A parameter can be forged and a model can be talked into anything; neither is access control.
+  - prompt: You switch to a new embedding model. How should the index change?
+    options:
+      - Build a new index with the new model in a new table, run the retrieval eval on it, and switch over when it passes
+      - Run reindex.py, which re-embeds only changed chunks
+      - Embed new queries with the new model and keep the old vectors
+      - Re-embed half the chunks at a time on the live table
+    answer: 0
+    explanation: Vectors from different models can't be mixed, so a model change is a full rebuild. Building alongside and switching after the eval avoids a broken live index.
+  - prompt: A system prompt tells the model never to reveal staff-only content, but retrieval doesn't filter by audience. What's the problem?
+    options:
+      - The system prompt is too short
+      - Nothing, if the model follows instructions
+      - Retrieval should be cached
+      - Staff content still enters the prompt, so it can appear in an answer; filtering must happen in retrieval, before generation
+    answer: 3
+    explanation: Anything in the prompt can leak into the output, and prompts can be manipulated. Filter in the query and test it with a leak check in CI.

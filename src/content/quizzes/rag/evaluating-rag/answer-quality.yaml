@@ -1,0 +1,33 @@
+questions:
+  - prompt: A cast iron question gets the answer "five years", which is the stainless steel guarantee. The answer quotes the passage it was given exactly. How should it be graded, and where is the fix?
+    options:
+      - Faithful but incorrect, so fix retrieval, which returned the wrong passage
+      - Unfaithful and incorrect, so fix the answer prompt
+      - Correct, since it matches a passage
+      - Ungradable without a human
+    answer: 0
+    explanation: The model used what it was given. A faithful wrong answer points at retrieval, or at documents that don't distinguish the two products.
+  - prompt: Which check can be done in code, without a model grader?
+    options:
+      - Whether the answer's tone suits the brand
+      - Whether every claim is supported by the passages
+      - Whether the answer cites a passage containing the evidence sentence, and cites nothing for an unanswerable question
+      - Whether the answer is correct for a paraphrased question
+    answer: 2
+    explanation: Citations can be checked exactly. Correctness and faithfulness need judgement, so they go to a calibrated model grader.
+  - prompt: Your assistant answers "Do you price match other retailers?" with a confident answer citing the returns policy. The help centre doesn't cover price matching. What failed?
+    options:
+      - Nothing; it found a related passage
+      - Retrieval only
+      - The answer step, which should have said it doesn't know; unanswerable questions in the eval set catch this
+      - The citation format
+    answer: 2
+    explanation: Citing passages for a question the documents can't answer means the model found something to say. Test refusals with unanswerable questions.
+  - prompt: You change the grader's rubric. What should you do before trusting its new numbers?
+    options:
+      - Nothing, since the grader is a strong model
+      - Re-grade a sample yourself, compare with the grader, and read every disagreement
+      - Switch to a smaller grader model
+      - Run it twice and average
+    answer: 1
+    explanation: A model grader has its own errors, and a rubric change can shift them. Calibrate against human grades whenever the rubric or grader changes.

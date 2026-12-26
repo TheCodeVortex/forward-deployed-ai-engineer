@@ -1,0 +1,530 @@
+---
+title: Testing with Vitest
+description: Test TypeScript services with Vitest, using mock functions, fake timers for retries and timeouts, and MSW to mock HTTP and LLM API calls.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 45
+prerequisites:
+  - foundations/production-typescript/async-and-streams
+objectives:
+  - Write unit tests with Vitest
+  - Replace dependencies with mock functions and check how they were called
+  - Test retries and timeouts with fake timers
+  - Mock HTTP and LLM API calls with MSW
+tags: [foundations, typescript, testing, vitest]
+lastUpdated: 2026-12-25
+lastVerified: 2026-12-25
+sources:
+  - label: Vitest documentation
+    url: https://vitest.dev/
+  - label: Mock Service Worker documentation
+    url: https://mswjs.io/docs
+sidebar:
+  order: 4
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz } from '~/components/mdx';
+
+[Vitest](https://vitest.dev/) runs TypeScript tests with no build step, in watch mode
+by default, with an API most JavaScript developers already know from Jest. This
+lesson covers the four tools you need for integration code: plain assertions, mock
+functions, fake timers, and HTTP mocking with MSW.
+
+The ideas are the same as in [Testing with pytest](/foundations/production-python/testing-with-pytest/):
+test your code, not the network, and not the model.
+
+## Setup and first test
+
+```bash
+npm install -D vitest
+npm pkg set scripts.test="vitest run" scripts.test:watch="vitest"
+```
+
+Vitest finds files ending in `.test.ts` and runs them. Keep each test file next to
+the code it tests:
+
+```ts title="src/routing.ts"
+export function queueFor(subject: string): "billing" | "engineering" | "general" {
+  const text = subject.toLowerCase();
+  if (["invoice", "refund", "charged"].some((w) => text.includes(w))) return "billing";
+  if (["error", "crash", "broken"].some((w) => text.includes(w))) return "engineering";
+  return "general";
+}
+```
+
+```ts title="src/routing.test.ts"
+import { describe, expect, it } from "vitest";
+
+import { queueFor } from "./routing.ts";
+
+describe("queueFor", () => {
+  it.each([
+    ["Refund for order 1182", "billing"],
+    ["I was CHARGED twice", "billing"],
+    ["App crashes on login", "engineering"],
+    ["How do I add a user?", "general"],
+    ["", "general"],
+  ])("routes %j to %s", (subject, queue) => {
+    expect(queueFor(subject)).toBe(queue);
+  });
+});
+```
+
+```bash
+npm test              # run once, for CI
+npm run test:watch    # rerun affected tests on every save
+```
+
+`it.each` runs one test per row, like pytest's `parametrize`. The matchers you'll use
+most:
+
+| Matcher | Checks |
+| ------- | ------ |
+| `toBe(x)` | Same value (`===`), for primitives |
+| `toEqual(x)` | Same structure, for objects and arrays |
+| `toMatchObject(x)` | Has at least these properties |
+| `toThrow(msg?)` | The function throws |
+| `rejects.toThrow(msg?)` | The promise rejects |
+
+## Mock functions
+
+When code depends on something slow or unpredictable, like a model, pass that
+dependency in. Then a test can substitute a **mock function** that returns what the
+test needs and records how it was called:
+
+```ts title="src/triage.ts"
+export type Category = "billing" | "bug" | "how_to" | "other";
+export type Classifier = (text: string) => Promise<string>;
+
+const CATEGORIES = new Set<string>(["billing", "bug", "how_to", "other"]);
+
+export async function triage(text: string, classify: Classifier): Promise<Category> {
+  if (!text.trim()) return "other";
+  const answer = (await classify(text)).trim().toLowerCase().replace(/\.$/, "");
+  return CATEGORIES.has(answer) ? (answer as Category) : "other";
+}
+```
+
+```ts title="src/triage.test.ts"
+import { expect, it, vi } from "vitest";
+
+import { type Classifier, triage } from "./triage.ts";
+
+it("normalizes the model's answer", async () => {
+  const classify = vi.fn<Classifier>().mockResolvedValue("  Bug.\n");
+  await expect(triage("App crashes", classify)).resolves.toBe("bug");
+  expect(classify).toHaveBeenCalledWith("App crashes");
+});
+
+it("falls back to 'other' for answers that aren't a category", async () => {
+  const classify = vi.fn<Classifier>().mockResolvedValue("Probably billing?");
+  await expect(triage("Charged twice", classify)).resolves.toBe("other");
+});
+
+it("doesn't call the model for an empty ticket", async () => {
+  const classify = vi.fn<Classifier>();
+  await expect(triage("   ", classify)).resolves.toBe("other");
+  expect(classify).not.toHaveBeenCalled();
+});
+```
+
+`vi.fn<Classifier>()` creates a mock with the right type, so a wrong return type is a
+compile error. `toHaveBeenCalledWith` and `not.toHaveBeenCalled` check how your code
+used the dependency, which is often the actual point of the test: here, that an empty
+ticket never costs a model call.
+
+<Callout type="note" title="vi.mock">
+  `vi.mock("./module.ts")` replaces a whole module in a test, without changing the
+  code under test. It's useful for code you can't easily restructure, but it couples
+  tests to file paths and import details. Passing dependencies in, as above, keeps
+  tests simpler. Prefer it in code you write.
+</Callout>
+
+## Fake timers
+
+Retries and timeouts involve waiting, and a test suite that really waits for
+exponential backoff takes minutes. **Fake timers** replace `setTimeout` and friends
+with a clock you advance by hand. Here's a retry helper:
+
+```ts title="src/retry.ts"
+export async function withRetry<T>(
+  fn: () => Promise<T>,
+  { retries = 3, baseDelayMs = 500 } = {},
+): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await fn();
+    } catch (error) {
+      if (attempt >= retries) throw error;
+      const delay = baseDelayMs * 2 ** attempt; // 500, 1000, 2000, ...
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+  }
+}
+```
+
+```ts title="src/retry.test.ts"
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+import { withRetry } from "./retry.ts";
+
+beforeEach(() => {
+  vi.useFakeTimers();
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+it("retries with exponential backoff, then succeeds", async () => {
+  const fn = vi
+    .fn<() => Promise<string>>()
+    .mockRejectedValueOnce(new Error("503"))
+    .mockRejectedValueOnce(new Error("503"))
+    .mockResolvedValue("ok");
+
+  const result = withRetry(fn, { retries: 3, baseDelayMs: 500 });
+
+  await vi.advanceTimersByTimeAsync(499);
+  expect(fn).toHaveBeenCalledTimes(1); // still waiting for the first backoff
+  await vi.advanceTimersByTimeAsync(1); // 500ms: second attempt
+  expect(fn).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(1000); // 1000ms more: third attempt
+  await expect(result).resolves.toBe("ok");
+  expect(fn).toHaveBeenCalledTimes(3);
+});
+
+it("gives up after the last retry", async () => {
+  const fn = vi.fn<() => Promise<string>>().mockRejectedValue(new Error("down"));
+  const result = withRetry(fn, { retries: 2, baseDelayMs: 100 });
+  const assertion = expect(result).rejects.toThrow("down"); // attach before advancing
+  await vi.runAllTimersAsync();
+  await assertion;
+  expect(fn).toHaveBeenCalledTimes(3); // the first try plus 2 retries
+});
+```
+
+The first test checks the timing exactly: nothing happens at 499 ms, the retry
+happens at 500 ms. The whole file runs in milliseconds. Use the `Async` versions of
+the timer methods (`advanceTimersByTimeAsync`, `runAllTimersAsync`) with promises, so
+the awaited callbacks get to run between timer steps.
+
+In the second test, the `rejects` assertion is attached **before** the timers run.
+Otherwise the promise rejects while nobody is listening, and Vitest reports an
+unhandled rejection.
+
+## Mocking HTTP with MSW
+
+[Mock Service Worker](https://mswjs.io/) (MSW) intercepts requests at the network
+level. Your code calls `fetch` exactly as in production, and MSW answers instead of
+the real server. That also works for SDKs that use `fetch` internally, including the
+Anthropic SDK.
+
+```bash
+npm install -D msw
+```
+
+Here's a small helpdesk client:
+
+```ts title="src/helpdesk.ts"
+export interface Ticket {
+  id: number;
+  subject: string;
+}
+
+export async function getTicket(baseUrl: string, id: number): Promise<Ticket | null> {
+  const response = await fetch(`${baseUrl}/api/tickets/${id}`, {
+    headers: { authorization: `Bearer ${process.env.HELPDESK_TOKEN ?? ""}` },
+  });
+  if (response.status === 404) return null;
+  if (!response.ok) throw new Error(`Helpdesk returned ${response.status}`);
+  return (await response.json()) as Ticket; // validate with Zod in real code
+}
+```
+
+```ts title="src/helpdesk.test.ts"
+import { http, HttpResponse } from "msw";
+import { setupServer } from "msw/node";
+import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
+
+import { getTicket } from "./helpdesk.ts";
+
+const BASE = "https://helpdesk.example.com";
+
+const server = setupServer(
+  http.get(`${BASE}/api/tickets/:id`, ({ params, request }) => {
+    if (request.headers.get("authorization") !== "Bearer test-token") {
+      return new HttpResponse(null, { status: 401 });
+    }
+    if (params.id === "42") return HttpResponse.json({ id: 42, subject: "Login fails" });
+    return new HttpResponse(null, { status: 404 });
+  }),
+);
+
+beforeAll(() => {
+  process.env.HELPDESK_TOKEN = "test-token";
+  server.listen({ onUnhandledFrame: "error" });
+});
+afterEach(() => {
+  server.resetHandlers();
+});
+afterAll(() => {
+  server.close();
+});
+
+it("returns the ticket", async () => {
+  await expect(getTicket(BASE, 42)).resolves.toEqual({ id: 42, subject: "Login fails" });
+});
+
+it("returns null for a missing ticket", async () => {
+  await expect(getTicket(BASE, 7)).resolves.toBeNull();
+});
+
+it("throws on a server error", async () => {
+  server.use(http.get(`${BASE}/api/tickets/:id`, () => new HttpResponse(null, { status: 503 })));
+  await expect(getTicket(BASE, 42)).rejects.toThrow("Helpdesk returned 503");
+});
+```
+
+The pattern:
+
+- `setupServer(...)` defines the default handlers: the happy path for every test.
+- `server.use(...)` adds an override for one test, like the 503 above, and
+  `resetHandlers()` removes it afterwards.
+- `onUnhandledFrame: "error"` fails any test that makes a request no handler
+  matches, so nothing can reach a real server by accident. (MSW 2 called this
+  option `onUnhandledRequest`. The new name also covers WebSocket connections.)
+
+### Testing code that uses the Anthropic SDK
+
+Because MSW works at the network level, you can test code that uses the real SDK by
+answering its HTTP request with a canned response. This tests your request
+parameters and your response handling, without a credential or any cost:
+
+```ts title="src/summarize.ts"
+import Anthropic from "@anthropic-ai/sdk";
+
+export async function summarize(client: Anthropic, text: string): Promise<string> {
+  const message = await client.messages.create({
+    model: "claude-opus-5-6",
+    max_tokens: 1024,
+    output_config: { effort: "low" },
+    messages: [{ role: "user", content: `Summarize in one sentence:\n\n${text}` }],
+  });
+  if (message.stop_reason !== "end_turn") {
+    throw new Error(`Unusable response: ${message.stop_reason ?? "unknown"}`);
+  }
+  return message.content.map((b) => (b.type === "text" ? b.text : "")).join("");
+}
+```
+
+```ts title="src/summarize.test.ts"
+import Anthropic from "@anthropic-ai/sdk";
+import { http, HttpResponse } from "msw";
+import { setupServer } from "msw/node";
+import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
+
+import { summarize } from "./summarize.ts";
+
+function fakeMessage(text: string, stopReason = "end_turn") {
+  return {
+    id: "msg_test",
+    type: "message",
+    role: "assistant",
+    model: "claude-opus-5-6",
+    content: [{ type: "text", text }],
+    stop_reason: stopReason,
+    stop_sequence: null,
+    usage: { input_tokens: 20, output_tokens: 10 },
+  };
+}
+
+const requests: unknown[] = [];
+const server = setupServer(
+  http.post("https://api.anthropic.com/v1/messages", async ({ request }) => {
+    requests.push(await request.json());
+    return HttpResponse.json(fakeMessage("Customers can get refunds within 30 days."));
+  }),
+);
+
+let client: Anthropic;
+beforeAll(() => {
+  server.listen({ onUnhandledFrame: "error" });
+  client = new Anthropic({ apiKey: "test-key", maxRetries: 0 }); // after listen()
+});
+afterEach(() => {
+  server.resetHandlers();
+  requests.length = 0;
+});
+afterAll(() => {
+  server.close();
+});
+
+it("returns the summary and sends the right request", async () => {
+  await expect(summarize(client, "Our refund policy...")).resolves.toBe(
+    "Customers can get refunds within 30 days.",
+  );
+  expect(requests[0]).toMatchObject({ model: "claude-opus-5-6", max_tokens: 1024 });
+});
+
+it("rejects a cut-off answer", async () => {
+  server.use(
+    http.post("https://api.anthropic.com/v1/messages", () =>
+      HttpResponse.json(fakeMessage("Customers can", "max_tokens")),
+    ),
+  );
+  await expect(summarize(client, "Our refund policy...")).rejects.toThrow("max_tokens");
+});
+```
+
+<Callout type="warning" title="Create the client after server.listen()">
+  The SDK picks up `fetch` when you construct the client. MSW replaces `fetch` in
+  `server.listen()`, so a client created at the top of the file, before `beforeAll`
+  runs, keeps the real `fetch`. Its requests then go to the real API and skip MSW
+  completely, even with `onUnhandledFrame: "error"`. Construct the client in
+  `beforeAll`, after `listen()`, as above.
+</Callout>
+
+`maxRetries: 0` stops the SDK from retrying in tests where you return errors, which
+would otherwise make them slow. The fake message only needs the fields your code and
+the SDK read. Keep it next to the tests, or capture one real response and save it as
+a fixture.
+
+<Callout type="tip" title="Unit tests check code, evals check the model">
+  These tests prove your code builds the right request and handles every kind of
+  response. They can't tell you whether the summaries are any good. That's what
+  [evals](/evals/eval-foundations/why-evals-matter/) are for. You need both.
+</Callout>
+
+<Callout type="in-the-field">
+  Save a few real (anonymized) responses from the customer's systems as JSON fixtures
+  on the first day you get sandbox access, and use them in your MSW handlers. Real
+  responses have the nulls, extra fields, and odd formats that hand-written mocks
+  never do, and they're the cheapest way to keep tests honest.
+</Callout>
+
+<Exercise title="Tests for a retrying API client" minutes={35}>
+  Here's a client that retries `429` and `5xx` responses, honoring the `Retry-After`
+  header. Its `sleep` function is injectable, so tests don't have to wait:
+
+  ```ts title="src/resilient.ts"
+  export type Sleep = (ms: number) => Promise<void>;
+  const realSleep: Sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  export async function getJson(
+    url: string,
+    { retries = 3, baseDelayMs = 500, sleep = realSleep } = {},
+  ): Promise<unknown> {
+    for (let attempt = 0; ; attempt++) {
+      const response = await fetch(url);
+      const retryable = response.status === 429 || response.status >= 500;
+      if (response.ok) return response.json();
+      if (!retryable || attempt >= retries) {
+        throw new Error(`GET ${url} failed with ${response.status}`);
+      }
+      const retryAfter = Number(response.headers.get("retry-after"));
+      await sleep(retryAfter > 0 ? retryAfter * 1000 : baseDelayMs * 2 ** attempt);
+    }
+  }
+  ```
+
+  Write `src/resilient.test.ts` with MSW, covering:
+
+  1. Two `503`s, then success: returns the body and waited 500 ms, then 1000 ms.
+  2. A `429` with `Retry-After: 3`: waits 3000 ms.
+  3. A `400`: fails straight away, with no retry.
+  4. Always `503`: gives up after the first try plus 3 retries.
+
+  <div slot="hint">
+    Pass `sleep: vi.fn<Sleep>().mockResolvedValue(undefined)` and check its calls with
+    `toHaveBeenNthCalledWith` or `mock.calls`. To return a sequence of responses from
+    one handler, keep a counter, or use `{ once: true }` handlers.
+  </div>
+
+  <div slot="solution">
+
+  ```ts title="src/resilient.test.ts"
+  import { http, HttpResponse } from "msw";
+  import { setupServer } from "msw/node";
+  import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
+
+  import { getJson, type Sleep } from "./resilient.ts";
+
+  const URL = "https://api.example.com/tickets";
+  const server = setupServer();
+
+  beforeAll(() => {
+    server.listen({ onUnhandledFrame: "error" });
+  });
+  afterEach(() => {
+    server.resetHandlers();
+  });
+  afterAll(() => {
+    server.close();
+  });
+
+  /** Respond with each status in turn; the last one repeats. */
+  function respondWith(...responses: (() => Response)[]) {
+    let call = 0;
+    const handler = vi.fn(() => {
+      const next = responses[Math.min(call++, responses.length - 1)];
+      return next ? next() : new Response(null, { status: 500 });
+    });
+    server.use(http.get(URL, handler));
+    return handler;
+  }
+
+  const status = (code: number, headers?: Record<string, string>) => () =>
+    new HttpResponse(null, { status: code, headers });
+  const ok = () => HttpResponse.json([{ id: 1 }]);
+  const noWait = () => vi.fn<Sleep>().mockResolvedValue(undefined);
+
+  it("retries 5xx with exponential backoff", async () => {
+    respondWith(status(503), status(503), ok);
+    const sleep = noWait();
+    await expect(getJson(URL, { sleep })).resolves.toEqual([{ id: 1 }]);
+    expect(sleep.mock.calls).toEqual([[500], [1000]]);
+  });
+
+  it("honors Retry-After on 429", async () => {
+    respondWith(status(429, { "retry-after": "3" }), ok);
+    const sleep = noWait();
+    await getJson(URL, { sleep });
+    expect(sleep).toHaveBeenCalledExactlyOnceWith(3000);
+  });
+
+  it("doesn't retry a 400", async () => {
+    const handler = respondWith(status(400));
+    const sleep = noWait();
+    await expect(getJson(URL, { sleep })).rejects.toThrow("failed with 400");
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(sleep).not.toHaveBeenCalled();
+  });
+
+  it("gives up after the last retry", async () => {
+    const handler = respondWith(status(503));
+    await expect(getJson(URL, { retries: 3, sleep: noWait() })).rejects.toThrow("503");
+    expect(handler).toHaveBeenCalledTimes(4);
+  });
+  ```
+
+  Injecting `sleep` is an alternative to fake timers that's often simpler: the test
+  can read the exact delays from the mock's calls, and nothing depends on how timers
+  interact with `fetch`.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Vitest runs `.test.ts` files with no build step. Use `it.each` for tables of cases.
+- Pass slow or unpredictable dependencies in, and replace them with typed
+  `vi.fn<T>()` mocks in tests.
+- Use fake timers, or an injected `sleep`, to test retries and timeouts without
+  waiting.
+- Mock HTTP with MSW: default handlers in `setupServer`, overrides with `server.use`,
+  and `onUnhandledFrame: "error"`.
+- MSW can answer the Anthropic SDK's requests, so you can test request building and
+  response handling for free. Model quality is still a job for evals.
+</KeyTakeaways>

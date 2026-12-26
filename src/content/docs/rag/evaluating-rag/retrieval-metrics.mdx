@@ -1,0 +1,552 @@
+---
+title: Retrieval metrics
+description: Measure whether retrieval finds the right passages. Labeling with evidence sentences, recall at k, precision, MRR, and telling a real improvement from noise.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 50
+prerequisites:
+  - rag/better-retrieval/hybrid-search
+objectives:
+  - Build a labeled retrieval test set that survives re-chunking
+  - Compute recall at k, precision, and MRR, and pick the k that matters
+  - Compare pipeline changes question by question, with a sign test
+  - Diagnose a miss and fix it at the right layer
+tags: [rag, evals, metrics]
+lastUpdated: 2026-12-26
+lastVerified: 2026-12-26
+sources:
+  - label: Contextual Retrieval (Anthropic engineering blog)
+    url: https://www.anthropic.com/engineering/contextual-retrieval
+  - label: Define success criteria and build evaluations (Claude docs)
+    url: https://platform.claude.com/docs/en/test-and-evaluate/develop-tests
+  - label: Structured outputs (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/structured-outputs
+sidebar:
+  order: 1
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz, Term } from '~/components/mdx';
+
+Every lesson in this track has ended with a table of numbers. This one explains
+where they come from, how far to trust them, and how to build the same thing for a
+customer's documents in a day.
+
+## Why measure retrieval separately
+
+When a RAG answer is wrong, either retrieval didn't find the passage, or the model
+didn't use it well. Those need different fixes, and an answer-level eval can't tell
+them apart. A retrieval eval can, and it's cheap: no model calls, deterministic, and
+fast enough to run on every change. `evaluate.py` scores four retrievers on 67
+questions in under a minute on a laptop, most of it the reranker.
+
+Measure retrieval first and fix it until it's good, then measure answers, in
+[Answer quality](/rag/evaluating-rag/answer-quality/). An answer can't be better
+than the passages it was given.
+
+## Labeling relevant passages
+
+Each question in `questions.jsonl` has the sentence that answers it:
+
+```json
+{"id": "q01", "question": "How long do I have to send something back?", "doc": "returns", "evidence": "You can return most items within 30 days of delivery", "kind": "paraphrase"}
+```
+
+A retrieved chunk counts as relevant if it contains the evidence sentence, after
+collapsing whitespace. Labeling by text rather than by chunk ID is the most useful
+design choice in this eval: chunk IDs change every time you change the chunker, and
+the evidence sentence doesn't. That's what let [Chunking](/rag/retrieval-basics/chunking/)
+compare five chunkers, and [Contextual retrieval](/rag/better-retrieval/contextual-retrieval/)
+compare different chunk sets, with the same labels. Check each evidence sentence
+appears exactly once in the corpus when you write it; `chunk_report.py`'s "intact"
+column checks it survives each chunker whole.
+
+Where the questions come from matters more than how many there are:
+
+| Source | Strength | Watch out for |
+| --- | --- | --- |
+| Search logs, chat logs, support tickets | Real wording, real distribution | Personal data: remove it before it goes in a test file |
+| Staff who answer questions today | They know the hard and common cases | They phrase questions like the documents do |
+| A model, drafting from chunks | Fast coverage of every document | Questions that echo the chunk's wording, which retrieve too easily |
+| You, writing traps | Exact codes, follow-ups, unanswerable questions | Your own blind spots |
+
+Tag each question with a kind, as this set does, so you can see which kinds a change
+helps. Include questions the documents can't answer: they don't count towards
+recall, and [Answer quality](/rag/evaluating-rag/answer-quality/) uses them to check
+the model says so.
+
+### Drafting questions with a model
+
+`draft_questions.py` samples chunks, asks Claude Opus 5.6 for a question a customer
+might type and the exact sentence that answers it, and keeps a draft only if that
+sentence really is in the chunk:
+
+```python title="draft_questions.py"
+"""Draft labeled retrieval questions from chunks with Claude, for a person to review.
+
+Usage: uv run draft_questions.py [how many chunks, default 10]
+Writes questions_draft.jsonl. Edit it, delete the bad ones, then add the rest to questions.jsonl.
+"""
+
+import json
+import random
+import sys
+from pathlib import Path
+
+import anthropic
+from pydantic import BaseModel
+
+from chunking import by_heading
+from corpus import load_corpus, normalize
+
+MODEL = "claude-opus-5-6"
+PROMPT = """Above is a passage from the help centre of Example Homeware, an online shop for
+kitchen and home goods. Write one question a real customer might type into the help
+centre's search box or chat, which this passage answers. Write it the way customers do:
+short, informal, without the passage's exact wording. Then copy, word for word, the one
+sentence from the passage that answers it."""
+
+client = anthropic.Anthropic()
+
+
+class Draft(BaseModel):
+    question: str
+    evidence: str
+
+
+def main() -> None:
+    n = int(sys.argv[1]) if len(sys.argv) > 1 else 10
+    chunks = [c for d in load_corpus() for c in by_heading(d) if c.audience == "public"]
+    rng = random.Random(1)  # noqa: S311 - a fixed sample, not security
+    drafts = []
+    for chunk in rng.sample(chunks, n):
+        response = client.messages.parse(
+            model=MODEL,
+            max_tokens=2000,
+            output_config={"effort": "low"},
+            messages=[
+                {
+                    "role": "user",
+                    "content": f"<passage>\n{chunk.with_context()}\n</passage>\n\n{PROMPT}",
+                }
+            ],
+            output_format=Draft,
+        )
+        draft = response.parsed_output
+        # The evidence must really be in the chunk, or the label can't be checked.
+        if draft is None or normalize(draft.evidence) not in normalize(chunk.text):
+            print(f"skipped {chunk.id}: evidence not found in the chunk")
+            continue
+        drafts.append(
+            {
+                "id": f"d-{chunk.id}",
+                "question": draft.question,
+                "doc": chunk.doc,
+                "evidence": draft.evidence,
+                "kind": "drafted",
+            }
+        )
+        print(f"{chunk.id:<22} {draft.question}")
+    Path("questions_draft.jsonl").write_text("\n".join(map(json.dumps, drafts)) + "\n", "utf-8")
+    print(f"\n{len(drafts)} drafts in questions_draft.jsonl: review every one before using it.")
+
+
+if __name__ == "__main__":
+    main()
+```
+
+```sh
+uv run draft_questions.py 10
+```
+
+Ten chunks is ten short requests, a few cents. Expect output of this shape:
+
+```txt wrap=false
+returns:3              <a question in a customer's words>
+cookware:6             <a question in a customer's words>
+skipped kettles:2: evidence not found in the chunk
+...
+<n> drafts in questions_draft.jsonl: review every one before using it.
+```
+
+<Callout type="note" title="Not run against the API">
+  `draft_questions.py` was type-checked and run against a local mock of the Messages
+  API, so there are no real drafted questions here.
+</Callout>
+
+Review every draft. Delete questions that copy the chunk's wording, fix any whose
+evidence isn't the best sentence, and keep the model's share of the set small: a set
+written mostly by the model measures how well retrieval finds questions the model
+would ask.
+
+## Recall, precision, and MRR
+
+```python title="evaluate.py"
+"""Measure retrievers on the labeled questions: recall at k, MRR, and time per query.
+
+Usage: uv run --env-file .env evaluate.py search:vector_search [module:function ...]
+Each retriever is a function (conn, query, k, audiences) -> list of hits with .content.
+"""
+
+import importlib
+import json
+import sys
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from statistics import mean
+from typing import Any
+
+import psycopg
+
+from corpus import normalize
+from store import connect
+
+K = 5
+Retriever = Callable[..., list[Any]]
+
+
+@dataclass
+class Result:
+    question: dict[str, Any]
+    rank: int | None  # position of the first chunk containing the evidence, from 1
+    seconds: float
+
+
+def load_questions(path: str = "questions.jsonl") -> list[dict[str, Any]]:
+    return [json.loads(line) for line in Path(path).read_text("utf-8").splitlines() if line]
+
+
+def first_relevant(hits: list[Any], evidence: str) -> int | None:
+    """A chunk is relevant if it contains the question's evidence sentence."""
+    wanted = normalize(evidence)
+    for rank, hit in enumerate(hits, start=1):
+        if wanted in normalize(hit.content):
+            return rank
+    return None
+
+
+def run(
+    conn: psycopg.Connection | None, retriever: Retriever, questions: list[dict[str, Any]]
+) -> list[Result]:
+    retriever(conn, questions[0]["question"], k=K)  # warm up: load models before timing
+    results = []
+    for q in questions:
+        # Staff questions are asked by staff, who may see staff documents too.
+        audiences = ("public", "staff") if q.get("kind") == "staff" else ("public",)
+        start = time.perf_counter()
+        hits = retriever(conn, q["question"], k=K, audiences=audiences)
+        results.append(Result(q, first_relevant(hits, q["evidence"]), time.perf_counter() - start))
+    return results
+
+
+def recall_at(results: list[Result], k: int) -> float:
+    return mean(r.rank is not None and r.rank <= k for r in results)
+
+
+def mrr(results: list[Result]) -> float:
+    """Mean reciprocal rank: 1 for a hit at rank 1, 0.5 at rank 2, ... 0 for a miss."""
+    return mean(1 / r.rank if r.rank else 0.0 for r in results)
+
+
+def load(spec: str) -> Retriever:
+    module, _, name = spec.partition(":")
+    return getattr(importlib.import_module(module), name)
+
+
+def main() -> None:
+    questions = load_questions()
+    kinds = sorted({q["kind"] for q in questions})
+    print(f"{'retriever':<28}{'R@1':>6}{'R@3':>6}{'R@5':>6}{'MRR':>6}{'ms':>6}   R@1 by kind:")
+    print(" " * 61 + "  ".join(kinds))
+    with connect() as conn:
+        for spec in sys.argv[1:]:
+            results = run(conn, load(spec), questions)
+            by_kind = [
+                f"{recall_at([r for r in results if r.question['kind'] == k], 1):.0%}"
+                for k in kinds
+            ]
+            print(
+                f"{spec:<28}{recall_at(results, 1):>6.0%}{recall_at(results, 3):>6.0%}"
+                f"{recall_at(results, K):>6.0%}{mrr(results):>6.2f}"
+                f"{1000 * mean(r.seconds for r in results):>6.0f}   "
+                + "  ".join(f"{v:>{len(k)}}" for v, k in zip(by_kind, kinds, strict=True))
+            )
+            missed = [r.question["id"] for r in results if r.rank is None]
+            if missed:
+                print(f"  missed at {K}: {', '.join(missed)}")
+
+
+if __name__ == "__main__":
+    main()
+```
+
+For each question, `first_relevant` finds the rank of the first chunk containing the
+evidence. From those ranks:
+
+- **Recall at k** (R@k): the share of questions whose answer is in the top _k_.
+  Choose _k_ to match what happens next: if the model gets five passages, R@5 is the
+  number that decides whether it can answer. R@1 matters when a person reads the top
+  result, or when you send fewer passages to save tokens.
+- **Mean reciprocal rank** (MRR): the average of 1 / rank, with 0 for a miss. It
+  rewards getting the answer near the top, and moves when the order changes inside
+  the top _k_, where R@5 doesn't.
+- **Precision at k**: the share of the top _k_ that's relevant. With one answer
+  sentence per question, as here, it's at most 1 / _k_ and adds little. It matters
+  when questions have several relevant passages, and as a check on noise: irrelevant
+  passages cost tokens and can mislead the model.
+
+Graded measures such as nDCG weight several relevant passages by how relevant each
+is. Use them when you have graded labels; most projects start, and stay, with recall
+and MRR.
+
+The latest numbers for the track's retrievers, measured on a laptop:
+
+```sh
+uv run --env-file .env evaluate.py search:vector_search keyword_search:keyword_search hybrid:hybrid_search rerank:reranked_search
+```
+
+```txt wrap=false
+retriever                      R@1   R@3   R@5   MRR    ms   R@1 by kind:
+                                                             context  exact-term  paraphrase  short  staff
+search:vector_search           81%   96%   99%  0.88     8       88%         67%         88%    69%    67%
+  missed at 5: q05
+keyword_search:keyword_search   70%   82%   94%  0.78     1       50%         78%         71%    69%   100%
+  missed at 5: q01, q05, q55, q57
+hybrid:hybrid_search           87%   97%   99%  0.91     9      100%         78%         88%    85%    67%
+  missed at 5: q05
+rerank:reranked_search         91%   97%   99%  0.94   323       75%        100%         91%    92%   100%
+  missed at 5: q05
+```
+
+## Comparing changes
+
+On 67 questions, one question is 1.5 points. Some kinds have very few: three staff
+questions, eight context questions. A change from 87% to 91% could be a real gain or
+three questions that happened to go the other way. Two habits help.
+
+**Compare question by question.** Both runs use the same questions, so pair them:
+for each question, did the change move its answer up, down, or not at all? The
+questions that didn't move tell you nothing about which is better; the ones that did
+are the evidence.
+
+**Ask how likely the split is by chance.** If two retrievers were equally good, each
+changed question would be equally likely to go either way, like a coin toss. The
+_sign test_ gives the probability of a split at least as uneven as the one you saw.
+A small value (under 0.05 is the usual line) means chance is an unlikely explanation.
+
+```python title="compare_pair.py"
+"""Compare two retrievers question by question, and say whether the difference could be noise.
+
+Usage: uv run --env-file .env compare_pair.py search:vector_search hybrid:hybrid_search
+"""
+
+import sys
+from math import comb
+
+from evaluate import load, load_questions, mrr, recall_at, run
+from store import connect
+
+
+def sign_test(wins: int, losses: int) -> float:
+    """Two-sided exact sign test: how likely is a split this uneven if the two are equal?"""
+    n = wins + losses
+    if n == 0:
+        return 1.0
+    return min(1.0, 2 * sum(comb(n, i) for i in range(min(wins, losses) + 1)) / 2**n)
+
+
+def main() -> None:
+    base_spec, new_spec = sys.argv[1], sys.argv[2]
+    questions = load_questions()
+    with connect() as conn:
+        base = run(conn, load(base_spec), questions)
+        new = run(conn, load(new_spec), questions)
+
+    print(f"{'':<28}{'R@1':>6}{'R@5':>6}{'MRR':>6}")
+    for spec, results in ((base_spec, base), (new_spec, new)):
+        print(
+            f"{spec:<28}{recall_at(results, 1):>6.0%}{recall_at(results, 5):>6.0%}"
+            f"{mrr(results):>6.2f}"
+        )
+
+    # Pair the results: the same question, before and after. Compare reciprocal ranks.
+    better, worse = [], []
+    for b, n in zip(base, new, strict=True):
+        before, after = 1 / b.rank if b.rank else 0, 1 / n.rank if n.rank else 0
+        if after != before:
+            line = f"{b.question['id']} {b.question['question'][:48]!r}: rank {b.rank} -> {n.rank}"
+            (better if after > before else worse).append(line)
+    p = sign_test(len(better), len(worse))
+    verdict = "unlikely to be noise" if p < 0.05 else "could be noise"
+    print(f"\nbetter on {len(better)}, worse on {len(worse)}: p = {p:.2f} ({verdict})")
+    for label, lines in (("better", better), ("worse", worse)):
+        for line in lines:
+            print(f"  {label}: {line}")
+
+
+if __name__ == "__main__":
+    main()
+```
+
+The comparisons in this track, measured:
+
+| Change | Better | Worse | p | Reading |
+| --- | ---: | ---: | ---: | --- |
+| Vector to hybrid search | 7 | 1 | 0.07 | Probably real; the wins are the codes it was meant to fix |
+| Hybrid search to reranking | 6 | 4 | 0.75 | A coin toss: not shown to help |
+
+The sign test ignores how far each answer moved, and it can't see a change on
+questions you don't have. Its real message is about the set: to show a gain of a few
+points, you need more questions, especially of the kinds the change affects.
+
+<Callout type="in-the-field">
+  Build the first retrieval eval in the first week of a project, before tuning
+  anything: 50 to 100 questions from real logs, each with its evidence sentence, and
+  a few kinds tagged. Customers find "R@5 went from 84% to 93%, and here are the
+  seven questions it fixed" far more convincing than a demo, and it stops arguments
+  about chunk sizes.
+</Callout>
+
+<Callout type="interview-angle">
+  Asked how you'd evaluate a RAG system, split it: retrieval with recall at k and MRR
+  on labeled questions, then answers for correctness and faithfulness. Explain why
+  you'd label by evidence text rather than chunk ID, how you'd source questions, and
+  that you'd compare changes question by question, with a sign test or a larger set,
+  before calling a few points an improvement.
+</Callout>
+
+The [Evals](/evals/) track generalizes these ideas to any LLM feature: sourcing
+eval sets, code-graded and model-graded checks, and running them in CI.
+
+<Exercise title="Diagnose the question every retriever misses" minutes={30}>
+  Every retriever misses q05, "Can I swap my toaster for a different colour?", whose
+  answer is "We don't offer direct exchanges" in the returns guide.
+
+  1. Find where each retriever ranks the answer, looking past the top five.
+  2. Explain why it ranks there.
+  3. Propose a fix, test it without changing the real corpus, and check that no
+     other question gets worse.
+
+  <div slot="hint">
+    Call the retrievers with `k=30` and use `first_relevant`. For the fix, think about
+    which words in the question the retrievers latch onto, and which words the answer
+    uses. You can edit a document in memory with `dataclasses.replace` and search it
+    with `MemoryIndex`.
+  </div>
+
+  <div slot="solution">
+
+  ```python title="diagnose_miss.py"
+  """Exercise solution: show where each retriever ranks a question's answer, looking past the top 5.
+
+  Usage: uv run --env-file .env diagnose_miss.py q05
+  """
+
+  import sys
+
+  from evaluate import first_relevant, load_questions
+  from hybrid import hybrid_search
+  from rerank import reranked_search
+  from search import vector_search
+  from store import connect
+
+  DEPTH = 30  # look much deeper than the top 5, to see how far off a miss is
+
+  question = next(q for q in load_questions() if q["id"] == sys.argv[1])
+  print(f"{question['question']!r}\nanswer: {question['evidence']!r} ({question['doc']})\n")
+  with connect() as conn:
+      for name, retriever in (
+          ("vector", vector_search),
+          ("hybrid", hybrid_search),
+          ("rerank", reranked_search),
+      ):
+          hits = retriever(conn, question["question"], k=DEPTH)
+          rank = first_relevant(hits, question["evidence"])
+          print(f"{name:<7} answer at rank {rank or f'>{DEPTH}'}; top 3: {[h.id for h in hits[:3]]}")
+  ```
+
+  ```sh
+  uv run --env-file .env diagnose_miss.py q05
+  ```
+
+  ```txt wrap=false
+  'Can I swap my toaster for a different colour?'
+  answer: "We don't offer direct exchanges" (returns)
+
+  vector  answer at rank 16; top 3: ['toasters:1', 'spare-parts:4', 'toasters:3']
+  hybrid  answer at rank 16; top 3: ['toasters:2', 'toasters:3', 'toasters:1']
+  rerank  answer at rank 9; top 3: ['toasters:1', 'toasters:0', 'toasters:2']
+  ```
+
+  The product word wins. "Toaster" is the most specific word in the question, so
+  every retriever returns toaster pages, but the answer is a general returns policy
+  that never mentions toasters, swapping, or colours. It's a vocabulary gap in the
+  document more than a retrieval bug. The fix belongs in the document: say what
+  customers ask, in their words.
+
+  ```python title="try_edit.py"
+  """Exercise solution: test a document edit in memory before changing the real help centre.
+
+  Usage: uv run try_edit.py q05 returns "We don't offer direct exchanges." "We don't offer ..."
+  """
+
+  import sys
+  from dataclasses import replace
+
+  from chunking import by_heading
+  from corpus import load_corpus
+  from evaluate import first_relevant, load_questions, mrr, recall_at, run
+  from memory_index import MemoryIndex
+
+  question_id, slug, old, new = sys.argv[1:5]
+  questions = load_questions()
+  question = next(q for q in questions if q["id"] == question_id)
+  docs = load_corpus()
+  edited = [replace(d, body=d.body.replace(old, new)) if d.slug == slug else d for d in docs]
+  if edited == docs:
+      sys.exit(f"{old!r} wasn't found in {slug}")
+
+  for label, corpus in (("before", docs), ("after", edited)):
+      index = MemoryIndex([c for d in corpus for c in by_heading(d)])
+      rank = first_relevant(index.search(question["question"], k=30), question["evidence"])
+      results = run(None, index.retriever, questions)  # and check nothing else got worse
+      print(
+          f"{label:<7} {question_id} at rank {rank}; all questions: R@1 {recall_at(results, 1):.0%}"
+          f"  R@5 {recall_at(results, 5):.0%}  MRR {mrr(results):.2f}"
+      )
+  ```
+
+  ```sh
+  uv run try_edit.py q05 returns "We don't offer direct exchanges." "We don't offer direct exchanges, so you can't swap an item for a different colour, size, or model."
+  ```
+
+  Measured:
+
+  ```txt wrap=false
+  before  q05 at rank 16; all questions: R@1 81%  R@5 99%  MRR 0.88
+  after   q05 at rank 4; all questions: R@1 81%  R@5 100%  MRR 0.88
+  ```
+
+  One sentence moved the answer from 16th to 4th, and nothing else changed. Renaming
+  the "Exchanges" heading alone, tried the same way, only reached 6th. Report gaps like
+  this to the customer's content team: the same edit helps their human readers too.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Measure retrieval on its own, before answers: it's cheap, deterministic, and tells
+  you whether the model was given the passage at all.
+- Label each question with the sentence that answers it, not a chunk ID, so the same
+  labels work across chunkers and indexes.
+- Use recall at the _k_ you send to the model, and MRR for order within it. Precision
+  matters when there are several relevant passages.
+- Compare changes question by question. With a few dozen questions, a few points is
+  often noise: a sign test, or more questions, tells you.
+- Read the misses. Some are retrieval problems, and some are documents that don't use
+  the customers' words.
+</KeyTakeaways>

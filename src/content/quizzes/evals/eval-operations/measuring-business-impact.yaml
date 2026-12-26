@@ -1,0 +1,33 @@
+questions:
+  - prompt: The assistant's drafts pass 94% of your evals. What does that tell the customer about business impact?
+    options:
+      - That handle time will fall by about 94%
+      - That the pilot can be skipped
+      - That impact is proven, since quality and impact always move together
+      - Little on its own; impact has to be measured on real work, against a comparison
+    answer: 3
+    explanation: Evals measure quality on an eval set. Drafts can pass and still go unused, so measure the business outcome in a pilot with a control group.
+  - prompt: Why randomize by ticket rather than compare handle time before and after the pilot?
+    options:
+      - It needs fewer tickets than any other design
+      - Both groups face the same season, product mix and team at the same time, so the difference comes from the assistant
+      - It removes the need for a sample size calculation
+      - Before-and-after comparisons can't be computed with a bootstrap
+    answer: 1
+    explanation: A before-and-after comparison mixes the assistant's effect with everything else that changed. Randomizing tickets, with every agent handling both kinds, cancels those out.
+  - prompt: Handle time fell 30% in week 1 and about 15% in weeks 3 and 4. What should the report lead with?
+    options:
+      - The steady-state effect from weeks 3 and 4, with its interval
+      - The 30% from week 1, since it shows what the assistant can do
+      - The average over all four weeks, without an interval
+      - No number, since the effect changed
+    answer: 0
+    explanation: Early weeks include a novelty effect that fades. The steady-state figure is what the customer will see after rollout, and its interval shows how sure you are.
+  - prompt: First-contact resolution rose 3.7 points with a 95% interval of +0.0 to +7.5, and the sample-size plan said 1,328 tickets per group were needed for 5 points. With 1,200 per group, what's the honest summary?
+    options:
+      - First-contact resolution improved by 3.7 points
+      - The assistant has no effect on first-contact resolution
+      - Inconclusive; the pilot was too small to measure it, and a larger pilot is needed to tell
+      - 'Up to 7.5 points better: quote the top of the interval'
+    answer: 2
+    explanation: An interval touching zero means the data can't rule out no change. Say so, give the reason, and plan a pilot sized for that metric.

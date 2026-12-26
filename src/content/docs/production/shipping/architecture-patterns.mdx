@@ -1,0 +1,792 @@
+---
+title: Architecture patterns
+description: Common architectures for LLM features, built and tested. Synchronous APIs, streaming, durable queues with workers, a single gateway for model calls, and agents behind a service.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 55
+prerequisites:
+  - claude-api/api-essentials/streaming
+  - claude-api/api-essentials/errors-and-rate-limits
+  - foundations/apis-and-integration/retries-rate-limits-and-idempotency
+objectives:
+  - Choose an architecture for an LLM feature
+  - Handle long-running work with queues
+  - Isolate the model behind a service boundary
+tags: [production, architecture, queues, streaming, fastapi]
+lastUpdated: 2026-12-26
+lastVerified: 2026-12-26
+sources:
+  - label: Streaming messages (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/streaming
+  - label: Errors (Claude docs)
+    url: https://platform.claude.com/docs/en/api/errors
+  - label: Rate limits (Claude docs)
+    url: https://platform.claude.com/docs/en/api/rate-limits
+  - label: Claude Managed Agents overview (Claude docs)
+    url: https://platform.claude.com/docs/en/managed-agents/overview
+  - label: Custom responses, StreamingResponse (FastAPI docs)
+    url: https://fastapi.tiangolo.com/advanced/custom-response/
+  - label: Write-ahead logging (SQLite docs)
+    url: https://www.sqlite.org/wal.html
+sidebar:
+  order: 1
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz, Term } from '~/components/mdx';
+
+Most LLM features are built from a few shapes, each suited to a different kind of
+wait. A user waiting for a reply needs the first words quickly. A batch of 6,000
+return forms needs each one to finish once, without losing any when a process
+restarts. An agent that works for ten minutes needs somewhere to run that isn't an
+open HTTP request. This lesson builds the first two for Example Homeware's returns
+service, tests the failure cases that matter, and shows where the other patterns fit.
+
+## Get the code
+
+Every script in this track is in [fde-production.zip](/downloads/fde-production.zip),
+one folder per lesson. It includes a `pyproject.toml` that pins `anthropic`, `fastapi`,
+`uvicorn`, `opentelemetry-sdk`, and `pydantic`, a `uv.lock`, and this `.env.example`:
+
+```sh title=".env.example"
+# Copy to .env and fill in only what you use. Never commit .env.
+# Scripts on your machine find your credentials themselves after `ant auth login`.
+# Containers can't read that sign-in, so the Docker stack in Deployment options needs a key:
+# ANTHROPIC_API_KEY=
+
+# Deployment options: where requests go (anthropic, aws, bedrock, vertex, or foundry)
+# CLAUDE_PLATFORM=anthropic
+# AWS_REGION=
+# ANTHROPIC_AWS_WORKSPACE_ID=
+# BEDROCK_PREFIX=global
+# GOOGLE_CLOUD_PROJECT=
+# GOOGLE_CLOUD_REGION=global
+# ANTHROPIC_FOUNDRY_API_KEY=
+# ANTHROPIC_FOUNDRY_RESOURCE=
+
+# Cost monitoring: an Admin API key, for usage_api.py only. Never give it to the app.
+# ANTHROPIC_ADMIN_KEY=
+```
+
+Set it up once:
+
+```sh
+cd fde-production
+cp .env.example .env
+uv sync
+ant auth login   # or set ANTHROPIC_API_KEY in .env
+cd architecture-patterns
+```
+
+If Claude Code warns that its own `/login` is expiring or has ended, run `/login`
+first, or Claude Code can switch to this sign-in without asking, which sends the
+conversation so far to the Console organization and bills it.
+
+## Four shapes
+
+| Shape | Use it when | The risk to design for |
+| --- | --- | --- |
+| Request and response | The answer is short and the caller waits: classify, extract one field | A slow call holds a connection and a worker |
+| Streaming | A person reads the answer as it's written | The first token, not the last, is what they feel |
+| Queue and workers | Work is long, bulky, or can wait: documents, digests, backfills | Lost jobs, duplicate jobs, jobs that retry forever |
+| Agent behind a service | The model takes many steps with tools | Runaway time and cost, and work that outlives a request |
+
+You'll often use more than one in the same product. The returns service below takes
+uploads into a queue, answers policy questions with a stream, and reports job status
+with plain request and response.
+
+## Request and response, and streaming
+
+A plain call is right when the output is small and the caller can wait a second or
+two. For anything a person reads, stream it. The full answer takes as long either way,
+but with streaming the first words arrive in about a second, and that's what the
+person notices. `/ask` streams over <Term id="sse">server-sent events</Term>:
+
+```python title="architecture-patterns/service.py"
+"""The HTTP service: accept documents into the queue, report job status, stream answers.
+
+uv run --env-file ../.env uvicorn service:app --port 8080
+"""
+
+import json
+from collections.abc import Iterator
+
+import anthropic
+from fastapi import FastAPI, Header, HTTPException
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
+
+from jobs import Queue
+
+app = FastAPI(title="Example Homeware returns")
+queue = Queue()
+client = anthropic.Anthropic()
+
+
+class Document(BaseModel):
+    text: str = Field(max_length=20_000)  # refuse huge uploads before they cost anything
+
+
+class Question(BaseModel):
+    question: str = Field(max_length=2_000)
+
+
+@app.get("/healthz")
+def healthz() -> dict[str, object]:
+    return {"ok": True, "jobs": queue.counts()}
+
+
+@app.post("/documents", status_code=202)
+def submit(doc: Document, idempotency_key: str | None = Header(default=None)) -> dict[str, object]:
+    """Long work goes to the queue. The caller gets a job ID straight away."""
+    job_id = queue.enqueue("extract_return", {"text": doc.text}, key=idempotency_key)
+    return {"job_id": job_id, "status_url": f"/jobs/{job_id}"}
+
+
+@app.get("/jobs/{job_id}")
+def job_status(job_id: int) -> dict[str, object]:
+    job = queue.get(job_id)
+    if job is None:
+        raise HTTPException(404, "no such job")
+    return job
+
+
+@app.post("/ask")
+def ask(q: Question) -> StreamingResponse:
+    """Interactive work streams, so the first words arrive in about a second."""
+
+    def tokens() -> Iterator[str]:
+        with client.messages.stream(
+            model="claude-opus-5-6",
+            max_tokens=1000,
+            system="You answer questions about Example Homeware's returns policy, briefly.",
+            messages=[{"role": "user", "content": q.question}],
+        ) as stream:
+            for text in stream.text_stream:
+                yield f"data: {json.dumps(text)}\n\n"  # JSON keeps newlines inside one event
+        yield "event: done\ndata: \n\n"
+
+    return StreamingResponse(tokens(), media_type="text/event-stream")
+```
+
+Three details are easy to get wrong:
+
+- **One event per chunk, JSON-encoded.** A text chunk can contain a newline, and a raw
+  newline inside an SSE `data:` line breaks the framing. `json.dumps` keeps each chunk
+  on one line, and the browser decodes it with `JSON.parse`.
+- **A final event.** `event: done` tells the client the answer is complete, so it can
+  tell a finished stream from a dropped connection.
+- **Limits before the call.** `Field(max_length=...)` rejects a 5 MB upload with a 422
+  before it costs anything.
+
+Interactive answers use Claude Opus 5.6, the default model. The extraction below uses
+Haiku 5.5 because it's one short, well-defined extraction per document, thousands a
+day, where speed and cost matter more than depth.
+
+## Queues and background jobs
+
+An upload of 6,000 forms shouldn't hold 6,000 HTTP requests open. `POST /documents`
+stores the job and returns `202 Accepted` with a status URL straight away. Workers do
+the model calls in the background. The queue has to survive the failures that
+production delivers every week:
+
+- **The client retries the upload.** The same `Idempotency-Key` returns the existing
+  job instead of creating a second one.
+- **A worker crashes mid-job.** The worker holds a lease on the job. When the lease
+  runs out, another worker takes the job.
+- **A job can never succeed.** After `max_attempts` failures it moves to `dead` for a
+  person to look at. Without that, it retries forever and blocks the queue.
+- **Two workers want the same job.** The claim is a single `UPDATE ... RETURNING`, so
+  only one of them gets it.
+
+```python title="architecture-patterns/jobs.py"
+"""A small durable job queue on SQLite: idempotent enqueue, leases, retries, dead letters.
+
+A worker claims a job for a lease period. If it crashes, the lease runs out and another
+worker takes the job. A job that fails `max_attempts` times goes to the dead state for a
+person to look at, instead of retrying forever.
+"""
+
+import json
+import os
+import sqlite3
+import time
+from dataclasses import dataclass
+from typing import Any
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS jobs (
+    id INTEGER PRIMARY KEY,
+    kind TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    idempotency_key TEXT UNIQUE,
+    status TEXT NOT NULL DEFAULT 'queued',   -- queued, running, done, dead
+    attempts INTEGER NOT NULL DEFAULT 0,
+    max_attempts INTEGER NOT NULL DEFAULT 3,
+    run_after REAL NOT NULL DEFAULT 0,       -- for backoff between attempts
+    lease_until REAL,
+    result TEXT,
+    error TEXT,
+    created REAL NOT NULL
+);
+"""
+
+
+@dataclass
+class Job:
+    id: int
+    kind: str
+    payload: dict[str, Any]
+    attempts: int
+
+
+class Queue:
+    def __init__(self, path: str | None = None) -> None:
+        path = path or os.environ.get("JOBS_DB", "jobs.db")
+        # autocommit mode: each statement is its own transaction, unless we open one
+        self.db = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.executescript(SCHEMA)
+
+    def enqueue(self, kind: str, payload: dict[str, Any], key: str | None = None) -> int:
+        """Add a job. The same idempotency key returns the existing job instead."""
+        row = self.db.execute(
+            "INSERT INTO jobs (kind, payload, idempotency_key, created) VALUES (?, ?, ?, ?)"
+            " ON CONFLICT(idempotency_key) DO NOTHING RETURNING id",
+            (kind, json.dumps(payload), key, time.time()),
+        ).fetchone()
+        if row:
+            return row[0]
+        row = self.db.execute("SELECT id FROM jobs WHERE idempotency_key = ?", (key,)).fetchone()
+        return row[0]
+
+    def claim(self, lease_seconds: float = 60) -> Job | None:
+        """Take the oldest runnable job: queued, or running with an expired lease."""
+        now = time.time()
+        row = self.db.execute(
+            """UPDATE jobs SET status = 'running', attempts = attempts + 1, lease_until = ?
+               WHERE id = (SELECT id FROM jobs
+                           WHERE (status = 'queued' AND run_after <= ?)
+                              OR (status = 'running' AND lease_until < ?)
+                           ORDER BY id LIMIT 1)
+               RETURNING id, kind, payload, attempts""",
+            (now + lease_seconds, now, now),
+        ).fetchone()
+        return Job(row[0], row[1], json.loads(row[2]), row[3]) if row else None
+
+    def complete(self, job_id: int, result: dict[str, Any]) -> None:
+        self.db.execute(
+            "UPDATE jobs SET status = 'done', result = ?, lease_until = NULL WHERE id = ?",
+            (json.dumps(result), job_id),
+        )
+
+    def fail(self, job_id: int, error: str, retry_in: float = 0, permanent: bool = False) -> str:
+        """Record a failure. Retry later, or give up after max_attempts. Returns the status.
+
+        `permanent` is for errors that retrying can't fix, such as a 400.
+        """
+        attempts, max_attempts = self.db.execute(
+            "SELECT attempts, max_attempts FROM jobs WHERE id = ?", (job_id,)
+        ).fetchone()
+        status = "dead" if permanent or attempts >= max_attempts else "queued"
+        self.db.execute(
+            "UPDATE jobs SET status = ?, error = ?, run_after = ?, lease_until = NULL WHERE id = ?",
+            (status, error, time.time() + retry_in, job_id),
+        )
+        return status
+
+    def get(self, job_id: int) -> dict[str, Any] | None:
+        row = self.db.execute(
+            "SELECT id, kind, status, attempts, result, error FROM jobs WHERE id = ?", (job_id,)
+        ).fetchone()
+        if not row:
+            return None
+        return {
+            "id": row[0],
+            "kind": row[1],
+            "status": row[2],
+            "attempts": row[3],
+            "result": json.loads(row[4]) if row[4] else None,
+            "error": row[5],
+        }
+
+    def counts(self) -> dict[str, int]:
+        return dict(self.db.execute("SELECT status, COUNT(*) FROM jobs GROUP BY status").fetchall())
+```
+
+SQLite in WAL mode handles several processes on one machine. When you outgrow it,
+the same design works in Postgres with `SELECT ... FOR UPDATE SKIP LOCKED`, or on a
+managed queue such as SQS or Pub/Sub. Keep the idempotency key, the lease, and the
+dead state, whatever the backend.
+
+The worker separates errors that are worth retrying from errors that aren't:
+
+```python title="architecture-patterns/worker.py"
+"""Worker: claim extraction jobs, call Claude, store the result. Run one or more of these.
+
+uv run --env-file ../.env worker.py            # runs until stopped
+uv run --env-file ../.env worker.py --once     # drains the queue, then exits
+"""
+
+import sys
+import time
+
+import anthropic
+from pydantic import BaseModel, Field
+
+from jobs import Job, Queue
+
+# Worth retrying later: rate limits, overloads and other 5xx, and network failures.
+RETRYABLE = (anthropic.RateLimitError, anthropic.InternalServerError, anthropic.APIConnectionError)
+MODEL = "claude-haiku-5-5"  # one short extraction per document, many documents a day
+
+
+class ReturnRequest(BaseModel):
+    order_number: str | None = Field(description="The order number, or null if absent.")
+    items: list[str] = Field(description="The product names the customer wants to return.")
+    reason: str = Field(description="The customer's reason, in under 15 words.")
+    wants_refund: bool
+
+
+def extract(client: anthropic.Anthropic, text: str) -> ReturnRequest | None:
+    response = client.messages.parse(
+        model=MODEL,
+        max_tokens=1000,
+        messages=[
+            {
+                "role": "user",
+                "content": f"Extract the return request from this form.\n\n<form>\n{text}\n</form>",
+            }
+        ],
+        output_format=ReturnRequest,
+    )
+    return response.parsed_output if response.stop_reason == "end_turn" else None
+
+
+def handle(queue: Queue, client: anthropic.Anthropic, job: Job) -> None:
+    try:
+        result = extract(client, job.payload["text"])
+    except RETRYABLE as exc:
+        # The SDK already retried a few times. Put the job back with a growing delay.
+        status = queue.fail(job.id, type(exc).__name__, retry_in=30 * job.attempts)
+        print(f"job {job.id}: {type(exc).__name__}, {status}")
+        return
+    except anthropic.APIStatusError as exc:  # 400, 401, 403...: retrying won't help
+        status = queue.fail(job.id, f"{exc.status_code} {exc.message}", permanent=True)
+        print(f"job {job.id}: {exc.status_code}, {status}")
+        return
+    if result is None:
+        status = queue.fail(job.id, "no complete answer", retry_in=5)
+        print(f"job {job.id}: no complete answer, {status}")
+        return
+    queue.complete(job.id, result.model_dump())
+    print(f"job {job.id}: done")
+
+
+def main() -> None:
+    queue = Queue()
+    client = anthropic.Anthropic()
+    once = "--once" in sys.argv
+    while True:
+        job = queue.claim(lease_seconds=120)  # longer than the slowest expected call
+        if job:
+            handle(queue, client, job)
+        elif once:
+            break
+        else:
+            time.sleep(1)
+
+
+if __name__ == "__main__":
+    main()
+```
+
+The SDK already retries <Term id="rate-limit">rate limits</Term>, overloads, and
+server errors twice, with backoff. When it gives up, the worker puts the job back
+with a longer delay each time, because a sustained overload needs minutes rather
+than seconds. A 400 means the request itself is wrong, so the worker marks the job
+dead at once instead of spending two more attempts on it. A reply that didn't finish
+(`stop_reason` other than `end_turn`) goes back for one more try.
+
+### Test the guarantees
+
+`test_queue.py` checks each guarantee without calling a model, including four workers
+racing over 400 jobs:
+
+```python title="architecture-patterns/test_queue.py"
+"""Check the queue's guarantees without calling any model. Run: uv run test_queue.py"""
+
+import tempfile
+import threading
+import time
+from collections import Counter
+from pathlib import Path
+
+from jobs import Queue
+
+tmp = Path(tempfile.mkdtemp())
+failures = 0
+
+
+def check(name: str, ok: bool, detail: str = "") -> None:
+    global failures
+    failures += not ok
+    print(f"{'PASS' if ok else 'FAIL'} {name}{': ' + detail if detail else ''}")
+
+
+# 1. The same idempotency key gives the same job, so a client retry doesn't duplicate work.
+q = Queue(str(tmp / "a.db"))
+first = q.enqueue("extract_return", {"text": "form 1"}, key="upload-7f3a")
+again = q.enqueue("extract_return", {"text": "form 1"}, key="upload-7f3a")
+check("retry with the same key", first == again, f"job {first} both times")
+
+# 2. A worker that crashes mid-job: the lease runs out and another worker takes it.
+job = q.claim(lease_seconds=0.2)
+assert job is not None
+check("nothing to claim while leased", q.claim() is None)
+time.sleep(0.3)  # the "crashed" worker never completes
+retaken = q.claim(lease_seconds=60)
+check(
+    "lease expiry hands the job on",
+    retaken is not None and retaken.id == job.id and retaken.attempts == 2,
+    f"attempts {retaken.attempts if retaken else '-'}",
+)
+
+# 3. Repeated failures end in the dead state instead of retrying forever.
+statuses = []
+q2 = Queue(str(tmp / "b.db"))
+q2.enqueue("extract_return", {"text": "unreadable"})
+while (j := q2.claim()) is not None:
+    statuses.append(q2.fail(j.id, "no complete answer"))
+check("three failures, then dead", statuses == ["queued", "queued", "dead"], ", ".join(statuses))
+
+# 4. Four workers on one database never claim the same job twice.
+path = str(tmp / "c.db")
+q3 = Queue(path)
+for i in range(400):
+    q3.enqueue("extract_return", {"text": f"form {i}"})
+claims: list[int] = []
+lock = threading.Lock()
+
+
+def work() -> None:
+    mine = Queue(path)  # each worker has its own connection, like a separate process
+    while (j := mine.claim()) is not None:
+        with lock:
+            claims.append(j.id)
+        mine.complete(j.id, {"ok": True})
+
+
+threads = [threading.Thread(target=work) for _ in range(4)]
+for t in threads:
+    t.start()
+for t in threads:
+    t.join()
+dupes = [k for k, n in Counter(claims).items() if n > 1]
+check(
+    "400 jobs, 4 workers",
+    len(claims) == 400 and not dupes,
+    f"{len(claims)} claims, {len(dupes)} duplicates, {q3.counts()}",
+)
+
+raise SystemExit(1 if failures else 0)
+```
+
+```sh
+uv run test_queue.py
+```
+
+It printed this, the same on five runs in a row:
+
+```txt
+PASS retry with the same key: job 1 both times
+PASS nothing to claim while leased
+PASS lease expiry hands the job on: attempts 2
+PASS three failures, then dead: queued, queued, dead
+PASS 400 jobs, 4 workers: 400 claims, 0 duplicates, {'done': 400}
+```
+
+### Run the service
+
+Start the service in one terminal and a worker in another:
+
+```sh
+uv run --env-file ../.env uvicorn service:app --port 8080
+```
+
+```sh
+uv run --env-file ../.env worker.py
+```
+
+Submit a form twice with the same key, then check on it:
+
+```sh
+curl -s -X POST localhost:8080/documents -H "content-type: application/json" \
+  -H "Idempotency-Key: upload-7f3a" \
+  -d '{"text": "Order SO-104233. Returning the Toaster TS-2: it burns one side. Refund, please."}'
+curl -s localhost:8080/jobs/1
+```
+
+Both POSTs return `{"job_id":1,"status_url":"/jobs/1"}`. Once the worker has printed
+`job 1: done`, the status looks like this:
+
+```json
+{"id": 1, "kind": "extract_return", "status": "done", "attempts": 1,
+ "result": {"order_number": "SO-104233", "items": ["<the toaster>"],
+            "reason": "<a short reason: it burns one side>", "wants_refund": true},
+ "error": null}
+```
+
+The streaming endpoint sends a few events and then `done`:
+
+```sh
+curl -N -X POST localhost:8080/ask -H "content-type: application/json" \
+  -d '{"question": "How long do I have to return a toaster?"}'
+```
+
+```txt
+data: "<the first words of the answer>"
+
+data: "<more words>"
+
+event: done
+data:
+```
+
+<Callout type="note" title="Not run against the API">
+  The service, the queue, and the worker were run end to end against a local mock of
+  the Messages API. The idempotent retry, the 422 on an oversized upload, the job
+  states, and the stream framing are real. The extracted fields and the answer text
+  above are placeholders for what Claude returns.
+</Callout>
+
+### How many workers?
+
+Workers are cheap to run, but each one adds requests per minute against your rate
+limits. `capacity.py` simulates a busy 8-hour day without any API calls. Documents
+arrive at random, and call times vary the way real ones do, with a slow tail:
+
+```python title="architecture-patterns/capacity.py"
+"""How many workers does the queue need? A simulation of one busy day, with no API calls.
+
+Documents arrive at a peak rate; each extraction takes a model call of random length. The
+simulation reports how long documents wait before a worker picks them up.
+  uv run capacity.py [arrivals_per_minute] [median_seconds]
+"""
+
+import heapq
+import random
+import statistics
+import sys
+
+PER_MINUTE = float(sys.argv[1]) if len(sys.argv) > 1 else 12  # peak arrivals
+MEDIAN_S = float(sys.argv[2]) if len(sys.argv) > 2 else 6  # median model call
+HOURS = 8
+rng = random.Random(7)
+
+# Arrivals: a Poisson process. Service times: lognormal, so a few calls are much slower.
+arrivals, t = [], 0.0
+while t < HOURS * 3600:
+    t += rng.expovariate(PER_MINUTE / 60)
+    arrivals.append(t)
+service = [MEDIAN_S * rng.lognormvariate(0, 0.6) for _ in arrivals]
+
+
+def simulate(workers: int) -> tuple[float, float, float]:
+    free_at = [0.0] * workers  # when each worker is next free
+    heapq.heapify(free_at)
+    waits = []
+    busy = 0.0  # seconds of model work
+    for arrive, work in zip(arrivals, service, strict=True):
+        start = max(arrive, heapq.heappop(free_at))
+        waits.append(start - arrive)
+        busy += work
+        heapq.heappush(free_at, start + work)
+    p95 = statistics.quantiles(waits, n=20)[-1]
+    return statistics.median(waits), p95, busy / (workers * HOURS * 3600)
+
+
+print(
+    f"{len(arrivals)} documents over {HOURS} h, {PER_MINUTE:g} a minute, "
+    f"median call {MEDIAN_S:g} s (mean {statistics.mean(service):.1f} s)\n"
+)
+print("workers   median wait   p95 wait   load (work / capacity)")
+for w in range(1, 7):
+    median, p95, util = simulate(w)
+    print(f"{w:>7} {median:>11.0f} s {p95:>9.0f} s {util:>12.0%}")
+```
+
+```sh
+uv run capacity.py
+```
+
+At 12 documents a minute and a 6-second median call, it printed:
+
+```txt wrap=false
+5855 documents over 8 h, 12 a minute, median call 6 s (mean 7.2 s)
+
+workers   median wait   p95 wait   load (work / capacity)
+      1        6774 s     12534 s         146%
+      2           2 s        24 s          73%
+      3           0 s         5 s          49%
+      4           0 s         1 s          37%
+      5           0 s         0 s          29%
+      6           0 s         0 s          24%
+```
+
+One worker can't keep up: the work arriving is 146% of what it can do, so the queue
+grows all day. Two workers keep up, but documents arriving in a burst wait up to 24
+seconds. Three workers bring the p95 wait to 5 seconds. Above about 70% load, waits
+grow quickly, because bursts have nowhere to go. Plan for the peak hour, not the
+daily average, and set the worker count so the peak stays well under that.
+
+## Gateways and service boundaries
+
+Put every model call behind one boundary that you own: a module, or a small internal
+service when several teams call Claude. That boundary is the only place that:
+
+- holds the credentials (browsers and mobile apps never call the API directly)
+- maps a logical model name to the platform's model ID
+  ([Deployment options](/production/shipping/deployment-options/))
+- sets timeouts and retries, and tags each request with its feature and customer for
+  [Cost monitoring](/production/operating/cost-monitoring/)
+- enforces per-customer limits, so one customer's loop can't use your whole
+  <Term id="rate-limit">rate limit</Term>
+- switches to a fallback when the primary fails
+  ([Caching and fallbacks](/production/operating/caching-and-fallbacks/))
+
+Each later lesson in this track adds a piece to that boundary. If everything goes
+through it, a change to retries or logging is made once. If each team calls the SDK
+in its own way, the change has to be made in every one of them.
+
+## Agents behind a service
+
+An agent run can take minutes and dozens of calls. Treat it as a job, not a request:
+
+- Start the run with `202 Accepted` and a run ID, and run it in a worker.
+- Stream progress events (tool started, tool finished, answer) over SSE to whoever is
+  watching. If nobody is watching, the run still finishes.
+- Give each run a budget on calls, time, and cost, as in
+  [The agent loop](/agents/agent-fundamentals/the-agent-loop/). Store the transcript
+  under the run ID, so a run can be inspected or resumed.
+
+If you'd rather not host the loop and the sandbox its tools run in,
+[Claude Managed Agents](https://platform.claude.com/docs/en/managed-agents/overview)
+(beta) runs both for you, and your service creates sessions and reads their events.
+It bills session runtime on top of tokens, and it keeps session history until you
+delete it, so check that against the customer's data rules first.
+
+<Callout type="in-the-field">
+  The first architecture question to ask a customer is "who is waiting, and for how
+  long?" A support agent waiting on a draft needs streaming. An overnight batch of
+  claims needs a queue, idempotency keys, and a dead-letter report someone reads in
+  the morning. Getting this wrong shows up in the demo, as a spinner that never ends
+  or a batch that runs twice.
+</Callout>
+
+<Callout type="interview-angle">
+  For "design a document-processing system", draw the upload returning 202, the
+  queue, the workers, and the status endpoint. Then name the failure handling: the
+  idempotency key for client retries, the lease for crashed workers, the dead state
+  for poison jobs, and the split between retryable errors (429, 5xx) and permanent
+  ones (400). Sizing the workers with arrival rate, call time, and rate limits shows
+  you've run one.
+</Callout>
+
+<Exercise title="Architect a document-processing system" minutes={40}>
+  A customer wants to process 30 return forms a minute at peak, about 7,000 on a busy
+  day.
+
+  1. Run `capacity.py 30 6`. How many workers do you need to keep the p95 wait under
+     10 seconds, and what load is that?
+  2. A bad deploy sent 400s for an hour, and 300 jobs are now dead. Write
+     `requeue_dead(queue, kind=None)`: move dead jobs back to `queued` with their
+     attempts reset, optionally only for one kind, and return how many moved.
+  3. Why reset `attempts`, and why not requeue dead jobs automatically?
+
+  <div slot="hint">
+    The load column is the work arriving divided by what the workers can do. Plan for
+    it to stay well under 100% at the peak. For step 2, one `UPDATE` with a
+    `WHERE status = 'dead'` is enough, and `(? IS NULL OR kind = ?)` handles the
+    optional filter.
+  </div>
+
+  <div slot="solution">
+
+  ```sh
+  uv run capacity.py 30 6
+  ```
+
+  ```txt wrap=false
+  workers   median wait   p95 wait   load (work / capacity)
+        1       37760 s     71697 s         362%
+        2       11686 s     22121 s         181%
+        3        2998 s      5595 s         121%
+        4           7 s        32 s          91%
+        5           0 s         8 s          72%
+        6           0 s         3 s          60%
+  ```
+
+  Five workers: a p95 wait of 8 seconds at 72% load. Four keep up on average, but at
+  91% load bursts wait over half a minute. Check the rate limit too: five workers
+  making 6-second calls is about 50 requests a minute, plus retries.
+
+  ```python title="requeue.py"
+  """Send dead jobs back to the queue once the cause is fixed, optionally for one kind only.
+
+    uv run requeue.py [kind]
+  """
+
+  import sys
+
+  from jobs import Queue
+
+
+  def requeue_dead(queue: Queue, kind: str | None = None) -> int:
+      cursor = queue.db.execute(
+          "UPDATE jobs SET status = 'queued', attempts = 0, error = NULL, run_after = 0"
+          " WHERE status = 'dead' AND (? IS NULL OR kind = ?)",
+          (kind, kind),
+      )
+      return cursor.rowcount
+
+
+  if __name__ == "__main__":
+      q = Queue()
+      print("before:", q.counts())
+      print("requeued:", requeue_dead(q, sys.argv[1] if len(sys.argv) > 1 else None))
+      print("after:", q.counts())
+  ```
+
+  With one dead `extract_return` job and one dead `summarize` job, requeueing
+  `extract_return` printed:
+
+  ```txt
+  before: {'dead': 2}
+  requeued: 1
+  after: {'dead': 1, 'queued': 1}
+  claimed: extract_return attempt 1
+  ```
+
+  Resetting `attempts` gives each job its full retry budget after the fix. Otherwise
+  it would die again on the first failure. Requeueing stays a manual step because a
+  person should confirm the cause is fixed. An automatic requeue of jobs that fail
+  for the same reason is a retry loop with extra steps.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Pick the shape by who is waiting: request and response for short answers, streaming
+  for anything a person reads, a queue for bulk or slow work, a job for agents.
+- Stream with one JSON-encoded SSE event per chunk and a final `done` event.
+- A production queue needs idempotency keys, leases, a retry limit with a dead state,
+  and an atomic claim. Test each one.
+- Retry 429s and 5xx with growing delays; mark 400s dead at once.
+- Size workers for the peak, keep load well under 100%, and count their requests
+  against your rate limits.
+- Route every model call through one boundary that holds keys, model IDs, retries,
+  tagging, and limits.
+</KeyTakeaways>

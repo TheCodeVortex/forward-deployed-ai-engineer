@@ -1,0 +1,33 @@
+questions:
+  - prompt: The model metric (drafts used) improves, but the business metric (first reply within a day) doesn't. What does the metric tree suggest?
+    options:
+      - The business metric is wrong
+      - The model needs more work
+      - Look at the operational level, such as whether saved minutes are clearing the queue or going elsewhere
+      - Stop the pilot
+    answer: 2
+    explanation: Each level explains the one above. If the model works but the outcome doesn't move, the gap is in how the work changed, and the operational metrics show where.
+  - prompt: The baseline is 52.7% with a 95% interval of 51.3% to 54.0%, but weeks range from 37% to 63%. How should the pilot be compared?
+    options:
+      - Against a group of handlers not in the pilot, over the same weeks
+      - Against the 52.7% average
+      - Against the best week
+      - Against the director's estimate
+    answer: 0
+    explanation: The narrow interval reflects volume, not stability. Weekly swings like a storm affect everyone, so a concurrent comparison group cancels them out.
+  - prompt: Overpayments run at 2% of invoices, and the pilot covers 1,600. Halving them would need about 2,316 per group to detect. What do you do?
+    options:
+      - Make overpayments the pilot's main target anyway
+      - Drop overpayments from the criteria
+      - Extend the pilot to two years
+      - Keep overpayments as a guardrail, review each one in the pilot, and measure the rate over months in production
+    answer: 3
+    explanation: Rare events need large samples. A guardrail with case-by-case review protects against harm without pretending the pilot can measure the rate.
+  - prompt: Why is the decision rule the most important line in the success criteria?
+    options:
+      - It's required by procurement
+      - It says in advance what each result means, so the end of the pilot is a decision rather than a negotiation
+      - It sets the price
+      - It names the model
+    answer: 1
+    explanation: Without a rule agreed up front, every result invites an argument about whether it's good enough.

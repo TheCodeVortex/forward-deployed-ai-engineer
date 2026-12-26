@@ -1,0 +1,33 @@
+questions:
+  - prompt: Where do examples help a classifier most?
+    options:
+      - On inputs the zero-shot prompt already gets right
+      - Near the boundaries between categories that compete
+      - In a separate request after the classification
+      - Only when the output must be JSON
+    answer: 1
+    explanation: An example of an easy case adds little. Examples on the line between two labels show the model where that line is, which is hard to describe in words.
+  - prompt: Your few-shot classifier scores 100% on your test set. You then notice that four test tickets also appear as examples. What does this mean?
+    options:
+      - The prompt is excellent; keep it
+      - The examples are too short
+      - The score is inflated, because those cases were answered from the prompt; remove them from the test set or the examples and measure again
+      - You should add more examples to the test set
+    answer: 2
+    explanation: A test case that's also an example measures memory, not the prompt. Keep the example pool and the test set separate.
+  - prompt: All three examples in your prompt are billing tickets. What's the likely effect?
+    options:
+      - Ambiguous tickets drift toward billing
+      - No effect, because the model ignores examples
+      - The model refuses to classify non-billing tickets
+      - Billing accuracy drops
+    answer: 0
+    explanation: Skewed examples pull ambiguous inputs toward the common label. Balance examples across labels.
+  - prompt: A draft-reply prompt includes one detailed example reply. Every reply now opens with the example's first sentence. What should you change?
+    options:
+      - Add a rule that forbids that sentence
+      - Remove all instructions and keep the example
+      - Move the example to the user message
+      - Show two or three different good replies, or describe the qualities you want, and say the examples are illustrative
+    answer: 3
+    explanation: One detailed example becomes a template. Varied examples, or a description of the qualities, show the style without a fixed wording to copy.

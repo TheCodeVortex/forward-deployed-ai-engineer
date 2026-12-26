@@ -1,0 +1,33 @@
+questions:
+  - prompt: How does the Python SDK build a tool's input schema?
+    options:
+      - From a JSON file next to the server
+      - From the function's type hints, with Annotated Field descriptions, patterns, and limits
+      - From the docstring only
+      - The model infers it at runtime
+    answer: 1
+    explanation: Type hints become the schema, Literal becomes an enum, and Field adds descriptions, patterns, and limits. The docstring becomes the tool's description.
+  - prompt: Your stdio server stops working after you add a debug print() in a tool. Why?
+    options:
+      - print() is too slow
+      - Tools can't return strings
+      - The SDK forbids logging
+      - Standard output carries the protocol, so the print corrupts it; log to standard error instead
+    answer: 3
+    explanation: In a stdio server the client reads protocol messages from standard output. Anything else written there breaks the connection.
+  - prompt: What does read_only_hint=True on a tool do?
+    options:
+      - Tells hosts the tool doesn't change anything, so they may approve it without asking; it's a hint, not an enforcement
+      - Prevents the tool's code from writing
+      - Hides the tool from the model
+      - Makes the tool's results cacheable
+    answer: 0
+    explanation: Annotations describe behaviour for the host. A host shouldn't trust them from servers it doesn't trust.
+  - prompt: Which test catches a new parameter someone adds without a description?
+    options:
+      - Calling the tool with valid arguments
+      - Running the server over HTTP
+      - An in-memory client test that lists the tools and checks every parameter in each schema has a description
+      - Opening the Inspector's web interface
+    answer: 2
+    explanation: Checking schemas in CI keeps the model's view of the server clear as other people change it.

@@ -1,0 +1,33 @@
+questions:
+  - prompt: What three parts does a strong resume bullet have?
+    options:
+      - A skill, a tool and a year
+      - A job title, a duty and a team
+      - An action you took, a number that shows scale, and a result
+      - A buzzword, a metric and a link
+    answer: 2
+    explanation: Lead with what you did, show how much or for how many, and say what changed because of it.
+  - prompt: You don't know the exact number for a bullet. What should you do?
+    options:
+      - Estimate honestly and be ready to say how, or leave it out
+      - Pick an impressive round number
+      - Use a percentage, which nobody checks
+      - Remove the bullet
+    answer: 0
+    explanation: A number you can't defend in an interview is worse than none.
+  - prompt: How should you tailor a resume to an FDE posting?
+    options:
+      - Rewrite it from scratch for each posting
+      - Add every keyword in the posting
+      - Send the same resume everywhere
+      - Find the posting's three or four main asks and reorder so your top bullets answer them with evidence
+    answer: 3
+    explanation: Use the posting's words for skills you really have, then make sure the evidence for them comes first.
+  - prompt: The job title says "solutions engineer". Should you consider it?
+    options:
+      - No, only apply to "forward deployed engineer" titles
+      - Read the duties; if it's building with customers, not only demos or internal tools, it may fit
+      - Yes, every customer-facing title is the same job
+      - Only if it pays more
+    answer: 1
+    explanation: Titles vary across companies. Read what the role does.

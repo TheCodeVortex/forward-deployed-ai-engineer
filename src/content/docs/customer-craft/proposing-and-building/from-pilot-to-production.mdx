@@ -1,0 +1,603 @@
+---
+title: From pilot to production
+description: Get from a successful pilot to a production deployment. Why pilots stall, a readiness list with blocking items by owner, approvals started early, and adoption measured per person before a wider rollout.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 50
+prerequisites:
+  - customer-craft/proposing-and-building/demos-and-pocs
+  - production/shipping/feature-flags-and-rollouts
+objectives:
+  - Plan the work between pilot and production
+  - Get security and operational approvals
+  - Manage the change for users
+tags: [customer-craft, pilots, production, change-management]
+lastUpdated: 2026-12-26
+sidebar:
+  order: 3
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz, Term } from '~/components/mdx';
+
+The claims assistant's <Term id="pilot">pilot</Term> passed its decision rule: for
+the six pilot handlers, first replies within a working day beat the 75% target, and
+no guardrail was breached. Dana wants all 24 handlers on it by 15 March. Between those two facts sits most of the work, and
+most of the risk. Many pilots that succeed never reach production, and this lesson is
+about why, and what to do instead.
+
+The code is in the `from-pilot-to-production` folder of
+[fde-customer-craft.zip](/downloads/fde-customer-craft.zip). It needs only the
+standard library.
+
+## Why pilots stall
+
+A pilot proves the idea works with help. Production means it works without you.
+The gap shows up in the same places every time:
+
+- **The FDE is the operations team.** You restarted the sync job, fixed the prompt,
+  and answered every question. None of that is written down.
+- **Approvals start after the pilot.** Security, data protection, and compliance each
+  take weeks, and each was waiting for "the real thing".
+- **Nobody owns it next.** The pilot had a sponsor; production needs an owner for
+  prompt changes, alerts, and costs after you leave.
+- **The pilot users were hand-picked and supported.** Six volunteers with a daily
+  check-in aren't 24 handlers with a queue.
+- **The success was an average.** It looked fine for the team while some users had
+  stopped using the tool.
+
+Plan for all five from the start of the pilot, not the end of it.
+
+## Hardening
+
+List what must be true before everyone uses it, give each item an owner and a due
+date, and mark which ones block the launch. A short file beats a slide: it can be
+checked, and it can gate the launch in CI.
+
+```toml title="from-pilot-to-production/readiness.toml"
+# Production readiness for the claims assistant. One item per thing that must be true
+# before every handler uses it. "blocking" items stop the launch; the others don't.
+target = "Production for all 24 home claims handlers"
+launch = 2027-03-15
+
+[[item]]
+area = "hardening"
+what = "Retry with backoff, and a clear message in the panel when drafting fails"
+owner = "FDE"
+blocking = true
+status = "done"
+due = 2027-02-19
+
+[[item]]
+area = "hardening"
+what = "Load test at 3x the pilot's peak hour"
+owner = "FDE"
+blocking = true
+status = "in progress"
+due = 2027-02-26
+
+[[item]]
+area = "hardening"
+what = "Eval set of 200 runs in CI on every prompt change"
+owner = "FDE"
+blocking = true
+status = "done"
+due = 2027-02-12
+
+[[item]]
+area = "hardening"
+what = "Prompt and model version logged with every draft"
+owner = "FDE"
+blocking = false
+status = "done"
+due = 2027-02-12
+
+[[item]]
+area = "security"
+what = "Security review signed off for production data volumes"
+owner = "Tom (security)"
+blocking = true
+status = "in progress"
+due = 2027-03-05
+
+[[item]]
+area = "security"
+what = "Service account limited to read-only ClaimsHub scopes"
+owner = "Lena (IT)"
+blocking = true
+status = "done"
+due = 2027-02-05
+
+[[item]]
+area = "security"
+what = "Draft logs deleted after 90 days, matching the retention policy"
+owner = "Lena (IT)"
+blocking = true
+status = "not started"
+due = 2027-02-19
+
+[[item]]
+area = "operations"
+what = "Alerts for error rate, latency, and daily cost, sent to IT's on-call"
+owner = "Lena (IT)"
+blocking = true
+status = "not started"
+due = 2027-03-01
+
+[[item]]
+area = "operations"
+what = "Runbook for each alert, tested once by someone who isn't the FDE"
+owner = "Lena (IT)"
+blocking = true
+status = "not started"
+due = 2027-03-19
+
+[[item]]
+area = "operations"
+what = "Named owner for prompt changes after the FDE leaves"
+owner = "Dana Reyes"
+blocking = true
+status = "not started"
+due = 2027-03-05
+
+[[item]]
+area = "operations"
+what = "Monthly cost report to Dana"
+owner = "FDE"
+blocking = false
+status = "done"
+due = 2027-02-12
+
+[[item]]
+area = "people"
+what = "Compliance sign-off on drafted replies to policyholders"
+owner = "Ines (compliance)"
+blocking = true
+status = "done"
+due = 2027-02-12
+
+[[item]]
+area = "people"
+what = "One-hour training for the 18 new handlers, run by pilot handlers"
+owner = "Sam Okafor"
+blocking = true
+status = "not started"
+due = 2027-03-12
+
+[[item]]
+area = "people"
+what = "Feedback button in the panel, reviewed weekly"
+owner = "FDE"
+blocking = false
+status = "in progress"
+due = 2027-03-05
+```
+
+```python title="from-pilot-to-production/readiness.py"
+"""Check a production readiness list: what's open, who owns it, and what's late.
+
+  uv run readiness.py readiness.toml 2027-02-22
+The second argument is today's date, so the check is repeatable. Exits 1 while any
+blocking item is open, so the same file can gate a launch in CI.
+"""
+
+import datetime as dt
+import sys
+import tomllib
+from collections import defaultdict
+
+
+def main(path: str, today: dt.date) -> int:
+    with open(path, "rb") as f:
+        plan = tomllib.load(f)
+    launch: dt.date = plan["launch"]
+    items = plan["item"]
+    open_items = [i for i in items if i["status"] != "done"]
+    blocking = [i for i in open_items if i["blocking"]]
+
+    print(f"{plan['target']}")
+    print(f"launch {launch}, {(launch - today).days} days from {today}\n")
+    print(f"{'area':<12}{'done':>6}{'blocking open':>15}")
+    for area in dict.fromkeys(i["area"] for i in items):
+        mine = [i for i in items if i["area"] == area]
+        done = sum(i["status"] == "done" for i in mine)
+        still = sum(i in blocking for i in mine)
+        print(f"{area:<12}{done:>4}/{len(mine):<2}{still:>14}")
+
+    by_owner: dict[str, list[dict]] = defaultdict(list)
+    for i in blocking:
+        by_owner[i["owner"]].append(i)
+    if by_owner:
+        print("\nblocking items open, by owner:")
+        for owner, mine in sorted(by_owner.items(), key=lambda kv: -len(kv[1])):
+            print(f"  {owner}")
+            for i in sorted(mine, key=lambda i: i["due"]):
+                print(f"    - {i['what']} ({i['status']}, due {i['due']})")
+
+    late = [i for i in open_items if i["due"] < today]
+    if late:
+        print("\noverdue:")
+        for i in late:
+            print(f"  - {i['what']} ({(today - i['due']).days} days late, {i['owner']})")
+    after = [i for i in blocking if i["due"] > launch]
+    if after:
+        print("\nblocking but due after launch:")
+        for i in after:
+            print(f"  - {i['what']} (due {i['due']}, {i['owner']})")
+
+    if blocking:
+        print(f"\nnot ready: {len(blocking)} blocking items open")
+        return 1
+    print("\nready: no blocking items open")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1], dt.date.fromisoformat(sys.argv[2])))
+```
+
+```sh
+uv run readiness.py readiness.toml 2027-02-22
+```
+
+```txt wrap=false
+Production for all 24 home claims handlers
+launch 2027-03-15, 21 days from 2027-02-22
+
+area          done  blocking open
+hardening      3/4              1
+security       1/3              2
+operations     1/4              3
+people         1/3              1
+
+blocking items open, by owner:
+  Lena (IT)
+    - Draft logs deleted after 90 days, matching the retention policy (not started, due 2027-02-19)
+    - Alerts for error rate, latency, and daily cost, sent to IT's on-call (not started, due 2027-03-01)
+    - Runbook for each alert, tested once by someone who isn't the FDE (not started, due 2027-03-19)
+  FDE
+    - Load test at 3x the pilot's peak hour (in progress, due 2027-02-26)
+  Tom (security)
+    - Security review signed off for production data volumes (in progress, due 2027-03-05)
+  Dana Reyes
+    - Named owner for prompt changes after the FDE leaves (not started, due 2027-03-05)
+  Sam Okafor
+    - One-hour training for the 18 new handlers, run by pilot handlers (not started, due 2027-03-12)
+
+overdue:
+  - Draft logs deleted after 90 days, matching the retention policy (3 days late, Lena (IT))
+
+blocking but due after launch:
+  - Runbook for each alert, tested once by someone who isn't the FDE (due 2027-03-19, Lena (IT))
+
+not ready: 7 blocking items open
+```
+
+The output is the agenda for the weekly readiness meeting. Two things stand out:
+Lena owns three of the seven blockers, so ask whether IT has the time before
+assuming it does; and the runbooks are due after the launch, so either the date
+moves or the launch does. Decide that now, not on 14 March.
+
+What usually belongs on the list, with the lessons that cover each:
+
+| Area | Items | See |
+| --- | --- | --- |
+| Hardening | Retries and fallbacks, load, evals in CI, versions logged | [Caching and fallbacks](/production/operating/caching-and-fallbacks/), [CI/CD for AI apps](/production/shipping/ci-cd-for-ai-apps/) |
+| Security | Review, least-privilege access, retention | [Access control](/security/data-and-compliance/access-control/), [Enterprise requirements](/security/data-and-compliance/enterprise-requirements/) |
+| Operations | Alerts, runbooks, an owner, cost reports | [Observability and tracing](/production/operating/observability-and-tracing/), [Incident response](/production/operating/incident-response/), [Cost monitoring](/production/operating/cost-monitoring/) |
+| People | Compliance sign-off, training, feedback | Change management, below |
+
+## Approvals and reviews
+
+Each approval has a reviewer, a list of what they need, and a lead time. Find all
+three in the first week of the pilot, and send what you can early:
+
+| Approval | Reviewer needs | Typical lead time |
+| --- | --- | --- |
+| Security review | Data flow, access scopes, where data is stored and for how long | 2 to 6 weeks |
+| Data protection | What personal data is processed, the lawful basis, retention | 2 to 4 weeks |
+| Compliance | Sample outputs, how a person checks them, the complaints process | 1 to 3 weeks |
+| Change board | Rollout plan, rollback plan, support contacts | 1 to 2 weeks |
+
+The lead times are typical, not rules; ask each reviewer for theirs. Reviews go
+faster when the reviewer has seen the design before it was built: a 30-minute walk
+through the data flow in week one saves a round of questions in week eight. Don't
+argue with a finding. Fix it, or agree in writing what you'll do instead.
+
+## Change management
+
+Production is a change to people's work, and people decide whether it sticks. Four
+habits make the difference:
+
+- **Roll out in waves.** Six more handlers, then the rest two weeks later, using
+  [feature flags](/production/shipping/feature-flags-and-rollouts/) to turn it on per
+  person. Each wave has a go or no-go based on the numbers, and a way back.
+- **Pilot users train the rest.** Handlers trust a colleague's "here's how I use it"
+  more than yours. Make the pilot handlers the go-to people for the next wave.
+- **Make it optional at first.** A handler who can ignore a draft has nothing to
+  fight. Forcing it turns a slow adopter into an opponent.
+- **Measure adoption per person.** The team's average hides the two conversations you
+  most need to have.
+
+The panel logs, for each handler and day, how many drafts were shown and how many
+were used. Here is what four weeks of those logs might look like, generated so there
+is something to read:
+
+```sh
+uv run simulate_usage.py
+```
+
+```python title="from-pilot-to-production/adoption.py"
+"""Show pilot adoption per person, week by week, and flag who to talk to.
+
+  uv run adoption.py usage.csv
+The team's average can look fine while one person has stopped and another never
+started. Those two conversations matter more than the average before a wider rollout.
+"""
+
+import csv
+import datetime as dt
+import sys
+from collections import defaultdict
+
+ACTIVE = 5  # drafts used in a week to count as active
+LOW = 0.30
+
+
+def main(path: str) -> None:
+    shown: dict[tuple[str, int], int] = defaultdict(int)
+    used: dict[tuple[str, int], int] = defaultdict(int)
+    with open(path, encoding="utf-8", newline="") as f:
+        rows = list(csv.DictReader(f))
+    first = min(dt.date.fromisoformat(r["date"]) for r in rows)
+    for r in rows:
+        week = (dt.date.fromisoformat(r["date"]) - first).days // 7 + 1
+        shown[r["handler"], week] += int(r["drafts_shown"])
+        used[r["handler"], week] += int(r["drafts_used"])
+    handlers = sorted({h for h, _ in shown})
+    weeks = sorted({w for _, w in shown})
+
+    def rate(h: str, w: int) -> float:
+        return used[h, w] / shown[h, w]
+
+    print(f"share of drafts used, {len(handlers)} handlers, {len(weeks)} weeks\n")
+    print(f"{'handler':<10}" + "".join(f"{'week ' + str(w):>9}" for w in weeks))
+    for h in handlers:
+        print(f"{h:<10}" + "".join(f"{rate(h, w):>9.0%}" for w in weeks))
+    team = [sum(used[h, w] for h in handlers) / sum(shown[h, w] for h in handlers) for w in weeks]
+    print(f"{'team':<10}" + "".join(f"{t:>9.0%}" for t in team))
+    active = [sum(used[h, w] >= ACTIVE for h in handlers) for w in weeks]
+    print(f"{'active':<10}" + "".join(f"{a:>9}" for a in active))
+
+    print("\nwho to talk to:")
+    for h in handlers:
+        start, end = rate(h, weeks[0]), rate(h, weeks[-1])
+        if all(rate(h, w) < LOW for w in weeks):
+            print(f"  {h}: under {LOW:.0%} every week; ask what gets in the way")
+        elif end < start - 0.20:
+            print(
+                f"  {h}: {start:.0%} in week {weeks[0]}, {end:.0%} in week {weeks[-1]};"
+                " ask what changed"
+            )
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])
+```
+
+```sh
+uv run adoption.py usage.csv
+```
+
+Simulated data:
+
+```txt
+share of drafts used, 6 handlers, 4 weeks
+
+handler      week 1   week 2   week 3   week 4
+Aisha           50%      65%      74%      90%
+Ben             63%      45%       6%       4%
+Carla           56%      62%      68%      81%
+Dev             31%      43%      61%      89%
+Elena           75%      76%      69%      84%
+Femi            26%      26%      20%      26%
+team            51%      53%      51%      64%
+active            6        6        5        5
+
+who to talk to:
+  Ben: 63% in week 1, 4% in week 4; ask what changed
+  Femi: under 30% every week; ask what gets in the way
+```
+
+The decision rule looked at reply times, and they passed. Use per person shows what
+reply times can't. The team went from 51% to 64%, which reads as steady progress.
+Underneath, four
+handlers took to it, one stopped, and one never started. Ben and Femi have different
+problems, and both would spread to the next wave: whatever made Ben stop will happen
+to someone else, and Femi's reason may be shared by others who haven't said it yet.
+Talk to both before the rollout, and don't use the per-person numbers to judge
+anyone. Say so, or nobody will tell you the truth.
+
+<Callout type="in-the-field" title="Start the readiness list on pilot day one">
+Write the readiness list the day the pilot starts, and review it every week. Items
+appear as the pilot finds them: the job you restarted by hand, the flag you added in
+a hurry. By the end of the pilot the list is the production plan, and the approvals
+are already under way.
+</Callout>
+
+<Callout type="interview-angle">
+  For "why do pilots fail to reach production, and what do you do about it?", say:
+  the FDE is quietly doing operations, approvals start too late, nobody owns it next,
+  and success is judged on an average. Keep a readiness list with blocking items and
+  owners from day one, start reviews early, name the owner, roll out in waves, and
+  measure adoption per person.
+</Callout>
+
+<Exercise title="A production readiness plan" minutes={40}>
+Here are your notes from the pilot retro. Add what's missing to `readiness.toml`
+with an owner, a due date, and whether it blocks the launch. Run the check. Then
+write the rollout: who goes when, and what decides each step.
+
+```txt title="pilot_retro.txt"
+Pilot retro, Friday 19 February. The FDE's notes.
+
+- Twice in week 3 the ClaimsHub sync stopped overnight. I restarted it by hand
+  before handlers noticed. Nobody else knows how.
+- We switched payment query drafts off in week 2, with a config flag, after Ben found
+  two wrong payment dates. The flag isn't written down anywhere. The fix, reading the
+  release date from PayHub, isn't built.
+- Tokens per draft went up about 40% when we added the full claim history in week 3.
+  I only noticed because I looked at the bill.
+- The six pilot handlers had a 15-minute check-in with me every morning. The other
+  18 won't.
+- Femi said she types faster than she reads, and the drafts slow her down.
+- Ben said he stopped trusting the drafts after the payment dates, for every type.
+- Ines asked in week 1 for the complaints process to say replies may be drafted with
+  AI help. Nobody took the action.
+```
+
+  <div slot="hint">
+
+  For each note, ask: if this happened with 24 handlers and no FDE, would it stop
+  the launch? Anything only you know how to do is an item. Not every item blocks: the
+  token increase is real, but at about $1,500 a year it's a dashboard item, not a
+  blocker.
+
+  </div>
+
+  <div slot="solution">
+
+  Seven items to add:
+
+  ```toml title="readiness_additions.toml"
+  [[item]]
+  area = "hardening"
+  what = "ClaimsHub sync restarts itself, and alerts IT if it stays down"
+  owner = "FDE"
+  blocking = true
+  status = "not started"
+  due = 2027-03-01
+
+  [[item]]
+  area = "hardening"
+  what = "Every feature flag written down: what it does, who can change it"
+  owner = "FDE"
+  blocking = true
+  status = "not started"
+  due = 2027-02-26
+
+  [[item]]
+  area = "hardening"
+  what = "Payment query drafts read the PayHub release date and pass the eval set"
+  owner = "FDE"
+  blocking = false
+  status = "not started"
+  due = 2027-04-02
+
+  [[item]]
+  area = "operations"
+  what = "Tokens per draft on the cost dashboard, with an alert at +25%"
+  owner = "FDE"
+  blocking = false
+  status = "not started"
+  due = 2027-03-12
+
+  [[item]]
+  area = "people"
+  what = "A pilot handler on each shift as the go-to person for two weeks"
+  owner = "Sam Okafor"
+  blocking = true
+  status = "not started"
+  due = 2027-03-12
+
+  [[item]]
+  area = "people"
+  what = "Complaints process says replies may be drafted with AI help"
+  owner = "Ines (compliance)"
+  blocking = true
+  status = "not started"
+  due = 2027-03-05
+
+  [[item]]
+  area = "people"
+  what = "Talk to Ben about what was fixed, and to Femi about keeping drafts optional"
+  owner = "Sam Okafor"
+  blocking = false
+  status = "not started"
+  due = 2027-02-26
+  ```
+
+  Payment query drafts stay off at launch. That's why the PayHub fix doesn't block,
+  but writing down the flag that keeps them off does.
+
+  ```txt wrap=false
+  Production for all 24 home claims handlers
+  launch 2027-03-15, 21 days from 2027-02-22
+
+  area          done  blocking open
+  hardening      3/7              3
+  security       1/3              2
+  operations     1/5              3
+  people         1/6              3
+
+  blocking items open, by owner:
+    FDE
+      - Load test at 3x the pilot's peak hour (in progress, due 2027-02-26)
+      - Every feature flag written down: what it does, who can change it (not started, due 2027-02-26)
+      - ClaimsHub sync restarts itself, and alerts IT if it stays down (not started, due 2027-03-01)
+    Lena (IT)
+      - Draft logs deleted after 90 days, matching the retention policy (not started, due 2027-02-19)
+      - Alerts for error rate, latency, and daily cost, sent to IT's on-call (not started, due 2027-03-01)
+      - Runbook for each alert, tested once by someone who isn't the FDE (not started, due 2027-03-19)
+    Sam Okafor
+      - One-hour training for the 18 new handlers, run by pilot handlers (not started, due 2027-03-12)
+      - A pilot handler on each shift as the go-to person for two weeks (not started, due 2027-03-12)
+    Tom (security)
+      - Security review signed off for production data volumes (in progress, due 2027-03-05)
+    Dana Reyes
+      - Named owner for prompt changes after the FDE leaves (not started, due 2027-03-05)
+    Ines (compliance)
+      - Complaints process says replies may be drafted with AI help (not started, due 2027-03-05)
+
+  overdue:
+    - Draft logs deleted after 90 days, matching the retention policy (3 days late, Lena (IT))
+
+  blocking but due after launch:
+    - Runbook for each alert, tested once by someone who isn't the FDE (due 2027-03-19, Lena (IT))
+
+  not ready: 11 blocking items open
+  ```
+
+  Eleven blockers in three weeks, one already late and the runbooks due after the
+  launch, put 15 March at risk. Say so to Dana now, with two options: move the
+  launch, or keep it and ask IT to bring the runbooks forward, which means agreeing
+  what Lena stops doing to make room.
+
+  The rollout:
+
+  | Wave | Who | When | Goes ahead if |
+  | --- | --- | --- | --- |
+  | 1 | The 6 pilot handlers, plus 6 more, each paired with a pilot handler | 15 March | No blocking items open for this wave |
+  | 2 | The other 12 | 29 March | Wave 1 first-reply rate holds, no open incidents, most new handlers active |
+  | Later | Payment query drafts, for everyone | After the PayHub fix | It passes the eval set; Ben has seen the results |
+
+  Keep drafts optional for everyone, and say in the training that per-person numbers
+  are for finding problems, not for judging people.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Pilots stall because the FDE quietly runs operations, approvals start late, nobody
+  owns the system next, and success is judged on an average.
+- Keep a readiness list from pilot day one: owner, due date, and whether it blocks.
+  Check it weekly, and let it gate the launch.
+- Find each reviewer, what they need, and their lead time in the first week, and walk
+  them through the design early.
+- Roll out in waves with a go or no-go for each, make pilot users the trainers, and
+  keep the tool optional at first.
+- Measure adoption per person, talk to whoever stopped or never started, and don't
+  use those numbers to judge people.
+</KeyTakeaways>

@@ -1,0 +1,311 @@
+---
+title: The model landscape
+description: The kinds of models available, including frontier, small, open-weight, and specialized, and what each is good for.
+type: lesson
+status: complete
+level: beginner
+estimatedTime: 35
+prerequisites:
+  - llm-fundamentals/how-llms-work/tokens-and-tokenization
+objectives:
+  - Describe the main categories of models and what each costs
+  - Match model categories to common customer tasks
+  - Weigh API models against open-weight models
+  - Find current model information with the Models API
+tags: [llm-fundamentals, models, cost]
+lastUpdated: 2026-12-25
+lastVerified: 2026-12-25
+sources:
+  - label: Models overview
+    url: https://platform.claude.com/docs/en/about-claude/models/overview
+  - label: Pricing
+    url: https://platform.claude.com/docs/en/about-claude/pricing
+  - label: Model deprecations
+    url: https://platform.claude.com/docs/en/about-claude/model-deprecations
+  - label: Models API
+    url: https://platform.claude.com/docs/en/api/models/list
+  - label: Embeddings
+    url: https://platform.claude.com/docs/en/build-with-claude/embeddings
+sidebar:
+  order: 1
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz, Term } from '~/components/mdx';
+
+"Which model should we use?" is one of the first questions a customer asks. The
+honest answer is "it depends on the task, and we'll measure", but you need a map of
+the options before you can measure anything. This lesson gives you that map: the
+categories of models, what each is good for, and how to keep the map current when
+models change every few months.
+
+## Tiers: frontier, mid-tier, and small
+
+Model providers release families of models at several sizes. Larger models are more
+capable and cost more per token; smaller ones are faster and cheaper. Claude's
+current models show the pattern:
+
+| Model | Model id | Price per million tokens (input / output) | Good for |
+| --- | --- | --- | --- |
+| Claude Fable 5.2 | `claude-fable-5-2` | $8 / $40 | The hardest reasoning and long-running agentic work |
+| Claude Opus 5.6 | `claude-opus-5-6` | $4 / $20 | Complex work: long-running agents, coding, analysis |
+| Claude Sonnet 5.6 | `claude-sonnet-5-6` | $2 / $10 | Well-scoped coding, agent, and enterprise work at lower cost |
+| Claude Haiku 5.5 | `claude-haiku-5-5` | $0.10 / $0.50 (prompts up to 100K tokens) | High-volume, latency-sensitive work: classification, extraction, routing |
+
+All four have a 1 million token context window and up to 128,000 output tokens.
+The previous versions, Claude Opus 5.5 and Claude Sonnet 5.5, are still available at
+the same prices. Prices and lineups change; check the pricing page before you quote a
+number to a customer.
+
+Two things are easy to miss:
+
+- **The spread is large.** Haiku 5.5 output costs 1/40th of Opus output. On a
+  feature that handles a million requests a month, the choice of tier can be the
+  difference between a rounding error and a budget line.
+- **Tiers overlap.** A smaller model at higher <Term id="effort" /> sometimes
+  matches a larger model at lower effort, and a larger model at low effort can be
+  cheaper than you'd expect. Tiers are a starting point for measurement, not an
+  answer.
+
+## Where to run them
+
+Claude models are available directly through the Claude API and through cloud
+platforms: Amazon Bedrock, Google Cloud's Vertex AI, and Microsoft Foundry.
+Customers often have a strong preference here, for reasons that have little to do
+with the model:
+
+- **Existing cloud commitments** and billing relationships.
+- **Data residency** and compliance reviews already done for that cloud.
+- **Identity and networking**: using the cloud's own IAM, private networking, and
+  logging.
+
+Model availability, pricing, and features can differ by platform, and new features sometimes
+reach the Claude API first. Check the platform's documentation for the features
+your design depends on.
+
+## Open-weight models
+
+Open-weight models, such as the Llama, Mistral, Qwen, and Gemma families, publish
+their weights, so you can run them on your own hardware or a hosting provider of
+your choice.
+
+| | API models | Open-weight models |
+| --- | --- | --- |
+| Capability | Usually the strongest available | Strong, often behind the frontier on hard tasks |
+| Operations | None: the provider runs it | You run inference, scaling, and upgrades |
+| Cost | Per token | Hardware or hosting, paid whether or not it's busy |
+| Data | Sent to the provider, under their terms | Stays wherever you run it |
+| Customization | Prompts, tools, and retrieval | Also <Term id="fine-tuning" /> the weights |
+
+Customers usually ask about open-weight models for one of three reasons: data can't
+leave their environment, they expect very high volume, or they want to avoid vendor
+lock-in. Take each seriously, and price it fully. Self-hosting needs GPUs, an
+inference stack, monitoring, and people to run them, and those costs often exceed
+the API bill at moderate volumes. A cloud platform that runs the model inside the
+customer's existing cloud account often answers the data concern.
+
+<Callout type="in-the-field">
+  When a customer says "we need to self-host," ask what's driving it. "Our data can't
+  leave our cloud" might be solved by a cloud platform in their region. "Legal
+  hasn't approved any provider" is a procurement problem, not a model problem. Only
+  "we need to run fully offline" truly requires open weights.
+</Callout>
+
+## Embedding and specialized models
+
+Not every task needs a model that writes text:
+
+- **Embedding models** turn text into vectors for search and retrieval. Claude
+  models don't produce embeddings; you use a separate provider. Anthropic's
+  embeddings guide covers choosing one. [Track 5](/rag/) uses them.
+- **Rerankers** reorder search results by relevance. They're small, fast, and often
+  improve retrieval more than a bigger generation model would.
+- **Speech-to-text and text-to-speech** models handle voice. A voice assistant is
+  usually three models in a row: transcription, an LLM, and speech synthesis.
+- **Classic machine learning** still wins some tasks. If you have thousands of
+  labeled examples and one fixed label set, a small trained classifier may be
+  cheaper and faster than any LLM.
+
+## Keeping up as models change
+
+Models change every few months, and old ones are deprecated and retired. Build for
+that from the start:
+
+- **Use exact model ids** in code, from configuration, so changing a model is one
+  setting rather than a code change.
+- **Read the migration guide before you switch.** New versions usually keep the
+  same request shape, but not always. Claude Opus 5.6, for example, takes the same
+  thinking and effort settings as Opus 5.5, yet requires 30-day data retention
+  unless your organization is eligible for zero data retention, and returns an error
+  for some requests that Opus 5.5 accepts.
+- **Query the Models API** rather than hard-coding what each model supports. It
+  reports each model's context window, output limit, capabilities, and lifecycle
+  status.
+- **Watch the deprecations page.** A `deprecated` model still works for existing
+  users but is headed for retirement; a `retired` model fails every request.
+- **Keep an <Term id="eval-set" />.** When a new model ships, rerun your evaluation on
+  it before you switch. That's how a model upgrade becomes a measured decision
+  instead of a gamble.
+
+This script lists the models your credentials can use:
+
+```python title="list_models.py"
+"""List the models your API key can use, with their limits and main capabilities."""
+
+import anthropic
+
+client = anthropic.Anthropic()
+
+print(f"{'model':<22}{'line':<8}{'context':>10}{'output':>9}  {'images':<7}{'pdf':<5}{'batch'}")
+for model in client.models.list():
+    if model.lifecycle != "active":
+        continue
+    caps = model.capabilities
+    images = "yes" if caps and caps.image_input.supported else "no"
+    pdf = "yes" if caps and caps.pdf_input.supported else "no"
+    batch = "yes" if caps and caps.batch.supported else "no"
+    print(
+        f"{model.id:<22}{model.line or '-':<8}{model.max_input_tokens or 0:>10,}"
+        f"{model.max_tokens or 0:>9,}  {images:<7}{pdf:<5}{batch}"
+    )
+```
+
+```sh
+uv add anthropic
+uv run list_models.py
+```
+
+The output looks something like this, shortened here. Your list depends on your
+account and the date:
+
+```text
+model                 line       context   output  images pdf  batch
+claude-fable-5-2      fable    1,000,000  128,000  yes    yes  yes
+claude-opus-5-6       opus     1,000,000  128,000  yes    yes  yes
+claude-sonnet-5-6     sonnet   1,000,000  128,000  yes    yes  yes
+claude-haiku-5-5      haiku    1,000,000  128,000  yes    yes  yes
+```
+
+`client.models.list()` pages through every model automatically. Each entry's
+`capabilities` field has typed attributes, such as `image_input.supported`, for the
+features the model supports. Authenticate with `ant auth login` or
+`ANTHROPIC_API_KEY`, as in
+[Secrets and configuration](/foundations/data-and-infrastructure/secrets-and-configuration/).
+
+<Callout type="interview-angle">
+  Asked "which model would you pick?", don't name one straight away. Name the
+  constraints that decide it (quality bar, latency, volume, budget, and where the
+  data can go), pick two candidates from different tiers, and say how you'd compare
+  them on the customer's own data. The next lessons cover cost and that comparison.
+</Callout>
+
+<Exercise title="A model map for three use cases" minutes={25}>
+  A customer wants three features:
+
+  1. **Ticket triage**: label 200,000 support tickets a month with a category and
+     priority, within a few seconds each.
+  2. **Contract review**: answer lawyers' questions about long PDF contracts, some
+     over 300 pages, where a wrong answer is costly.
+  3. **Invoice extraction**: pull vendor, date, line items, and totals out of 20,000
+     PDF invoices a month into the finance system, overnight.
+
+  For each feature, write down the hard requirements (context size, input types,
+  structured output, batch), the tier you'd start with, a second candidate to compare
+  it against, and the reason. Then write a script that lists which models meet each
+  feature's hard requirements, using the Models API.
+
+  <div slot="hint">
+    Separate hard requirements, which rule a model out, from preferences, which you
+    measure. Context size and PDF input are hard requirements; "fast enough" is a
+    preference to measure. For the script, `ModelInfo.capabilities` has a
+    `.supported` flag for `pdf_input`, `structured_outputs`, and `batch`.
+  </div>
+
+  <div slot="solution">
+
+  | Feature | Hard requirements | Start with | Compare with | Why |
+  | --- | --- | --- | --- | --- |
+  | Ticket triage | Structured output | Claude Haiku 5.5 | Claude Sonnet 5.6 | High volume and simple labels; cost and speed dominate |
+  | Contract review | PDF input; context for 300+ pages | Claude Opus 5.6 | Claude Fable 5.2 | Mistakes are expensive and volume is low, so quality dominates |
+  | Invoice extraction | PDF input; structured output; batch | Claude Sonnet 5.6 | Claude Haiku 5.5 | Moderate difficulty; overnight runs suit the Batch API at half price |
+
+  Size the contract before you choose. Sent as a PDF, each page costs its extracted
+  text plus an image of the page: the
+  [PDF support](https://platform.claude.com/docs/en/build-with-claude/pdf-support)
+  page estimates 1,500 to 3,000 text tokens per page, plus up to 1,568 for the image.
+  At that rate, a 300-page contract can use most of a 1 million token window, or
+  more. So the script asks for at least 500,000 tokens of context, and the design
+  should send only what each question needs: the relevant sections, or extracted
+  text, retrieved as in [Track 5](/rag/). Measure real contracts with
+  [token counting](/llm-fundamentals/how-llms-work/tokens-and-tokenization/).
+
+  ```python title="candidates.py"
+  """Find the active models that meet a use case's hard requirements."""
+
+  from dataclasses import dataclass
+
+  import anthropic
+  from anthropic.types import ModelInfo
+
+  client = anthropic.Anthropic()
+
+
+  @dataclass
+  class Requirements:
+      min_context: int = 0
+      pdf_input: bool = False
+      structured_outputs: bool = False
+      batch: bool = False
+
+
+  def meets(model: ModelInfo, needs: Requirements) -> bool:
+      caps = model.capabilities
+      if model.lifecycle != "active" or caps is None:
+          return False
+      return (
+          (model.max_input_tokens or 0) >= needs.min_context
+          and (caps.pdf_input.supported or not needs.pdf_input)
+          and (caps.structured_outputs.supported or not needs.structured_outputs)
+          and (caps.batch.supported or not needs.batch)
+      )
+
+
+  USE_CASES = {
+      "ticket triage": Requirements(structured_outputs=True, batch=True),
+      "contract review": Requirements(min_context=500_000, pdf_input=True),
+      "invoice extraction": Requirements(pdf_input=True, structured_outputs=True),
+  }
+
+  models = list(client.models.list())
+  for name, needs in USE_CASES.items():
+      fits = [m.id for m in models if meets(m, needs)]
+      print(f"{name}: {', '.join(fits) or 'no model meets every requirement'}")
+  ```
+
+  ```sh
+  uv run candidates.py
+  ```
+
+  Today every current Claude model meets all three sets of requirements, so the
+  script lists all of them for each feature. That's useful in itself: capability
+  doesn't decide this choice, so quality, cost, and latency on real data do. The
+  script earns its keep when requirements tighten, such as a larger context, or
+  when you include older models a customer already uses.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Models come in tiers. Larger ones are more capable; smaller ones are much cheaper
+  and faster. Claude Haiku 5.5 output costs 1/40th of Claude Opus output.
+- Claude models run on the Claude API, Amazon Bedrock, Vertex AI, and Microsoft
+  Foundry. Customers often choose the platform for reasons of cloud,
+  compliance, and billing.
+- Open-weight models give control over data and weights at the cost of running
+  them. Find out what's really driving a self-hosting request.
+- Embeddings, rerankers, speech, and classic classifiers are separate tools for
+  separate jobs.
+- Keep model ids in configuration, query the Models API, watch deprecations, and
+  rerun your eval set before switching models.
+</KeyTakeaways>

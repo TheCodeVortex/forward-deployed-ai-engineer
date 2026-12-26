@@ -1,0 +1,33 @@
+questions:
+  - prompt: An email says "my last order" with no order number, and the output says SO-104233. Which check catches it without a gold label?
+    options:
+      - The schema check
+      - A grounding check that any order number in the output appears in the email
+      - Exact match against the gold order number
+      - A length check
+    answer: 1
+    explanation: Property checks need only the input and the output, so they catch invented values on unlabelled cases and live traffic too.
+  - prompt: The extraction uses structured outputs. Why keep a schema check in the grader?
+    options:
+      - A refusal or a reply cut off at max_tokens won't match the schema, and the grader may later see unconstrained outputs
+      - Structured outputs never match the schema
+      - The schema check makes grading faster
+      - It's required by the API
+    answer: 0
+    explanation: Constrained decoding makes schema failures rare, not impossible. The check is free, so keep it.
+  - prompt: The grader compares items as exact strings, and "toaster TS-4" fails against "TS-4 toaster". What's the fix?
+    options:
+      - Ask the model to copy the gold label's wording
+      - Drop the items check
+      - Compare items by shared words, regardless of order, and score precision and recall
+      - Lowercase both and compare exactly
+    answer: 2
+    explanation: Normalize what doesn't matter, word order and case here, and keep what does, such as the model number.
+  - prompt: Which of these needs a model judge rather than code?
+    options:
+      - Whether the reply mentions the 30-day window
+      - Whether the JSON is valid
+      - Whether the refund amount exceeds the price
+      - Whether the reply handles an angry customer well
+    answer: 3
+    explanation: Tone and helpfulness need judgement. Keep code checks for the facts and forbidden phrases alongside the judge.

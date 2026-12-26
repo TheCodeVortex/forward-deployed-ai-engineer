@@ -1,0 +1,36 @@
+questions:
+  - prompt: A request with a valid token returns 403. What does that usually mean?
+    options:
+      - The token is missing or expired
+      - The token is valid, but it isn't allowed to do this, for example a missing scope
+      - The server is down
+      - The URL is wrong
+    answer: 1
+    explanation: 401 means the server doesn't know who you are. 403 means it does, and the answer is no. Check the token's scopes or the account's permissions.
+
+  - prompt: Which request is NOT safe to retry blindly after a timeout?
+    options:
+      - GET /tickets/42
+      - PUT /tickets/42 with the full ticket
+      - POST /refunds
+      - DELETE /tickets/42
+    answer: 2
+    explanation: POST isn't idempotent. If the first request succeeded but the response was lost, a retry can create a second refund. Use an idempotency key.
+
+  - prompt: Your export loop stops when a page has fewer items than the page size. What's the risk?
+    options:
+      - None, that's the standard stop condition
+      - Some APIs return short or empty pages before the end, so you can miss records
+      - It makes too many requests
+      - It breaks cursor encoding
+    answer: 1
+    explanation: Stop only on an explicit signal, such as no next cursor, no next link, or has_more false.
+
+  - prompt: An integration call fails in your code. What's the best first step?
+    options:
+      - Rewrite the client with a different library
+      - Reproduce the call with curl to see whether the request or credentials are the problem
+      - Add retries
+      - Ask the customer to check their server
+    answer: 1
+    explanation: If curl fails too, the problem is the request, the credentials, or the network, not your code. If curl works, compare its request with yours.

@@ -1,0 +1,76 @@
+---
+/** Every glossary term, alphabetically, each with an anchor for <Term> links. */
+import { getCollection } from 'astro:content';
+
+const terms = (await getCollection('glossary')).sort((a, b) =>
+  a.data.term.localeCompare(b.data.term, 'en', { sensitivity: 'base' }),
+);
+const byId = new Map(terms.map((t) => [t.id, t.data.term]));
+
+const broken = terms.flatMap((t) =>
+  t.data.related.filter((r) => !byId.has(r)).map((r) => `${t.id} → ${r}`),
+);
+if (broken.length > 0) {
+  throw new Error(`Glossary: unknown ids in \`related\`: ${broken.join(', ')}.`);
+}
+---
+
+<dl class="fp-glossary">
+  {terms.map((t) => (
+    <div class="fp-glossary__item" id={t.id}>
+      <dt>
+        <a href={`#${t.id}`}>{t.data.term}</a>
+      </dt>
+      <dd>
+        <p>{t.data.short}</p>
+        {t.data.long && <p>{t.data.long}</p>}
+        {t.data.related.length > 0 && (
+          <p class="fp-glossary__related">
+            Related:{' '}
+            {t.data.related.map((r, i) => (
+              <>
+                {i > 0 && ', '}
+                <a href={`#${r}`}>{byId.get(r) ?? r}</a>
+              </>
+            ))}
+          </p>
+        )}
+      </dd>
+    </div>
+  ))}
+</dl>
+
+<style>
+  .fp-glossary {
+    margin: 1.5rem 0 0;
+  }
+  .fp-glossary__item {
+    padding-block: 1rem;
+    border-top: 1px solid var(--fp-border);
+    scroll-margin-top: calc(var(--sl-nav-height) + 1rem);
+  }
+  .fp-glossary__item:target {
+    border-radius: var(--fp-radius-sm);
+    background: color-mix(in srgb, var(--fp-accent) 8%, transparent);
+    box-shadow: 0 0 0 0.5rem color-mix(in srgb, var(--fp-accent) 8%, transparent);
+  }
+  dt a {
+    color: var(--fp-text-strong);
+    font-weight: 650;
+    font-size: var(--fp-text-lg);
+    text-decoration: none;
+  }
+  dd {
+    margin: 0.375rem 0 0;
+  }
+  dd p {
+    margin: 0;
+  }
+  dd p + p {
+    margin-top: 0.5rem;
+  }
+  .fp-glossary__related {
+    color: var(--fp-text-muted);
+    font-size: var(--fp-text-sm);
+  }
+</style>

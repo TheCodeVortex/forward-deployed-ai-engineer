@@ -1,0 +1,44 @@
+---
+/**
+ * A progress bar for a set of lessons (a module, a track, or the whole curriculum).
+ * Rendered at 0 on the server; src/scripts/progress-dom.ts fills it from localStorage.
+ * Put it inside a `[data-fp-meter]` element (see Meter.astro), or pass `lessons`
+ * to make it its own meter.
+ */
+import type { LessonRef } from '~/lib/curriculum';
+
+interface Props {
+  /** Accessible name, e.g. "API essentials progress". */
+  label: string;
+  total: number;
+  /** When set, the bar is a meter of its own. */
+  lessons?: LessonRef[];
+  available?: number;
+  size?: 'sm' | 'md';
+  class?: string;
+}
+
+const { label, total, lessons, available, size = 'md', class: className } = Astro.props;
+const meterAttrs = lessons
+  ? {
+      'data-fp-meter': '',
+      'data-fp-lessons': lessons.map((l) => l.id).join(' '),
+      'data-fp-total': String(total),
+      'data-fp-available': String(available ?? lessons.length),
+      'data-fp-state': (available ?? lessons.length) > 0 ? 'todo' : 'soon',
+    }
+  : {};
+---
+
+<div
+  class:list={['fp-bar', `fp-bar--${size}`, className]}
+  role="progressbar"
+  aria-label={label}
+  aria-valuemin="0"
+  aria-valuemax={total}
+  aria-valuenow="0"
+  aria-valuetext={`0 of ${total} lessons complete`}
+  {...meterAttrs}
+>
+  <span class="fp-bar__fill"></span>
+</div>

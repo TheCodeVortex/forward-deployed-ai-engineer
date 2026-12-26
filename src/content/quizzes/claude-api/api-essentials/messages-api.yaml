@@ -1,0 +1,45 @@
+questions:
+  - prompt: Why is reading message.content[0].text a bug?
+    options:
+      - content is a string, not a list
+      - The first block may be a thinking or tool_use block, not text
+      - text is only available when streaming
+      - It's slower than looping
+    answer: 1
+    explanation: content is a list of typed blocks. With thinking on, the first block is often a thinking block, so filter for blocks whose type is "text".
+
+  - prompt: A response has stop_reason "max_tokens". What does that tell you?
+    options:
+      - The model finished normally
+      - The answer was cut off at your ceiling and is incomplete
+      - You were charged for max_tokens, whatever the output
+      - The request was declined
+    answer: 1
+    explanation: The model ran into the max_tokens limit mid-answer. Raise the limit, ask for a shorter answer, or stream long outputs.
+
+  - prompt: How should you add Claude's reply to the conversation history?
+    options:
+      - Append only the text, so the history stays small
+      - Append the full content list exactly as received, thinking blocks included
+      - Replace the previous assistant turn
+      - You don't need to. The API remembers it
+    answer: 1
+    explanation: The API is stateless, and current models check that the history matches what they produced. Appending content unchanged keeps the model's earlier reasoning valid.
+
+  - prompt: You're porting code from another LLM API that sets temperature=0.2. What happens on Claude Opus 5.6?
+    options:
+      - It's ignored
+      - It works the same way
+      - The request fails with a 400. Remove it and use effort to control depth
+      - It sets the effort level
+    answer: 2
+    explanation: Sampling parameters are removed on current Claude models, and sending them returns a 400. Effort controls how much work the model does.
+
+  - prompt: Why set effort explicitly instead of relying on the default?
+    options:
+      - The default is always max
+      - So a change in a model's default never changes your cost or quality without you noticing
+      - Requests without it fail
+      - It makes responses deterministic
+    answer: 1
+    explanation: Defaults can differ between models and change over time. Setting effort in code keeps cost and quality under your control and visible in review.

@@ -1,0 +1,396 @@
+---
+title: Planning and reflection
+description: Make agents plan before they act and check their work as they go, with verification in code where possible, and measure whether each extra step pays for itself.
+type: lesson
+status: complete
+level: advanced
+estimatedTime: 45
+prerequisites:
+  - agents/agent-fundamentals/the-agent-loop
+  - claude-api/tool-use/structured-outputs
+objectives:
+  - Prompt agents to plan before acting
+  - Add checks that catch mistakes mid-task
+  - Decide when reflection is worth its cost
+tags: [agents, planning, verification, evaluator-optimizer]
+lastUpdated: 2026-12-26
+lastVerified: 2026-12-26
+sources:
+  - label: Building effective agents (Anthropic engineering)
+    url: https://www.anthropic.com/engineering/building-effective-agents
+  - label: Effective context engineering for AI agents (Anthropic engineering)
+    url: https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents
+  - label: Structured outputs (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/structured-outputs
+  - label: Agent SDK overview (Claude Code docs)
+    url: https://code.claude.com/docs/en/agent-sdk/overview
+sidebar:
+  order: 4
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz, Term } from '~/components/mdx';
+
+Models are good at single steps. Agents fail over many steps: they forget part of the
+request, repeat work, or build on an early mistake until the final answer is
+confidently wrong. Two habits fix most of this, and both come from how people work on
+long tasks: write a plan, and check your work before you build on it. This lesson adds
+both to a refund agent, with the check done in code, and shows how to measure whether
+they're worth what they cost.
+
+## Why agents lose track
+
+- **The request gets buried.** After ten tool results, the customer's original message
+  is a small part of a long context. Details in it, like "and the kettle doesn't work
+  either", get dropped.
+- **Early mistakes compound.** A wrong order number in step two makes every later step
+  wrong, and nothing in the loop notices.
+- **There's no definition of done.** Without one, the agent stops when the last tool
+  result looks like an answer, not when the task is complete.
+- **Long tasks outlast the context.** Work that runs for hours needs its state written
+  somewhere outside the conversation, or it's lost when the history is compacted.
+
+## Plans and to-do lists
+
+A plan is a list of steps the model writes before it acts. It helps in three ways: the
+model reads its whole request once more to write it, the steps give you a definition of
+done, and a reviewer can follow the reasoning afterwards.
+
+Ways to get one, from lightest to heaviest:
+
+- **Ask for it in the output.** The refund agent below has a `plan` field in its typed
+  output, filled before the refund lines. Cheap, and visible in logs.
+- **Ask for it first, then act.** "Before calling any tools, list the steps you'll
+  take." Useful when the steps involve tools, so you can check the plan before
+  anything runs.
+- **Keep a to-do list as a tool.** The Claude Agent SDK has a built-in `TodoWrite` tool
+  the agent updates as it works, and its messages show you the list. On the Messages
+  API, a `notes_write` tool that saves to a file does the same.
+- **Keep notes outside the context.** For long work, Anthropic's context engineering
+  guide recommends structured notes the agent writes and rereads, such as a progress
+  file, so state survives compaction.
+
+## Self-checks and verification
+
+Asking a model to "double-check your work" helps a little. Checking the work in code
+helps a lot, wherever the rules are facts code can test: totals add up, items exist,
+dates fall inside a window, amounts are within a limit. That's the
+evaluator-optimizer pattern from [Workflows vs agents](/agents/agent-fundamentals/workflows-vs-agents/)
+with code as the evaluator.
+
+The refund agent plans, proposes a typed refund, and has every proposal checked by
+code. Mistakes go back to the model once, as specific feedback; after that a person
+decides.
+
+```python title="planning-and-reflection/verified_refund.py"
+"""Plan, propose, verify: Claude proposes a refund, code checks it, and mistakes go back once.
+
+The check is code, not a second model: totals, item names, and policy limits are facts
+code can verify exactly and for free.
+"""
+
+import json
+from datetime import date
+
+import anthropic
+from anthropic.types import MessageParam
+from pydantic import BaseModel
+
+MODEL = "claude-opus-5-6"
+MAX_ATTEMPTS = 2  # one proposal plus one correction; after that a person decides
+AUTO_LIMIT_GBP = 150.00
+
+ORDER = {
+    "order_number": "SO-104233",
+    "delivered": "2026-12-10",
+    "items": [
+        {"name": "Kettle KT-200", "price_gbp": 39.99},
+        {"name": "Toaster TS-4", "price_gbp": 54.00},
+        {"name": "Mug set", "price_gbp": 18.50},
+    ],
+    "delivery_charge_gbp": 4.95,
+}
+
+
+class RefundLine(BaseModel):
+    item: str
+    amount_gbp: float
+
+
+class RefundProposal(BaseModel):
+    plan: list[str]  # the steps Claude took, so a reviewer can follow the reasoning
+    lines: list[RefundLine]
+    total_gbp: float
+
+
+def check_refund(order: dict, proposal: RefundProposal, today: date) -> list[str]:
+    """Return every problem found; an empty list means the proposal passes."""
+    prices = {item["name"]: item["price_gbp"] for item in order["items"]}
+    problems = []
+    for line in proposal.lines:
+        if line.item not in prices:
+            problems.append(f"'{line.item}' isn't on order {order['order_number']}")
+        elif line.amount_gbp > prices[line.item]:
+            problems.append(
+                f"{line.item}: refund {line.amount_gbp:.2f} is more than the "
+                f"price paid, {prices[line.item]:.2f}"
+            )
+    if abs(sum(line.amount_gbp for line in proposal.lines) - proposal.total_gbp) > 0.005:
+        problems.append("total_gbp doesn't equal the sum of the lines")
+    if (today - date.fromisoformat(order["delivered"])).days > 30:
+        problems.append("delivered more than 30 days ago: outside the returns window")
+    if proposal.total_gbp > AUTO_LIMIT_GBP:
+        problems.append(f"total is over £{AUTO_LIMIT_GBP:.0f}: needs a team lead")
+    return problems
+
+
+def propose_refund(client: anthropic.Anthropic, complaint: str, today: date) -> RefundProposal:
+    messages: list[MessageParam] = [
+        {
+            "role": "user",
+            "content": f"<order>{json.dumps(ORDER)}</order>\n<complaint>{complaint}</complaint>\n"
+            "Plan first: list which items the complaint is about and what each should get back. "
+            "Then propose the refund. Damaged or faulty items get their full price back.",
+        }
+    ]
+    problems: list[str] = []
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        response = client.messages.parse(
+            model=MODEL, max_tokens=4000, messages=messages, output_format=RefundProposal
+        )
+        proposal = response.parsed_output
+        if proposal is None:
+            raise RuntimeError(f"No proposal: stop_reason={response.stop_reason}")
+        problems = check_refund(ORDER, proposal, today)
+        print(f"attempt {attempt}: total £{proposal.total_gbp:.2f}, {len(problems)} problems")
+        if not problems:
+            return proposal
+        # Feed the exact problems back. Specific feedback fixes more than "check your work".
+        messages.append({"role": "assistant", "content": response.content})
+        messages.append(
+            {
+                "role": "user",
+                "content": "Your proposal failed these checks:\n- "
+                + "\n- ".join(problems)
+                + "\nFix them and propose again.",
+            }
+        )
+    raise RuntimeError(f"Still failing after {MAX_ATTEMPTS} attempts: {problems}")
+
+
+if __name__ == "__main__":
+    try:
+        result = propose_refund(
+            anthropic.Anthropic(),
+            "The toaster arrived with a cracked case and the kettle doesn't switch on.",
+            date(2026, 12, 26),
+        )
+        print(result.model_dump_json(indent=2))
+    except RuntimeError as exc:
+        print(f"escalate to a person: {exc}")
+```
+
+- **Planning is part of the output.** `plan` comes first in `RefundProposal`, so the
+  model writes its steps before it writes amounts.
+- **The checker is code.** `check_refund` returns every problem: an item not on the
+  order, an amount over the price paid, a total that doesn't add up, a delivery outside
+  the 30-day window, or a total over the £150 limit.
+- **Feedback is specific.** The exact problems go back: "Mug set: refund 25.00 is more
+  than the price paid, 18.50", not "check your work". Specific feedback is what makes
+  the second attempt better than the first.
+- **Attempts are capped.** `MAX_ATTEMPTS = 2`. A proposal that still fails isn't
+  retried forever; it escalates to a person, with the problems listed.
+
+The checker is tested on its own, with proposals that should pass and fail:
+
+```python title="planning-and-reflection/test_check.py"
+"""Test the verifier on known-good and known-bad proposals, without the API: python test_check.py"""
+
+from datetime import date
+
+from verified_refund import ORDER, RefundLine, RefundProposal, check_refund
+
+TODAY = date(2026, 12, 26)
+
+
+def proposal(lines: list[tuple[str, float]], total: float) -> RefundProposal:
+    return RefundProposal(
+        plan=[], lines=[RefundLine(item=i, amount_gbp=a) for i, a in lines], total_gbp=total
+    )
+
+
+CASES = {
+    "correct": (proposal([("Toaster TS-4", 54.00), ("Kettle KT-200", 39.99)], 93.99), 0),
+    "wrong total": (proposal([("Toaster TS-4", 54.00), ("Kettle KT-200", 39.99)], 94.99), 1),
+    "invented item": (proposal([("Toaster TS-5", 54.00)], 54.00), 1),
+    "over the price": (proposal([("Mug set", 25.00)], 25.00), 1),
+}
+
+failures = 0
+for name, (case, expected) in CASES.items():
+    problems = check_refund(ORDER, case, TODAY)
+    ok = len(problems) == expected
+    failures += not ok
+    print(f"{'PASS' if ok else 'FAIL'} {name}: {problems or 'no problems'}")
+
+late = check_refund(ORDER, CASES["correct"][0], date(2027, 1, 20))
+print(f"{'PASS' if len(late) == 1 else 'FAIL'} late: {late}")
+raise SystemExit(failures + (len(late) != 1))
+```
+
+```sh
+uv run test_check.py
+```
+
+It printed, and exited with code 0:
+
+```txt wrap=false
+PASS correct: no problems
+PASS wrong total: ["total_gbp doesn't equal the sum of the lines"]
+PASS invented item: ["'Toaster TS-5' isn't on order SO-104233"]
+PASS over the price: ['Mug set: refund 25.00 is more than the price paid, 18.50']
+PASS late: ['delivered more than 30 days ago: outside the returns window']
+```
+
+Test the checker before you trust it: a checker that passes everything makes the agent
+look perfect.
+
+Then run the agent:
+
+```sh
+uv run --env-file ../.env verified_refund.py
+```
+
+Expect output of this shape:
+
+```txt
+attempt 1: total £93.99, 0 problems
+{
+  "plan": ["<the toaster has a cracked case: damaged, full refund>", "<the kettle doesn't switch on: faulty, full refund>"],
+  "lines": [{"item": "Toaster TS-4", "amount_gbp": 54.0}, {"item": "Kettle KT-200", "amount_gbp": 39.99}],
+  "total_gbp": 93.99
+}
+```
+
+<Callout type="note" title="Not run against the API">
+  `verified_refund.py` was type-checked and run against a local mock of the Messages
+  API. The mock's placeholder proposals failed the checks twice, and the script
+  escalated as designed (`escalate to a person: Still failing after 2 attempts`). The
+  output above is the shape a correct proposal produces.
+</Callout>
+
+### When a model has to check
+
+Some checks need judgement: is the reply polite, does the summary leave out anything
+important? Then the evaluator is a second model call with a rubric, as in
+[LLM-as-judge](/evals/eval-foundations/llm-as-judge/). Give it the criteria, ask for
+reasoning before the verdict, and return its specific complaints to the writer, as the
+code checker does. Prefer a different prompt, and often a different model, from the
+writer's: a model asked to grade its own reasoning tends to agree with it.
+
+## Costs of extra steps
+
+Every plan, check, and retry costs tokens and time. Measure, on a set of real cases:
+
+| Measure | What it tells you |
+| --- | --- |
+| First-attempt pass rate | How often the check finds nothing. Near 100%, the retry rarely runs and costs little. |
+| Second-attempt fix rate | Of the first attempts that failed, how many the feedback fixed. Low means the feedback isn't specific enough, or the task is too hard for the model. |
+| Escalation rate | How often a person has to decide. This is the number the customer will ask about. |
+| Cost and latency per case | Mean and worst case, with and without the plan and the check. |
+
+Decide by comparing what a caught mistake is worth with what catching it costs. A code
+check is close to free, so keep it on everything. A second model call to review every
+reply doubles the cost, which is worth it for refunds and legal text and rarely for
+"where's my order?". One retry usually catches most of what retries can fix; a third
+attempt rarely changes the result, and adds latency to the cases that are already
+failing.
+
+<Callout type="in-the-field">
+  Show the customer the checker's rules as a list, in their words: "never refund more
+  than was paid", "nothing outside 30 days without a team lead". They'll correct some
+  and add others you didn't know about. Those rules are the most valuable part of the
+  agent, and they're testable.
+</Callout>
+
+<Callout type="interview-angle">
+  Asked how to make an agent more reliable, separate planning from verification. Say
+  that checks in code beat self-critique wherever the rules are facts, that feedback
+  must be specific, and that retries are capped with escalation to a person. Then say
+  how you'd measure it: first-attempt pass rate, fix rate, escalation rate, and cost
+  per case.
+</Callout>
+
+<Exercise title="Add verification to an agent" minutes={35}>
+  Example Homeware refunds the £4.95 delivery charge only when every item on the order
+  is refunded.
+
+  1. Add the rule to `check_refund`, so a proposal can include a "Delivery charge" line
+     only when every item is refunded too.
+  2. Add a test case for each side of the rule to `test_check.py`, and run it.
+  3. Write five complaints, run the agent on each, and record the first-attempt pass
+     rate, the fix rate, and escalations.
+
+  <div slot="hint">
+    "Delivery charge" isn't in `order["items"]`, so the existing check would call it an
+    item that isn't on the order. Add it to `prices` first, then compare the set of
+    refunded items with the set of items on the order.
+  </div>
+
+  <div slot="solution">
+
+  In `check_refund`, after `prices` is built:
+
+  ```python
+  prices["Delivery charge"] = order["delivery_charge_gbp"]
+  ```
+
+  and before the total check:
+
+  ```python
+  refunded = {line.item for line in proposal.lines}
+  if "Delivery charge" in refunded and not refunded >= {i["name"] for i in order["items"]}:
+      problems.append("the delivery charge is refunded only when every item is")
+  ```
+
+  In `test_check.py`, add two entries to `CASES`:
+
+  ```python
+  "delivery, part order": (proposal([("Toaster TS-4", 54.00), ("Delivery charge", 4.95)], 58.95), 1),
+  "delivery, whole order": (
+      proposal(
+          [("Kettle KT-200", 39.99), ("Toaster TS-4", 54.00), ("Mug set", 18.50), ("Delivery charge", 4.95)],
+          117.44,
+      ),
+      0,
+  ),
+  ```
+
+  With those changes the test printed, among the other lines:
+
+  ```txt
+  PASS delivery, part order: ['the delivery charge is refunded only when every item is']
+  PASS delivery, whole order: no problems
+  ```
+
+  For step 3, include complaints that tempt the rule: "the toaster is broken, and I
+  want my delivery charge back too" should get a toaster refund and an explanation, not
+  £4.95. Tell the model the rule in the prompt as well. The check catches mistakes; the
+  prompt prevents them, and a rule the model doesn't know about will fail the first
+  attempt every time, which shows up as a low first-attempt pass rate.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Agents lose track over long tasks: requests get buried, early mistakes compound, and
+  nothing defines done.
+- Ask for a plan before action: in the output, as a first step, or as a to-do list
+  tool, and keep notes outside the context for long work.
+- Verify in code wherever the rules are facts. Return specific problems, cap attempts,
+  and escalate to a person.
+- Use a separate model as the checker only where judgement is needed.
+- Measure first-attempt pass rate, fix rate, escalations, and cost per case to decide
+  whether each step is worth it.
+</KeyTakeaways>

@@ -1,0 +1,33 @@
+questions:
+  - prompt: What does a subagent see when the orchestrator calls it?
+    options:
+      - The orchestrator's whole conversation, including the user's question
+      - Its own prompt, the task the orchestrator wrote, and its own tools
+      - Every file the orchestrator has read
+      - Nothing; it works from its description alone
+    answer: 1
+    explanation: Subagents get a fresh context. If the task text leaves out something they need, such as the order value, they can't answer the real question.
+  - prompt: Why run the doc-searchers on Claude Haiku 5.5 and the orchestrator on Claude Opus 5.6?
+    options:
+      - Haiku can't use the Agent tool
+      - Subagents must use a different model from the orchestrator
+      - Searching and quoting is narrow work done many times per question, so the cheapest model that does it well saves the most; planning and writing need the stronger model
+      - Haiku has a larger context window
+    answer: 2
+    explanation: Per-subagent models let you spend where it matters. Measure each subagent's quality before moving it to a smaller model.
+  - prompt: Every question your team gets is split into the same three searches. What should you do?
+    options:
+      - Write it as a workflow that runs the three searches in parallel in code, then combines them
+      - Add more subagents
+      - Give the orchestrator a bigger model
+      - Allow deeper nesting
+    answer: 0
+    explanation: When the split is always the same, a model deciding it adds cost and variation. A parallel workflow does the same thing for less.
+  - prompt: How should you decide whether a multi-agent design is worth it?
+    options:
+      - Count the number of agents
+      - Ask the model which design it prefers
+      - Use it whenever questions are long
+      - Run it and a single agent with the same tools on the same questions, and compare quality, cost, and latency
+    answer: 3
+    explanation: Multi-agent designs multiply tokens and add coordination. Only a measured gain over a single-agent baseline justifies them.

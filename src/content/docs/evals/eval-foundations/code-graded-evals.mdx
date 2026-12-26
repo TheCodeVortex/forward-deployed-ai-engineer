@@ -1,0 +1,394 @@
+---
+title: Code-graded evals
+description: Grade structured outputs in code with schema checks, normalized exact matches, and property checks that catch invented values, and know where code grading stops.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 45
+prerequisites:
+  - evals/eval-foundations/building-eval-sets
+  - claude-api/tool-use/structured-outputs
+objectives:
+  - Write code graders for structured outputs
+  - Test properties instead of exact strings
+  - Decide what code can and can't grade
+tags: [evals, code-graded, structured-outputs]
+lastUpdated: 2026-12-26
+lastVerified: 2026-12-26
+sources:
+  - label: Define success criteria and build evaluations (Claude docs)
+    url: https://platform.claude.com/docs/en/test-and-evaluate/develop-tests
+  - label: Structured outputs (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/structured-outputs
+  - label: Demystifying evals for AI agents (Anthropic engineering)
+    url: https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents
+  - label: Pricing (Claude docs)
+    url: https://platform.claude.com/docs/en/about-claude/pricing
+sidebar:
+  order: 3
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz, Term } from '~/components/mdx';
+
+Code is the best grader you have, wherever it can do the job: it's free, instant, and
+gives the same verdict every time. The Claude docs put it first for that reason. This
+lesson grades an extraction task, pulling order details out of customer emails, with
+code only: a schema check, exact matches after normalizing, and property checks that
+catch invented values even when you don't know the right answer.
+
+## When code can grade
+
+Code can grade an output when "correct" can be written as a rule:
+
+- **The format**: valid JSON, the right fields, values from the allowed set.
+- **Exact values**: the order number, the issue category, an amount.
+- **Required and forbidden content**: mentions the 30-day window, never says "guaranteed
+  refund".
+- **Properties**: every order number in the output appears in the input; the total
+  equals the sum of the lines; the reply is under 120 words.
+- **Outcomes of actions**: the ticket's status is now `pending`; the refund was not
+  issued.
+
+The task: for each email, extract the order number, the items, the issue, what the
+customer wants, and any amount they state. Twelve emails have gold labels:
+
+```json
+{"id": "x01", "email": "Order SO-104233: the toaster (TS-4) arrived with a cracked case. I'd like a refund please, it was £54.", "gold": {"order_number": "SO-104233", "items": ["TS-4 toaster"], "issue": "damaged", "wants": "refund", "amount_gbp": 54.0}}
+```
+
+The extraction prompt runs on Claude Haiku 5.5, one short call per email, with the
+output typed by [structured outputs](/claude-api/tool-use/structured-outputs/). It saves
+the raw text, not the parsed object, so the grader sees exactly what came back:
+
+```python title="code-graded-evals/extract.py"
+"""Run the extraction prompt over every email and save the raw outputs for grading.
+
+Usage: python extract.py emails.jsonl > outputs.jsonl
+"""
+
+import json
+import sys
+
+import anthropic
+
+from graders import Extraction
+
+MODEL = "claude-haiku-5-5"  # one short call per email; the eval says if it's accurate enough
+PROMPT = """Extract the order details from this customer email.
+- order_number: as written in the email, or null if there isn't one. Never guess one.
+- items: the products the problem is about.
+- wants: what the customer asked for; "unclear" if they didn't say or gave options.
+- amount_gbp: only if the customer states an amount.
+
+<email>{email}</email>"""
+
+client = anthropic.Anthropic()
+for line in open(sys.argv[1], encoding="utf-8"):
+    case = json.loads(line)
+    response = client.messages.parse(
+        model=MODEL,
+        max_tokens=2000,
+        output_format=Extraction,
+        messages=[{"role": "user", "content": PROMPT.format(email=case["email"])}],
+    )
+    # Save the raw text, not the parsed object, so the grader sees exactly what came back.
+    raw = "".join(b.text for b in response.content if b.type == "text")
+    print(json.dumps({"id": case["id"], "raw": raw, "stop_reason": response.stop_reason}))
+```
+
+## Exact match and schema checks
+
+```python title="code-graded-evals/graders.py"
+"""Code graders for the order-email extraction task. Each returns (passed, detail)."""
+
+import json
+import re
+from typing import Literal
+
+from pydantic import BaseModel, ValidationError
+
+
+class Extraction(BaseModel):
+    order_number: str | None
+    items: list[str]
+    issue: Literal["damaged", "faulty", "late", "missing", "wrong_item", "other"]
+    wants: Literal["refund", "replacement", "repair", "information", "unclear"]
+    amount_gbp: float | None
+
+
+def parse(raw: str) -> tuple[Extraction | None, str]:
+    """Schema check: valid JSON that matches the model, or the reason it doesn't."""
+    try:
+        return Extraction.model_validate(json.loads(raw)), "ok"
+    except json.JSONDecodeError as exc:
+        return None, f"not JSON: {exc.msg}"
+    except ValidationError as exc:
+        first = exc.errors()[0]
+        return None, f"{'.'.join(map(str, first['loc']))}: {first['msg']}"
+
+
+def norm_order(value: str | None) -> str | None:
+    return re.sub(r"\s+", "", value).upper() if value else None
+
+
+def tokens(item: str) -> frozenset[str]:
+    return frozenset(re.findall(r"[a-z0-9]+(?:-[a-z0-9]+)*", item.lower()))
+
+
+def items_f1(got: list[str], want: list[str]) -> float:
+    """Match items by shared words, so 'TS-4 toaster' equals 'toaster TS-4'."""
+    if not got and not want:
+        return 1.0
+
+    def same(a: frozenset[str], b: frozenset[str]) -> bool:
+        return len(a & b) / len(a | b) >= 0.5
+
+    got_t, want_t = [tokens(i) for i in got], [tokens(i) for i in want]
+    hits_p = sum(any(same(g, w) for w in want_t) for g in got_t)
+    hits_r = sum(any(same(w, g) for g in got_t) for w in want_t)
+    precision = hits_p / len(got_t) if got_t else 0.0
+    recall = hits_r / len(want_t) if want_t else 0.0
+    return 0.0 if precision + recall == 0 else 2 * precision * recall / (precision + recall)
+
+
+def grade(email: str, gold: dict, raw: str) -> dict[str, tuple[bool, str]]:
+    out, why = parse(raw)
+    if out is None:
+        return {"schema": (False, why)}  # nothing else can be checked
+    got_order = norm_order(out.order_number)
+    amount_ok = (out.amount_gbp is None and gold["amount_gbp"] is None) or (
+        out.amount_gbp is not None
+        and gold["amount_gbp"] is not None
+        and abs(out.amount_gbp - gold["amount_gbp"]) < 0.005
+    )
+    f1 = items_f1(out.items, gold["items"])
+    in_email = got_order is None or got_order in (norm_order(email) or "")
+    return {
+        "schema": (True, "ok"),
+        "order_number": (got_order == norm_order(gold["order_number"]), f"got {got_order}"),
+        # A property check: whatever the model says, the order number must be in the email.
+        "grounded": (in_email, "ok" if in_email else f"{got_order} isn't in the email"),
+        "issue": (out.issue == gold["issue"], f"got {out.issue}"),
+        "wants": (out.wants == gold["wants"], f"got {out.wants}"),
+        "items": (f1 == 1.0, f"F1 {f1:.2f}"),
+        "amount": (amount_ok, f"got {out.amount_gbp}"),
+    }
+```
+
+- **The schema check comes first.** `parse` validates the raw text against the same
+  `Extraction` model the prompt used, and reports why it failed: not JSON, a missing
+  field, a value outside an enum. If it fails, nothing else can be checked, and the
+  case fails.
+- **Normalize before comparing.** `norm_order` removes spaces and uppercases, so
+  `so-104290` matches `SO-104290`. Normalize only what doesn't matter: case and spacing
+  here, never digits.
+- **Compare numbers as numbers**, with a tolerance, not as strings.
+- **Match lists by content, not order.** `items_f1` treats two items as the same when
+  they share at least half their words, so "TS-4 toaster" matches "toaster TS-4", then
+  scores precision and recall. Only an F1 of 1.0 passes.
+
+With structured outputs, the API constrains the response to the schema, so schema
+failures should be rare. Keep the check anyway: a refusal or a response cut off at
+`max_tokens` doesn't match the schema, and the same grader may later grade outputs
+produced without the constraint.
+
+```python title="code-graded-evals/grade.py"
+"""Grade saved extraction outputs against the gold labels.
+
+Usage: python grade.py emails.jsonl outputs.jsonl
+"""
+
+import json
+import sys
+from collections import defaultdict
+
+from graders import grade
+
+cases = {c["id"]: c for c in map(json.loads, open(sys.argv[1], encoding="utf-8"))}
+outputs = [json.loads(line) for line in open(sys.argv[2], encoding="utf-8")]
+
+per_check: dict[str, list[bool]] = defaultdict(list)
+failures, fully_correct = [], 0
+for row in outputs:
+    case = cases[row["id"]]
+    results = grade(case["email"], case["gold"], row["raw"])
+    fully_correct += all(ok for ok, _ in results.values()) and len(results) > 1
+    for check, (ok, detail) in results.items():
+        per_check[check].append(ok)
+        if not ok:
+            failures.append(f"{row['id']} {check}: {detail}")
+
+print(f"{'check':14} {'passed':>8}")
+for check, oks in per_check.items():
+    print(f"{check:14} {sum(oks):>3}/{len(oks):<4}")
+print(f"{'all checks':14} {fully_correct:>3}/{len(outputs)}\n")
+print("\n".join(failures))
+```
+
+<Callout type="note" title="Example outputs, with planted mistakes">
+  `outputs.jsonl` holds hand-written example outputs, not real model responses, with
+  mistakes planted to show what each check catches. Run `extract.py` to grade real
+  ones.
+</Callout>
+
+```sh
+cd code-graded-evals
+uv run grade.py emails.jsonl outputs.jsonl
+```
+
+It printed:
+
+```txt wrap=false
+check            passed
+schema           9/12
+order_number     8/9
+grounded         8/9
+issue            9/9
+wants            8/9
+items            8/9
+amount           9/9
+all checks       6/12
+
+x04 items: F1 0.67
+x06 order_number: got SO-104233
+x06 grounded: SO-104233 isn't in the email
+x07 schema: issue: Input should be 'damaged', 'faulty', 'late', 'missing', 'wrong_item' or 'other'
+x10 schema: not JSON: Expecting ',' delimiter
+x11 schema: amount_gbp: Input should be a valid number, unable to parse string as a number
+x12 wants: got refund
+```
+
+Read the per-check counts, not only the total. Three outputs failed the schema, so only
+nine reached the other checks. "6 of 12 fully correct" hides that most checks pass and
+the failures are of different kinds: an item missed (x04), an order number invented
+(x06), an issue outside the enum (x07, which said "broken"), malformed JSON (x10), an
+amount written as a string, "£93.99" (x11), and a customer who asked for a corrected
+chopping board recorded as wanting a refund (x12).
+
+## Property-based checks
+
+Exact match needs a gold label. A property check needs only the input and the output, so
+it works on cases nobody has labelled, including production traffic:
+
+- **Grounding.** `grounded` checks that any order number in the output appears in the
+  email. In x06 the email says "my last order" with no number, and the output says
+  SO-104233: invented. The exact-match check also caught it, because the gold label is
+  `null`, but the grounding check would catch it on an unlabelled email too.
+- **Consistency**: totals add up, dates are in order, a refund isn't more than the price.
+- **Limits**: length, number of items, allowed characters.
+- **Invariants under change**: the same email with different spacing or a typo in a
+  product name gives the same order number.
+
+Property checks catch whole classes of mistake, invention above all, and they're what
+to run on live traffic, where there are no gold labels.
+
+## Limits of code grading
+
+Code can't tell you whether:
+
+- a reply is polite, clear, or answers what was asked;
+- a paraphrase means the same as the reference ("within a month" for "30 days");
+- an explanation is correct when there are many correct ways to say it;
+- the assistant handled an angry customer well.
+
+For those, use a model judge with a rubric
+([LLM-as-judge](/evals/eval-foundations/llm-as-judge/)), and check it against people.
+Even then, keep every check code can do: a judge for tone, plus code for the facts and
+forbidden phrases, beats a judge for everything.
+
+Also beware checks that are too strict. A grader that demands the exact string "30 days"
+fails "thirty days". Read a sample of failures for every new check: if the output was
+fine and the check failed it, fix the check.
+
+## Cost
+
+Grading in code costs nothing. The extraction run costs 12 short Haiku calls: each
+reads about 150 tokens and writes about 60, so the whole set costs a fraction of a
+cent. That's what makes it practical to rerun on every change.
+
+```sh
+uv run --env-file ../.env extract.py emails.jsonl > real_outputs.jsonl
+uv run grade.py emails.jsonl real_outputs.jsonl
+```
+
+<Callout type="note" title="Not run against the API">
+  `extract.py` was type-checked and run against a local mock of the Messages API, whose
+  outputs all passed the schema check (12 of 12). Real outputs and their scores will
+  differ.
+</Callout>
+
+<Callout type="in-the-field">
+  Show the customer the per-check table, not one accuracy number. "The order number is
+  right 8 times out of 9, and once it was invented" leads to a decision: add the
+  grounding check in production and send those emails to a person. "75% accurate"
+  leads to an argument about what 75% means.
+</Callout>
+
+<Callout type="interview-angle">
+  Asked how you'd evaluate an extraction system, start with code: a schema check,
+  normalized exact matches, order-insensitive list matching, and property checks like
+  grounding that work without labels. Report per check. Then say what code can't grade
+  and that you'd use a calibrated judge only for that.
+</Callout>
+
+<Exercise title="Code graders for an extraction task" minutes={30}>
+  Add a property check for amounts, and prove it catches invention without a gold
+  label.
+
+  1. Add an `amount_grounded` check to `grade`: any amount in the output must appear in
+     the email.
+  2. Run `grade.py` on `outputs.jsonl`. Does anything new fail?
+  3. Write one output for x09, the stock question, that invents an amount of 34.99, save
+     it as `invented.jsonl`, and grade it.
+
+  <div slot="hint">
+    Format the number without trailing zeros with `f"{value:g}"`, so 54.0 becomes "54",
+    and search the email with commas removed, so "£1,200" matches 1200.
+  </div>
+
+  <div slot="solution">
+
+  In `grade`, after the `amount` entry:
+
+  ```python
+  "amount_grounded": (
+      out.amount_gbp is None or f"{out.amount_gbp:g}" in email.replace(",", ""),
+      f"{out.amount_gbp} isn't in the email",
+  ),
+  ```
+
+  On `outputs.jsonl`, it passed 9 of 9: none of the example outputs invents an amount,
+  and the other results didn't change. Then `invented.jsonl`:
+
+  ```json
+  {"id": "x09", "raw": "{\"order_number\": null, \"items\": [\"KT-300 kettle\"], \"issue\": \"other\", \"wants\": \"information\", \"amount_gbp\": 34.99}"}
+  ```
+
+  Grading it printed, after the table:
+
+  ```txt
+  x09 amount: got 34.99
+  x09 amount_grounded: 34.99 isn't in the email
+  ```
+
+  Both caught it here, but only `amount_grounded` would on an email with no gold label.
+  The check has a limit worth knowing: an email that says "half of the £50" makes 25
+  ungroundable, so a correct output fails. Read failures before trusting the check, and
+  decide whether such cases should go to a person anyway.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Grade in code wherever "correct" can be written as a rule: format, exact values,
+  required and forbidden content, properties, and outcomes.
+- Check the schema first, normalize only what doesn't matter, compare numbers as
+  numbers, and match lists regardless of order.
+- Property checks like grounding catch invented values without gold labels, so they
+  also work on live traffic.
+- Report results per check, and read a sample of failures for every new check.
+- Use a model judge only for what code can't grade, and keep the code checks alongside
+  it.
+</KeyTakeaways>

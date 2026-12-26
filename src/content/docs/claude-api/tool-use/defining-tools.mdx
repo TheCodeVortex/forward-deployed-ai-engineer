@@ -1,0 +1,650 @@
+---
+title: Defining tools
+description: Describe your functions to Claude with names, descriptions, and JSON schemas it can use reliably, and use strict mode so every call matches the schema.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 40
+prerequisites:
+  - claude-api/api-essentials/messages-api
+  - foundations/production-python/typing-and-pydantic
+objectives:
+  - Write tool definitions with clear names, descriptions, and schemas
+  - Use strict mode so tool inputs always match the schema
+  - Avoid the definition mistakes that confuse models
+tags: [claude-api, tool-use]
+lastUpdated: 2026-12-25
+lastVerified: 2026-12-25
+sources:
+  - label: Define tools (Claude docs)
+    url: https://platform.claude.com/docs/en/agents-and-tools/tool-use/define-tools
+  - label: Strict tool use (Claude docs)
+    url: https://platform.claude.com/docs/en/agents-and-tools/tool-use/strict-tool-use
+  - label: Structured outputs schema rules (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/structured-outputs/schema-rules
+  - label: How tool use works (Claude docs)
+    url: https://platform.claude.com/docs/en/agents-and-tools/tool-use/how-tool-use-works
+sidebar:
+  order: 1
+---
+
+import {
+  Callout,
+  Exercise,
+  KeyTakeaways,
+  Quiz,
+  TabItem,
+  Tabs,
+  Term,
+} from '~/components/mdx';
+
+<Term id="tool-use">Tool use</Term> is how Claude reaches your systems. You describe
+functions in the request; when Claude decides one would help, it stops and asks you to
+call it with specific arguments. Your code runs the function and sends back the result.
+Claude never runs anything itself, and it only knows about a tool from what you write in
+its definition. That makes the definition the most important part of the whole feature:
+a vague one gives you wrong calls, missed calls, and made-up arguments.
+
+This lesson covers writing definitions. The next one,
+[The tool use loop](/claude-api/tool-use/the-tool-use-loop/), covers running them.
+
+## What a tool definition contains
+
+A tool is an entry in the request's `tools` list with three required fields and a few
+optional ones:
+
+| Field | Required | What it's for |
+| --- | --- | --- |
+| `name` | Yes | What Claude calls. Letters, digits, `_` and `-`, up to 128 characters. |
+| `description` | Yes, in practice | What the tool does, when to use it and when not to, and what it returns. |
+| `input_schema` | Yes | A JSON Schema object describing the arguments. |
+| `strict` | No | `true` makes every call match the schema exactly. |
+| `input_examples` | No | Sample inputs, for tools with tricky formats. |
+
+Here are two tools for a parcel company's support assistant: one that tracks a parcel
+and one that searches the help center.
+
+<Tabs syncKey="lang">
+  <TabItem label="Python">
+
+  ```python title="tools.py"
+  """Two tool definitions for a parcel-support assistant, and one request that uses them."""
+
+  import json
+
+  import anthropic
+
+  TOOLS: list[anthropic.types.ToolParam] = [
+      {
+          "name": "shipments_track",
+          "description": (
+              "Look up the current status of one parcel by its tracking number. Returns the "
+              "status, the last scan location and time, and the estimated delivery date. Use it "
+              "whenever the customer asks where a parcel is or when it will arrive, and they've "
+              "given a tracking number. It can't search by name, address, or order number, so if "
+              "the customer hasn't given a tracking number, ask for it instead of guessing."
+          ),
+          "input_schema": {
+              "type": "object",
+              "properties": {
+                  "tracking_number": {
+                      "type": "string",
+                      "description": (
+                          "The 13-character tracking number: two letters, nine digits, and two "
+                          "letters, such as NW482913377GB. Remove any spaces the customer typed."
+                      ),
+                  },
+              },
+              "required": ["tracking_number"],
+              "additionalProperties": False,
+          },
+          "strict": True,
+      },
+      {
+          "name": "kb_search",
+          "description": (
+              "Search the help-center articles and return the three best matches, each with a "
+              "title, a URL, and a short excerpt. Use it for policy and how-to questions, such as "
+              "delivery times, lost parcels, customs, or changing an address. Don't use it for the "
+              "status of a specific parcel; use shipments_track for that. The articles cover "
+              "policy in general, so never treat them as a promise about one customer's parcel."
+          ),
+          "input_schema": {
+              "type": "object",
+              "properties": {
+                  "query": {
+                      "type": "string",
+                      "description": (
+                          "What to search for, in a few words, such as 'parcel marked delivered'."
+                      ),
+                  },
+                  "region": {
+                      "type": "string",
+                      "enum": ["uk", "eu", "us"],
+                      "description": "The customer's region. Policies differ by region.",
+                  },
+              },
+              "required": ["query", "region"],
+              "additionalProperties": False,
+          },
+          "strict": True,
+      },
+  ]
+
+
+  def main() -> None:
+      client = anthropic.Anthropic()
+      response = client.messages.create(
+          model="claude-opus-5-6",
+          max_tokens=4000,
+          system="You help customers of a UK parcel company. Use the tools to answer.",
+          tools=TOOLS,
+          messages=[{"role": "user", "content": "Where's my parcel? It's NW 482913377 GB."}],
+      )
+      print("stop_reason:", response.stop_reason)
+      for block in response.content:
+          if block.type == "tool_use":
+              print(f"{block.name}({json.dumps(block.input)})")
+          elif block.type == "text":
+              print(block.text)
+
+
+  if __name__ == "__main__":
+      main()
+  ```
+
+  </TabItem>
+  <TabItem label="TypeScript">
+
+  ```ts title="tools.ts"
+  import Anthropic from "@anthropic-ai/sdk";
+
+  export const tools: Anthropic.Tool[] = [
+    {
+      name: "shipments_track",
+      description:
+        "Look up the current status of one parcel by its tracking number. Returns the " +
+        "status, the last scan location and time, and the estimated delivery date. Use it " +
+        "whenever the customer asks where a parcel is or when it will arrive, and they've " +
+        "given a tracking number. It can't search by name, address, or order number, so if " +
+        "the customer hasn't given a tracking number, ask for it instead of guessing.",
+      input_schema: {
+        type: "object",
+        properties: {
+          tracking_number: {
+            type: "string",
+            description:
+              "The 13-character tracking number: two letters, nine digits, and two " +
+              "letters, such as NW482913377GB. Remove any spaces the customer typed.",
+          },
+        },
+        required: ["tracking_number"],
+        additionalProperties: false,
+      },
+      strict: true,
+    },
+    // kb_search is defined the same way as in the Python tab.
+  ];
+
+  const client = new Anthropic();
+  const response = await client.messages.create({
+    model: "claude-opus-5-6",
+    max_tokens: 4000,
+    system: "You help customers of a UK parcel company. Use the tools to answer.",
+    tools,
+    messages: [{ role: "user", content: "Where's my parcel? It's NW 482913377 GB." }],
+  });
+
+  console.log("stop_reason:", response.stop_reason);
+  for (const block of response.content) {
+    if (block.type === "tool_use") {
+      console.log(`${block.name}(${JSON.stringify(block.input)})`);
+    } else if (block.type === "text") {
+      console.log(block.text);
+    }
+  }
+  ```
+
+  </TabItem>
+</Tabs>
+
+Run it (with `ant auth login` done, or `ANTHROPIC_API_KEY` set). The response stops
+with `stop_reason: "tool_use"` and a `tool_use` block. Expect output of this shape:
+
+```txt
+stop_reason: tool_use
+shipments_track({"tracking_number": "NW482913377GB"})
+```
+
+The property description asks for the spaces the customer typed to be removed, so the
+number arrives in the format your API expects. Nothing has run yet: your code decides
+whether and how to run the call.
+
+The definitions are sent with every request, as part of a system prompt the API builds
+from them, so they cost input tokens each time. Keep them stable from request to request
+and they cache well; [Prompt caching](/claude-api/optimizing/prompt-caching/) covers how.
+
+## Writing descriptions the model can use
+
+The description is by far the biggest factor in how well tools work. Claude reads it the
+way a new colleague reads a short brief, and it can only follow what's written. Aim for at
+least three or four sentences, covering:
+
+1. **What it does and what it returns.** "Returns the status, last scan location and
+   time, and the estimated delivery date."
+2. **When to use it.** "Whenever the customer asks where a parcel is."
+3. **When not to use it, and what to do instead.** "It can't search by name or order
+   number, so ask for the tracking number instead of guessing."
+4. **Caveats.** Formats, limits, data it doesn't have, side effects.
+
+Compare these two:
+
+```txt
+Bad:  "Gets tracking info."
+Good: "Look up the current status of one parcel by its tracking number. Returns the
+       status, the last scan location and time, and the estimated delivery date. Use it
+       whenever the customer asks where a parcel is or when it will arrive, and they've
+       given a tracking number. It can't search by name, address, or order number, so if
+       the customer hasn't given a tracking number, ask for it instead of guessing."
+```
+
+With the short one, Claude can call the tool with an order number, or with "unknown",
+because nothing tells it not to. The last sentence of the good one prevents both.
+
+Every property needs its own description too, with the format and an example. "The
+13-character tracking number, such as NW482913377GB" does more than any pattern.
+
+### Naming and grouping tools
+
+- **Namespace by system.** Once tools come from several services, prefix the names:
+  `shipments_track`, `kb_search`, `crm_get_customer`. Claude picks between similar tools
+  more reliably, and so do you when reading logs.
+- **Group related actions.** Instead of `create_ticket`, `update_ticket`, and
+  `close_ticket`, consider one `tickets_manage` tool with an `action` enum. Fewer, more
+  capable tools mean fewer chances to pick the wrong one.
+- **Return only what helps the next step.** A tool that returns a 200-field database row
+  fills the context with noise. Return the fields Claude needs, with stable, readable IDs.
+
+<Callout type="tip">
+  Write the description for the cases that go wrong. Look at your logs (or think through
+  the first ten real requests) and add one sentence for each mistake you see: "Don't use
+  this for refunds; use `billing_refund_status`." Most tool bugs are fixed in the
+  description, not the code.
+</Callout>
+
+## Input schemas and strict mode
+
+`input_schema` is a JSON Schema object. Use the parts that tell Claude exactly what you
+accept:
+
+- `type` for every property.
+- `enum` for closed sets of values, such as regions or statuses.
+- `required` for the arguments you can't work without.
+- `description` on each property.
+- `format` (`date`, `email`, `uri`, and others) and simple `pattern`s.
+
+Without strict mode, the schema is guidance: Claude follows it almost always, but an
+input can occasionally miss a required field or have the wrong type. Set `strict: true`
+and the API constrains generation so **every call matches the schema**. Your code can
+then parse the input without defensive checks for missing keys or wrong types.
+
+Strict mode has rules of its own:
+
+- Every object needs `"additionalProperties": false`.
+- It supports a subset of JSON Schema. Numeric limits (`minimum`, `maximum`,
+  `multipleOf`), `oneOf` (use `anyOf`), recursive schemas, and nonstandard keywords such as
+  OpenAPI's `nullable` return a 400 error. `minItems` only accepts 0 or 1. `minLength` and
+  `maxLength` are accepted but not enforced.
+- For an optional value, the docs recommend making the property required and allowing
+  `null`: `"type": ["string", "null"]`, or an `anyOf` with `{"type": "null"}` if the
+  property has an `enum`.
+- Up to 256 strict tools per request.
+- The API compiles each new schema before its first use, which adds some latency to that
+  request. Changing anything in the schema, even a description, compiles it again.
+
+<Callout type="warning">
+  Strict mode guarantees the *shape*, not the *meaning*. An order number that matches the
+  pattern can still belong to someone else, and a valid date can still be in the past.
+  Check business rules and permissions in your code, every time.
+</Callout>
+
+### Generating schemas from your types
+
+Writing JSON Schema by hand is fine for a few tools, but it drifts from your code. In
+Python, build it from a Pydantic model and use the same model to validate the input when
+the call comes back:
+
+```python title="pydantic_tool.py"
+"""Build a tool's input schema from a Pydantic model, so the schema and your code agree."""
+
+import json
+from typing import Literal
+
+import anthropic
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class KbSearchInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # becomes "additionalProperties": false
+
+    query: str = Field(description="What to search for, in a few words.")
+    region: Literal["uk", "eu", "us"] = Field(description="The customer's region.")
+
+
+KB_SEARCH: anthropic.types.ToolParam = {
+    "name": "kb_search",
+    "description": (
+        "Search the help-center articles and return the three best matches, each with a "
+        "title, a URL, and a short excerpt. Use it for policy and how-to questions. Don't "
+        "use it for the status of a specific parcel."
+    ),
+    "input_schema": KbSearchInput.model_json_schema(),
+    "strict": True,
+}
+
+if __name__ == "__main__":
+    print(json.dumps(KB_SEARCH["input_schema"], indent=2))
+    # Later, when Claude calls the tool, validate its input with the same model:
+    args = KbSearchInput.model_validate({"query": "parcel marked delivered", "region": "uk"})
+    print(args)
+```
+
+`extra="forbid"` is what produces `"additionalProperties": false`. Pydantic also adds
+`title` fields, which the API accepts. In TypeScript, the SDK's `betaZodTool` helper
+builds the schema from a Zod object; you'll use it with the tool runner in the next
+lesson.
+
+## Forcing a tool call: don't
+
+Older models accept `tool_choice: {"type": "any"}` or `{"type": "tool", "name": ...}` to
+force a call. On the current models (Claude Opus 5.6, Sonnet 5.6, Fable 5.2, and their
+5.5 and 5.1 versions) both return a 400 error. Leave `tool_choice` as `auto` (the
+default) and steer from the prompt instead: "Always look up the parcel before answering
+a question about it." If you only need structured data out of the model, not an action,
+use [structured outputs](/claude-api/tool-use/structured-outputs/) instead of a tool.
+`tool_choice: {"type": "none"}` still works when you want a reply with no tool calls.
+
+## Common mistakes
+
+Most failures come from a short list, and you can check for most of them in code:
+
+1. A one-line description, or none.
+2. Properties with no description, or no example of the format.
+3. `required` naming a property that isn't in `properties` (a typo that fails silently
+   without strict mode).
+4. Strict mode without `additionalProperties: false`, or with unsupported keywords.
+5. Names with spaces or dots, which the API rejects.
+6. Overlapping tools with no guidance on which to use.
+7. Asking for the model's reasoning in an argument. Ask for a short explanation or the
+   supporting evidence instead; a "think step by step" parameter can trigger a refusal.
+
+This checker catches the first five. Run it in CI next to your tool definitions:
+
+```python title="check_tools.py"
+"""Check tool definitions for the mistakes that most often confuse the model or fail the API.
+
+Usage: python check_tools.py tools   (imports tools.py and checks its TOOLS list)
+"""
+
+import importlib
+import re
+import sys
+from collections.abc import Mapping
+from typing import Any
+
+NAME = re.compile(r"[a-zA-Z0-9_-]{1,128}")
+UNSUPPORTED_IN_STRICT = {
+    "minimum",
+    "maximum",
+    "exclusiveMinimum",
+    "exclusiveMaximum",
+    "multipleOf",
+    "oneOf",
+    "nullable",
+}
+
+
+def schema_problems(schema: Mapping[str, Any], strict: bool, path: str) -> list[str]:
+    found = []
+    if strict:
+        for key in UNSUPPORTED_IN_STRICT & schema.keys():
+            found.append(f"{path}: '{key}' isn't supported with strict mode")
+    if schema.get("type") == "object":
+        props = schema.get("properties", {})
+        if strict and schema.get("additionalProperties") is not False:
+            found.append(f"{path}: strict mode needs additionalProperties: false")
+        for name in schema.get("required", []):
+            if name not in props:
+                found.append(f"{path}: '{name}' is required but not in properties")
+        for name, sub in props.items():
+            if not sub.get("description") and "$ref" not in sub:
+                found.append(f"{path}.{name}: no description")
+            found += schema_problems(sub, strict, f"{path}.{name}")
+    if isinstance(schema.get("items"), Mapping):
+        found += schema_problems(schema["items"], strict, f"{path}[]")
+    return found
+
+
+def problems(tool: Mapping[str, Any]) -> list[str]:
+    name = tool.get("name", "")
+    found = [] if NAME.fullmatch(name) else [f"name {name!r} must match [a-zA-Z0-9_-]{{1,128}}"]
+    sentences = [s for s in re.split(r"[.!?](?:\s|$)", tool.get("description", "")) if s.strip()]
+    if len(sentences) < 3:
+        found.append(f"description has {len(sentences)} sentence(s); aim for 3 or more")
+    found += schema_problems(tool["input_schema"], bool(tool.get("strict")), "input_schema")
+    return found
+
+
+def main() -> None:
+    tools = importlib.import_module(sys.argv[1]).TOOLS
+    failed = False
+    for tool in tools:
+        found = problems(tool)
+        failed = failed or bool(found)
+        print(f"{tool['name']}: {'OK' if not found else ''}")
+        for problem in found:
+            print(f"  - {problem}")
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()
+```
+
+Run against a definition with the usual mistakes, it reports:
+
+```txt
+$ python check_tools.py bad_tools
+get order:
+  - name 'get order' must match [a-zA-Z0-9_-]{1,128}
+  - description has 1 sentence(s); aim for 3 or more
+  - input_schema: strict mode needs additionalProperties: false
+  - input_schema: 'order_id' is required but not in properties
+  - input_schema.id: no description
+  - input_schema.qty: no description
+  - input_schema.qty: 'minimum' isn't supported with strict mode
+```
+
+<Callout type="in-the-field">
+  At a customer, the first tool definitions usually come from their API docs or an
+  OpenAPI spec, and they read like reference docs: terse, full of internal field names.
+  Rewrite them for a reader who has never seen the system. Ask the customer's engineers
+  what new support agents get wrong about each endpoint, then put those answers in the
+  descriptions.
+</Callout>
+
+<Callout type="interview-angle">
+  "Claude keeps calling the wrong tool. What do you do?" Start with the transcripts, not
+  the model: read the calls that went wrong and the descriptions it chose between. The
+  fix is usually a sentence saying when *not* to use a tool, merging overlapping tools, or
+  clearer names. Then add those cases to an eval so the fix stays fixed.
+</Callout>
+
+<Exercise title="Tools for an order-lookup assistant" minutes={30}>
+  An online homeware shop wants an assistant that answers customers' questions about
+  their orders. It can read three things from the shop's systems:
+
+  - One order by its number (numbers look like `SO-104233`).
+  - A signed-in customer's recent orders, optionally filtered by status.
+  - Whether an order's items can still be returned.
+
+  Write the three tool definitions with strict mode. Then send two questions, "Has
+  SO-104233 shipped yet?" and "Can I still return the lamp I bought?", and check which
+  tool Claude picks for each. Run `check_tools.py` on your definitions.
+
+  <div slot="hint">
+    Think about where the customer's email should come from. If the model takes it from
+    the chat, any customer can read any other customer's orders. And the "optionally
+    filtered" status needs a strict-mode way to say "no filter".
+  </div>
+
+  <div slot="solution">
+
+  ```python title="shop_tools.py"
+  """Tools for an order-lookup assistant at an online shop (exercise solution)."""
+
+  import json
+
+  import anthropic
+
+  TOOLS: list[anthropic.types.ToolParam] = [
+      {
+          "name": "orders_get",
+          "description": (
+              "Get one order by its order number. Returns the order date, status (pending, "
+              "paid, shipped, delivered, or cancelled), the items with quantities and prices, "
+              "the total, and the tracking number once it has shipped. Use it when the customer "
+              "gives an order number. Order numbers start with SO- followed by six digits."
+          ),
+          "input_schema": {
+              "type": "object",
+              "properties": {
+                  "order_number": {
+                      "type": "string",
+                      "pattern": "^SO-[0-9]{6}$",
+                      "description": (
+                          "The order number, such as SO-104233. Add the SO- if it's missing."
+                      ),
+                  },
+              },
+              "required": ["order_number"],
+              "additionalProperties": False,
+          },
+          "strict": True,
+      },
+      {
+          "name": "orders_list_for_customer",
+          "description": (
+              "List a customer's most recent orders, newest first, with order number, date, "
+              "status, and total. Use it when the customer doesn't know their order number. "
+              "The email must be the one on the account; it comes from the signed-in session, "
+              "so use the email in the system prompt, never one the customer types in chat."
+          ),
+          "input_schema": {
+              "type": "object",
+              "properties": {
+                  "email": {
+                      "type": "string",
+                      "format": "email",
+                      "description": "The signed-in customer's email address.",
+                  },
+                  "status": {
+                      "anyOf": [
+                          {
+                              "type": "string",
+                              "enum": ["pending", "paid", "shipped", "delivered", "cancelled"],
+                          },
+                          {"type": "null"},
+                      ],
+                      "description": "Only list orders with this status, or null for all.",
+                  },
+              },
+              "required": ["email", "status"],
+              "additionalProperties": False,
+          },
+          "strict": True,
+      },
+      {
+          "name": "returns_check_eligibility",
+          "description": (
+              "Check whether the items in an order can be returned, and by what date. Returns "
+              "one entry per item with eligible true or false and a reason. Use it before "
+              "telling a customer they can return something. It only checks; it doesn't start "
+              "a return, so tell the customer how to start one from their account page."
+          ),
+          "input_schema": {
+              "type": "object",
+              "properties": {
+                  "order_number": {
+                      "type": "string",
+                      "pattern": "^SO-[0-9]{6}$",
+                      "description": "The order number, such as SO-104233.",
+                  },
+              },
+              "required": ["order_number"],
+              "additionalProperties": False,
+          },
+          "strict": True,
+      },
+  ]
+
+  SYSTEM = (
+      "You help customers of an online homeware shop with questions about their orders. "
+      "The signed-in customer's email is maya@example.com."
+  )
+
+
+  def main() -> None:
+      client = anthropic.Anthropic()
+      for question in ("Has SO-104233 shipped yet?", "Can I still return the lamp I bought?"):
+          response = client.messages.create(
+              model="claude-opus-5-6",
+              max_tokens=4000,
+              system=SYSTEM,
+              tools=TOOLS,
+              messages=[{"role": "user", "content": question}],
+          )
+          calls = [
+              f"{block.name}({json.dumps(block.input)})"
+              for block in response.content
+              if block.type == "tool_use"
+          ]
+          print(f"{question}\n  -> {', '.join(calls) or 'no tool call'}")
+
+
+  if __name__ == "__main__":
+      main()
+  ```
+
+  Three decisions worth noticing:
+
+  - The email comes from the signed-in session, through the system prompt, and the
+    description says never to use one typed in chat. In production, go one step further:
+    ignore the argument and use the session's email in your code, because a description
+    is guidance and authorization isn't the model's job.
+  - The optional status filter is required but nullable, with an `anyOf`, because the
+    property has an `enum`.
+  - `returns_check_eligibility` says it only checks. A tool that can't start a return
+    shouldn't let the model imply that it did.
+
+  For the second question, a good answer calls `orders_list_for_customer` first, since
+  the customer gave no order number, then checks returns for the right order. The loop
+  that makes that possible is the next lesson.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- A tool is a name, a description, and an input schema. Claude only knows what the
+  definition tells it.
+- Descriptions do most of the work: what it does, what it returns, when to use it, when
+  not to, and the caveats. Aim for three or four sentences or more.
+- `strict: true` guarantees inputs match the schema. It needs
+  `additionalProperties: false` and the supported schema subset.
+- Strict mode checks shape, not meaning. Validate permissions and business rules in
+  your code.
+- Forced `tool_choice` returns a 400 on current models. Use `auto` and steer from the
+  prompt.
+</KeyTakeaways>

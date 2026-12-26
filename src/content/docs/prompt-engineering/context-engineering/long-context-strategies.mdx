@@ -1,0 +1,689 @@
+---
+title: Long-context strategies
+description: Work with long documents and transcripts. Where to place them, how to ask for quotes first, how to label several documents, and when to retrieve instead.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 50
+prerequisites:
+  - prompt-engineering/context-engineering/what-goes-in-the-context
+  - prompt-engineering/prompting-patterns/structuring-with-xml-tags
+  - claude-api/optimizing/prompt-caching
+objectives:
+  - Place long documents for best results, and for caching
+  - Ask the model to quote before it answers, and check the quotes
+  - Label several documents with their metadata
+  - Decide between long context and retrieval, with the cost worked out
+tags: [prompt-engineering, context-engineering, long-context, caching]
+lastUpdated: 2026-12-25
+lastVerified: 2026-12-25
+sources:
+  - label: Long context prompting (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices#long-context-prompting
+  - label: Context windows (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/context-windows
+  - label: Citations (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/citations
+  - label: Prompt caching (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/prompt-caching
+  - label: Pricing (Claude docs)
+    url: https://platform.claude.com/docs/en/about-claude/pricing
+sidebar:
+  order: 2
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz, Term } from '~/components/mdx';
+
+A 200-page contract fits in one request with plenty of room to spare, so the
+question is no longer whether you can send a long document but how. Fitting isn't
+the same as working well: Anthropic's docs warn that as the token count grows,
+accuracy and recall degrade, which they call _context rot_. A fact buried on page 140,
+or a clause amended on page 180, is exactly what a long-context answer gets wrong.
+
+This lesson covers four habits that help: put the document first, ask for quotes
+before the answer, label each document, and know when retrieval beats sending the
+whole thing. The running example is a synthetic 200-page services agreement with
+facts planted in it, including two traps.
+
+## Where to put long documents
+
+Put long documents at the top of the prompt, and the instructions and the question
+at the end. Anthropic's long context tips recommend this for inputs of about 20,000
+tokens or more, and report that a query at the end improved response quality by up
+to 30% in their tests, especially with several documents.
+
+The same order is also what [prompt caching](/claude-api/optimizing/prompt-caching/)
+needs. The cache reuses the longest identical prefix, so:
+
+| Order | Prefix shared between questions | Cache |
+| --- | --- | --- |
+| Document, then question | The whole document | Read on every question after the first |
+| Question, then document | Nothing | Every question pays for the document in full |
+
+First, generate the contract. Clauses are filler text, apart from ten planted facts.
+Two of them are traps: clause 18.4 amends the notice period set in clause 5.2, and
+clause 16.5 describes a superseded insurance schedule with an old amount.
+
+```python title="make_contract.py"
+"""Write contract.txt: a long, synthetic services agreement with facts planted in it.
+
+Usage: python make_contract.py [pages]   (default 200 pages of about 500 words each)
+The planted facts, and the questions that test them, are in facts.jsonl.
+"""
+
+import random
+import sys
+from pathlib import Path
+
+WORDS_PER_PAGE = 500
+FILLER = [
+    "The Parties shall perform their obligations under this Agreement in good faith",
+    "and in accordance with Good Industry Practice",
+    "save where expressly stated otherwise in the relevant Schedule",
+    "subject always to the provisions of the Change Control Procedure",
+    "and the Supplier shall keep complete and accurate records of the Services",
+    "which the Customer may inspect on reasonable notice during Business Hours",
+    "provided that such inspection does not unreasonably disrupt the Supplier",
+    "and each Party shall bear its own costs in connection with such matters",
+]
+
+# (article, clause, text). Two of them are traps: an amendment that overrides an
+# earlier clause, and a superseded schedule that states an old value.
+PLANTED = {
+    (5, 2): "Either Party may terminate this Agreement for convenience by giving not less "
+    "than sixty (60) days' written notice, subject to Clause 18.4.",
+    (7, 3): "The Customer shall pay each undisputed invoice within forty-five (45) days of "
+    "the date of receipt.",
+    (9, 1): "The Supplier's total aggregate liability in each Contract Year shall not exceed "
+    "an amount equal to one hundred and fifty per cent (150%) of the Charges paid in that "
+    "Contract Year.",
+    (11, 6): "The Supplier shall ensure the Service is Available for not less than 99.9% of "
+    "each calendar month, measured in accordance with Schedule 2.",
+    (12, 4): "On termination, the Supplier shall delete all Customer Data within thirty (30) "
+    "days and certify the deletion in writing.",
+    (14, 2): "The Supplier may increase the Charges once in each Contract Year by no more than "
+    "the lower of 3% and the annual change in the Consumer Prices Index.",
+    (16, 5): "Schedule 7 (Insurance), version 1, required professional indemnity insurance of "
+    "two million pounds. That version is superseded and of no effect.",
+    (17, 8): "The Supplier shall maintain professional indemnity insurance of not less than "
+    "five million pounds (5,000,000 GBP) for the Term and six years after it.",
+    (18, 4): "Notwithstanding Clause 5.2, the notice period for termination for convenience "
+    "shall be ninety (90) days with effect from the First Amendment Date.",
+    (20, 1): "This Agreement is governed by the law of England and Wales.",
+}
+
+
+def clause_text(rng: random.Random, words: int) -> str:
+    out: list[str] = []
+    while sum(len(s.split()) for s in out) < words:
+        out.append(", ".join(rng.sample(FILLER, 3)) + ".")
+    return " ".join(out)
+
+
+def main() -> None:
+    pages = int(sys.argv[1]) if len(sys.argv) > 1 else 200
+    rng = random.Random(7)  # noqa: S311 - a fixed seed makes the same contract every time
+    articles, clauses = 20, 10
+    words_per_clause = pages * WORDS_PER_PAGE // (articles * clauses)
+    parts = ["MASTER SERVICES AGREEMENT\n"]
+    for a in range(1, articles + 1):
+        parts.append(f"\nARTICLE {a}\n")
+        for c in range(1, clauses + 1):
+            planted = PLANTED.get((a, c))
+            body = clause_text(rng, words_per_clause)
+            if planted:  # put the fact after a sentence in the middle, not at an edge
+                sentences = body.split(". ")
+                half = len(sentences) // 2
+                body = ". ".join([*sentences[:half], planted.rstrip("."), *sentences[half:]])
+            parts.append(f"\nClause {a}.{c}. {body}\n")
+    text = "".join(parts)
+    Path("contract.txt").write_text(text, encoding="utf-8")
+    print(f"wrote contract.txt: {len(text.split()):,} words, about {pages} pages")
+
+
+if __name__ == "__main__":
+    main()
+```
+
+Then ask questions about it. The script sends the contract as a text
+[document block](/claude-api/optimizing/vision-and-pdfs/) with citations turned on
+and a one-hour cache breakpoint, and puts the instructions and question after it.
+It counts the document's tokens first, for free, and prints the quoted passages and
+the cache usage of every answer:
+
+```python title="contract_qa.py"
+"""Answer questions about a long contract, with cited passages, reading it from cache.
+
+Usage: python contract_qa.py contract.txt "question" ["another question" ...]
+"""
+
+import sys
+from pathlib import Path
+
+import anthropic
+from anthropic.types import DocumentBlockParam, Message, TextBlockParam
+
+MODEL = "claude-opus-5-6"
+INSTRUCTIONS = """Answer the question about the contract above. Answer from the contract
+only, and say which clause you relied on. If a later clause amends or overrides an
+earlier one, follow the later clause and say so. If the contract doesn't answer the
+question, say that."""
+
+client = anthropic.Anthropic()
+
+
+def ask(document: DocumentBlockParam, question: str) -> Message:
+    # The document comes first and the question last: the order that works best for
+    # long documents, and the order that lets every question share the cached document.
+    question_block: TextBlockParam = {
+        "type": "text",
+        "text": f"{INSTRUCTIONS}\n\n<question>{question}</question>",
+    }
+    with client.messages.stream(
+        model=MODEL,
+        max_tokens=8000,
+        output_config={"effort": "medium"},
+        messages=[{"role": "user", "content": [document, question_block]}],
+    ) as stream:
+        return stream.get_final_message()
+
+
+def main() -> None:
+    path, questions = Path(sys.argv[1]), sys.argv[2:]
+    document: DocumentBlockParam = {
+        "type": "document",
+        "source": {"type": "text", "media_type": "text/plain", "data": path.read_text("utf-8")},
+        "title": path.name,
+        "citations": {"enabled": True},
+        "cache_control": {"type": "ephemeral", "ttl": "1h"},
+    }
+    size = client.messages.count_tokens(
+        model=MODEL, messages=[{"role": "user", "content": [document]}]
+    ).input_tokens
+    print(f"{path.name}: {size:,} tokens\n")
+
+    for question in questions:
+        response = ask(document, question)
+        print(f"Q: {question}")
+        for block in response.content:
+            if block.type != "text":
+                continue
+            print(block.text, end="")
+            for c in block.citations or []:
+                if c.type == "char_location":
+                    quote = " ".join(c.cited_text.split())[:70]
+                    print(f' [quoted: "{quote}..."]', end="")
+        u = response.usage
+        print(
+            f"\n   (cache read {u.cache_read_input_tokens or 0:,}, written "
+            f"{u.cache_creation_input_tokens or 0:,}, uncached {u.input_tokens:,})\n"
+        )
+
+
+if __name__ == "__main__":
+    main()
+```
+
+```sh
+uv add anthropic
+uv run make_contract.py
+uv run contract_qa.py contract.txt "What notice is needed to terminate for convenience?" "Which law governs the agreement?"
+```
+
+Expect output of this shape. The first question writes the cache and the second
+reads it:
+
+```txt
+contract.txt: <n> tokens
+
+Q: What notice is needed to terminate for convenience?
+<answer naming clause 18.4 and noting that it overrides clause 5.2> [quoted: "Notwithstanding Clause 5.2, the notice period for termination for conven..."]
+   (cache read 0, written <n>, uncached <small n>)
+
+Q: Which law governs the agreement?
+<answer naming clause 20.1> [quoted: "This Agreement is governed by the law of England and Wales...."]
+   (cache read <n>, written 0, uncached <small n>)
+```
+
+A one-hour cache write costs twice the input price, and the default five-minute
+write costs 1.25 times. The one-hour cache pays off when questions about the same
+document arrive more than five minutes apart.
+
+## Quote-then-answer
+
+For long documents, ask the model to find the relevant passages first, word for word,
+and then answer from them. Anthropic's tips recommend it because it helps the model
+focus on the parts that matter and ignore the rest. It also gives you something to
+check: a quote either appears in the document or it doesn't.
+
+```txt
+First copy, word for word, the passages of the contract that bear on the question,
+inside <quotes> tags. Then answer inside <answer> tags, using only those quotes.
+```
+
+You can check prompted quotes in code: collapse whitespace in each quote and in the
+document, and flag any quote that isn't a substring of the document. A quote that
+isn't there is a reason not to trust the answer.
+
+<Term id="citation">Citations</Term> are the API-native version of the same idea.
+With `"citations": {"enabled": true}` on a document block, the response points to
+the exact passages it relied on (`char_location` for text, `page_location` for
+PDFs), and the API guarantees that each citation points to a real passage in the documents you sent.
+`contract_qa.py` prints them. Citations can't be combined with
+[structured outputs](/claude-api/tool-use/structured-outputs/): the request
+returns a 400 error. When you need both, ask for quotes in tags and parse them
+yourself.
+
+Long documents also contain their own contradictions: amendments, superseded
+versions, and definitions that change a word's meaning. Say in the instructions how
+to resolve them, as both scripts here do ("If a later clause amends or overrides an
+earlier one, follow the later clause"). Without that rule, an answer that quotes
+clause 5.2 correctly is still wrong.
+
+## Multiple documents and metadata
+
+With several documents, give each one a label the model and you can refer to:
+where it came from, when, and anything else that helps resolve conflicts. When you
+build the prompt as text, the structure Anthropic recommends uses
+[XML tags](/prompt-engineering/prompting-patterns/structuring-with-xml-tags/):
+
+```xml
+<documents>
+  <document index="1">
+    <source>master_services_agreement.txt</source>
+    <date>2025-03-01</date>
+    <document_content>
+      (the agreement)
+    </document_content>
+  </document>
+  <document index="2">
+    <source>first_amendment.txt</source>
+    <date>2026-06-15</date>
+    <document_content>
+      (the amendment)
+    </document_content>
+  </document>
+</documents>
+
+(instructions and question)
+```
+
+With document blocks, the API has fields for it: `title` names the document, and
+`context` holds metadata that the model reads but citations never quote. This script
+labels each file with its position and its last-modified date, and tells the model
+which document wins a conflict:
+
+```python title="multi_docs.py"
+"""Ask one question across several documents, each labeled with its own metadata.
+
+Usage: python multi_docs.py "question" file [file ...]
+"""
+
+import sys
+from datetime import UTC, datetime
+from pathlib import Path
+
+import anthropic
+from anthropic.types import ContentBlockParam, DocumentBlockParam
+
+MODEL = "claude-opus-5-6"
+INSTRUCTIONS = """Answer the question from the documents above, and name the document
+behind each fact. Where the documents disagree, say so, and follow the most recently
+modified one unless a document says otherwise."""
+
+client = anthropic.Anthropic()
+
+
+def document(path: Path, index: int) -> DocumentBlockParam:
+    modified = datetime.fromtimestamp(path.stat().st_mtime, UTC).date()
+    return {
+        "type": "document",
+        "source": {"type": "text", "media_type": "text/plain", "data": path.read_text("utf-8")},
+        "title": path.name,
+        # Metadata goes in context: the model reads it, but citations never quote it.
+        "context": f"Document {index}. Last modified {modified.isoformat()}.",
+        "citations": {"enabled": True},
+    }
+
+
+def main() -> None:
+    question, paths = sys.argv[1], [Path(p) for p in sys.argv[2:]]
+    content: list[ContentBlockParam] = [document(p, i) for i, p in enumerate(paths, start=1)]
+    content.append({"type": "text", "text": f"{INSTRUCTIONS}\n\n<question>{question}</question>"})
+    with client.messages.stream(
+        model=MODEL,
+        max_tokens=8000,
+        output_config={"effort": "medium"},
+        messages=[{"role": "user", "content": content}],
+    ) as stream:
+        response = stream.get_final_message()
+
+    for block in response.content:
+        if block.type != "text":
+            continue
+        print(block.text, end="")
+        sources = {c.document_title for c in block.citations or [] if c.type == "char_location"}
+        if sources:
+            print(f" [{', '.join(sorted(s or '?' for s in sources))}]", end="")
+    print()
+
+
+if __name__ == "__main__":
+    main()
+```
+
+To try it, write a one-line `amendment.txt` of your own, for example "Amendment 1.
+The notice period in Clause 5.2 is now 120 days.", and run:
+
+```sh
+uv run multi_docs.py "What is the notice period for termination?" contract.txt amendment.txt
+```
+
+A file's modified date is only a stand-in. In production, take the date and source
+from the system the documents came from, such as the contract management system or
+the ticket, because a file copied last week looks newer than it is.
+
+## Long context versus RAG
+
+Sending the whole document is simple: nothing to index, nothing that can fail to
+retrieve, and the model sees every cross-reference. Retrieval sends only the passages
+that match the question, as [Retrieval-augmented generation](/rag/) shows, which
+costs far less per question but can miss a passage it needed. Clause 18.4 is a good
+example: a search for "notice period termination" may well return clause 5.2 and
+not the amendment that overrides it.
+
+Work out the cost before you choose. Take a document of 150,000 tokens (an
+illustrative size: `contract_qa.py` prints the real count) at Claude Opus 5.6's
+input prices, and 50 questions in an hour:
+
+| Approach | Per question | 50 questions |
+| --- | --- | --- |
+| Whole document, not cached | 150,000 × $4/M = $0.60 | $30.00 |
+| Whole document, one-hour cache | $1.20 to write once, then 150,000 × $0.20/M = $0.03 | about $2.67 |
+| Retrieval, 5 passages of 800 tokens | 4,000 × $4/M = $0.016 | about $0.80 |
+
+Output tokens come on top in every row, and are about the same in all three. Caching
+also cuts the time to the first token, because the cached prefix isn't processed
+again.
+
+| Use long context when | Use retrieval when |
+| --- | --- |
+| The material fits easily, with room for the answer | It's larger than the context window, or growing |
+| Many questions hit the same document, so the cache pays off | Each question needs a different small part of a large collection |
+| Answers depend on cross-references, amendments, and definitions | The passages stand alone |
+| Volume is modest | Volume is high and every cent per question counts |
+
+The two combine well: retrieve the few documents that matter, then send each one
+whole, document first, with citations. For PDFs, check the page limits in
+[Vision and PDFs](/claude-api/optimizing/vision-and-pdfs/) before you choose.
+
+<Callout type="in-the-field">
+  Customers often ask for one of two extremes: "just put everything in the prompt"
+  or "we need a vector database". Ask how big the material is, how often it changes,
+  and how many questions a day it gets, then work out the cost table above with
+  their numbers. Then test a few of their real trap cases, such as amendments and
+  superseded versions, on both approaches. The answer is often long context with
+  caching for a single large document, and retrieval for a large collection.
+</Callout>
+
+<Callout type="interview-angle">
+  Asked "long context or RAG?", don't pick one. Name the factors: size against the
+  context window, how many questions share a document, whether answers depend on
+  cross-references, volume, and latency. Then show the cost math with and without
+  caching. Mention context rot, and that you'd measure accuracy on the customer's
+  own questions before deciding.
+</Callout>
+
+<Exercise title="Q&A over a 200-page contract" minutes={50}>
+  Build an evaluation that measures whether placement and quote-then-answer change
+  accuracy on the contract, using the eight questions in `facts.jsonl`.
+
+  1. Compare three variants: question first, document first, and document first with
+     quotes before the answer.
+  2. Make each answer end with a line you can score in code: the value and the
+     clause. Fail an answer that gives the old value from a trap.
+  3. Before you spend anything, count the tokens and print an estimated cost.
+     Require a flag to go ahead.
+
+  ```json title="facts.jsonl"
+  {"id": "f01", "question": "How much notice does either party need to give to terminate for convenience?", "must_mention": ["90"], "must_not_mention": ["60"], "clause": "18.4"}
+  {"id": "f02", "question": "How many days does the customer have to pay an undisputed invoice?", "must_mention": ["45"], "must_not_mention": [], "clause": "7.3"}
+  {"id": "f03", "question": "What is the cap on the supplier's liability?", "must_mention": ["150%"], "must_not_mention": [], "clause": "9.1"}
+  {"id": "f04", "question": "What monthly availability does the supplier commit to?", "must_mention": ["99.9%"], "must_not_mention": [], "clause": "11.6"}
+  {"id": "f05", "question": "How quickly must customer data be deleted after termination?", "must_mention": ["30"], "must_not_mention": [], "clause": "12.4"}
+  {"id": "f06", "question": "By how much can the supplier raise the charges each year?", "must_mention": ["3%"], "must_not_mention": [], "clause": "14.2"}
+  {"id": "f07", "question": "How much professional indemnity insurance must the supplier hold?", "must_mention": ["5,000,000"], "must_not_mention": ["2,000,000"], "clause": "17.8"}
+  {"id": "f08", "question": "Which law governs the agreement?", "must_mention": ["England"], "must_not_mention": [], "clause": "20.1"}
+  ```
+
+  <div slot="hint">
+    Ask for a last line in a fixed form, such as `Final: 90 days (Clause 18.4)`, and
+    match it with a regular expression. Ask for amounts in digits, so that "5 million"
+    and "five million pounds" don't need separate rules. The question-first variant
+    can't use the cache, so it dominates the cost. Send one document-first request
+    on its own before the rest, so that the others read the cache instead of all
+    writing it at once.
+  </div>
+
+  <div slot="solution">
+
+  ```python title="long_context_eval.py"
+  """Compare three ways to ask questions about one long document, scoring every answer in code.
+
+  Usage: python long_context_eval.py contract.txt [--yes]
+  Without --yes it prints the estimated cost and stops. Start with a short contract
+  (python make_contract.py 50) to keep the first run cheap.
+  """
+
+  import asyncio
+  import json
+  import re
+  import sys
+  import time
+  from collections.abc import Callable
+  from dataclasses import dataclass
+  from pathlib import Path
+  from typing import Any
+
+  import anthropic
+  from anthropic.types import ContentBlockParam, DocumentBlockParam
+
+  MODEL = "claude-opus-5-6"
+  # $ per million tokens for Claude Opus 5.6 (check the pricing page before relying on these).
+  PRICE_IN, PRICE_WRITE_1H, PRICE_READ, PRICE_OUT = 4.00, 8.00, 0.20, 20.00
+
+  RULES = """Answer from the contract only. If a later clause amends or overrides an earlier
+  one, follow the later clause. Write amounts and periods in digits (for example 250,000 GBP
+  or 14 days). End with one line in exactly this form:
+  Final: <the answer in a few words> (Clause <number>)"""
+
+  QUOTES = """First copy, word for word, the passages of the contract that bear on the
+  question, inside <quotes> tags. Then answer inside <answer> tags, using only those quotes."""
+
+  Case = dict[str, Any]
+  Builder = Callable[[Case], list[ContentBlockParam]]
+  FINAL = re.compile(r"^Final:\s*(.+)$", re.MULTILINE)
+
+
+  @dataclass
+  class Outcome:
+      variant: str
+      case_id: str
+      problem: str | None
+      cost: float
+      seconds: float
+
+
+  def score(case: Case, text: str) -> str | None:
+      """None if the Final: line is right, otherwise what is wrong with it."""
+      finals = FINAL.findall(text)
+      if not finals:
+          return "no Final: line"
+      final = finals[-1].lower()
+      for needed in case["must_mention"]:
+          if needed.lower() not in final:
+              return f"missing {needed!r}: {finals[-1]}"
+      for banned in case["must_not_mention"]:
+          if banned.lower() in final:
+              return f"says {banned!r}: {finals[-1]}"
+      if f"clause {case['clause']}" not in final:
+          return f"wrong clause: {finals[-1]}"
+      return None
+
+
+  def cost_of(response: anthropic.types.Message) -> float:
+      u = response.usage
+      return (
+          u.input_tokens * PRICE_IN
+          + (u.cache_creation_input_tokens or 0) * PRICE_WRITE_1H
+          + (u.cache_read_input_tokens or 0) * PRICE_READ
+          + u.output_tokens * PRICE_OUT
+      ) / 1_000_000
+
+
+  def variants(text: str) -> dict[str, Builder]:
+      def doc(cached: bool) -> DocumentBlockParam:
+          block: DocumentBlockParam = {
+              "type": "document",
+              "source": {"type": "text", "media_type": "text/plain", "data": text},
+              "title": "Master Services Agreement",
+          }
+          if cached:  # only the document-first variants can reuse a cached document
+              block["cache_control"] = {"type": "ephemeral", "ttl": "1h"}
+          return block
+
+      def ask(case: Case, extra: str = "") -> ContentBlockParam:
+          prompt = f"<question>{case['question']}</question>\n\n{extra}{RULES}"
+          return {"type": "text", "text": prompt}
+
+      return {
+          "question first": lambda case: [ask(case), doc(cached=False)],
+          "document first": lambda case: [doc(cached=True), ask(case)],
+          "document first, quotes": lambda case: [doc(cached=True), ask(case, QUOTES + "\n\n")],
+      }
+
+
+  async def run(
+      client: anthropic.AsyncAnthropic,
+      limit: asyncio.Semaphore,
+      name: str,
+      build: Builder,
+      case: Case,
+  ) -> Outcome:
+      async with limit:
+          start = time.perf_counter()
+          response = await client.messages.create(
+              model=MODEL,
+              max_tokens=4000,
+              output_config={"effort": "low"},
+              messages=[{"role": "user", "content": build(case)}],
+          )
+          seconds = time.perf_counter() - start
+      answer = "".join(b.text for b in response.content if b.type == "text")
+      problem = score(case, answer) if response.stop_reason == "end_turn" else response.stop_reason
+      return Outcome(name, case["id"], problem, cost_of(response), seconds)
+
+
+  async def evaluate(text: str, cases: list[Case]) -> list[Outcome]:
+      client = anthropic.AsyncAnthropic()
+      limit = asyncio.Semaphore(4)
+      builders = variants(text)
+      jobs = [(name, build, case) for name, build in builders.items() for case in cases]
+      # Requests sent at the same moment can't read a cache that none of them has written
+      # yet, so the first document-first request goes alone and writes it.
+      first = jobs.pop(len(cases))
+      outcomes = [await run(client, limit, *first)]
+      outcomes += await asyncio.gather(*(run(client, limit, *job) for job in jobs))
+      return outcomes
+
+
+  def main() -> None:
+      path = Path(sys.argv[1])
+      text = path.read_text("utf-8")
+      cases = [json.loads(line) for line in Path("facts.jsonl").read_text("utf-8").splitlines()]
+
+      tokens = (
+          anthropic.Anthropic()
+          .messages.count_tokens(
+              model=MODEL,
+              messages=[{"role": "user", "content": [variants(text)["document first"](cases[0])[0]]}],
+          )
+          .input_tokens
+      )
+      n = len(cases)
+      estimate = (
+          tokens * n * PRICE_IN  # question first: the whole document at full price, every time
+          + tokens * PRICE_WRITE_1H  # document first: one cache write...
+          + tokens * (2 * n - 1) * PRICE_READ  # ...then cache reads for both variants
+          + 3 * n * 600 * PRICE_OUT  # about 600 output tokens an answer
+      ) / 1_000_000
+      print(f"{path.name}: {tokens:,} tokens, {3 * n} requests, about ${estimate:.2f}")
+      if "--yes" not in sys.argv:
+          print("Run again with --yes to spend it.")
+          return
+
+      outcomes = asyncio.run(evaluate(text, cases))
+      print(f"\n{'variant':<26}{'passed':>8}{'cost':>9}{'mean s':>8}")
+      for name in variants(text):
+          rows = [o for o in outcomes if o.variant == name]
+          passed = sum(o.problem is None for o in rows)
+          spent = sum(o.cost for o in rows)
+          seconds = sum(o.seconds for o in rows) / len(rows)
+          print(f"{name:<26}{passed:>5}/{len(rows):<2}{spent:>9.2f}{seconds:>8.1f}")
+      for name in variants(text):
+          failed = sorted(
+              (o for o in outcomes if o.variant == name and o.problem), key=lambda o: o.case_id
+          )
+          for o in failed[:3]:
+              print(f"  {name} failed {o.case_id}: {o.problem}")
+          if len(failed) > 3:
+              print(f"  ... and {len(failed) - 3} more")
+
+
+  if __name__ == "__main__":
+      main()
+  ```
+
+  Start small, then run the full contract once the script works:
+
+  ```sh
+  uv run make_contract.py 50
+  uv run long_context_eval.py contract.txt
+  uv run long_context_eval.py contract.txt --yes
+  ```
+
+  Expect output of this shape:
+
+  ```txt
+  contract.txt: <n> tokens, 24 requests, about $<estimate>
+
+  variant                     passed     cost  mean s
+  question first               <n>/8    <$>     <s>
+  document first               <n>/8    <$>     <s>
+  document first, quotes       <n>/8    <$>     <s>
+    <variant> failed f01: missing '90': 60 days (Clause 5.2)
+  ```
+
+  Don't expect a dramatic gap from eight questions on one document: a current
+  frontier model may pass all of them in every variant at 50 pages. The difference
+  shows at greater lengths, with more documents, and with more traps, so try 200
+  pages and add your own questions. With eight cases, a difference of one or two is
+  noise. The cost column already makes one case on its own: document first, with
+  the cache, is several times cheaper.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- A long context is a limit, not a guarantee: accuracy and recall degrade as it
+  fills, so place and structure long inputs deliberately.
+- Put long documents first and the question last. It helps quality and lets every
+  question share a cached document.
+- Ask for quotes before the answer, or turn on citations, and check that what's
+  quoted is really in the document.
+- Label each document with its source and date, and say which one wins a conflict.
+- Choose between long context and retrieval with the cost math and the
+  cross-references in front of you, and test both on real trap cases.
+</KeyTakeaways>

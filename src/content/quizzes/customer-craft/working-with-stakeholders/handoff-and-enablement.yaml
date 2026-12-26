@@ -1,0 +1,33 @@
+questions:
+  - prompt: When should the future owner of the system first get involved?
+    options:
+      - In the last two weeks, for training
+      - After the system is in production
+      - Early in the project, named as an owner and joining design reviews
+      - Only if something breaks
+    answer: 2
+    explanation: The handoff starts on day one. An owner who saw the design take shape has nothing new to learn at the end.
+  - prompt: What three steps should each runbook entry have?
+    options:
+      - Check what's wrong, fix the common causes, and escalate to whom and when
+      - Background, history, and lessons learned
+      - The alert name, its severity, and its owner
+      - A diagram, the code, and the tests
+    answer: 0
+    explanation: The reader may be handling the alert at night for the first time. Check, Fix, and Escalate tell them what to do, in order, and when to stop.
+  - prompt: In the "we do" stage of pairing, who does the task?
+    options:
+      - The FDE, while the owner watches
+      - Nobody; it's a review meeting
+      - The FDE and the owner take turns each day
+      - The owner, while the FDE watches and prompts
+    answer: 3
+    explanation: I do, we do, you do. In the middle stage the owner has their hands on it, with you there to help.
+  - prompt: How do you know the owner is ready?
+    options:
+      - They say they understand it
+      - They've done each task without help, including a drill for each alert
+      - The documentation is longer than ten pages
+      - The handoff date has arrived
+    answer: 1
+    explanation: Explaining isn't the same as doing. Drills done without you show readiness; if one fails, repeat the stage and move the date, not the bar.

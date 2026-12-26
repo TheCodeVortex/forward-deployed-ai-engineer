@@ -1,0 +1,378 @@
+---
+title: "End-to-end customer pilot"
+description: "A simulated engagement: run discovery, scope, build, measure, and hand off a pilot for a fictional customer. Example Freight's brief, a discovery transcript, four weeks of simulated email data, and a check for the seven documents a real engagement produces."
+type: capstone
+status: complete
+level: advanced
+estimatedTime: 2100
+prerequisites:
+  - capstones/overview-and-rubric
+  - customer-craft/discovery-and-scoping/defining-success-metrics
+  - customer-craft/working-with-stakeholders/handoff-and-enablement
+objectives:
+  - "Run a full engagement from discovery to handoff"
+  - "Produce the documents a real engagement needs"
+  - "Present results to stakeholders"
+tags: [capstones, customer-craft, pilots]
+lastUpdated: 2026-12-26
+lastVerified: 2026-12-26
+sources:
+  - label: "Models overview (Claude docs)"
+    url: https://platform.claude.com/docs/en/about-claude/models/overview
+sidebar:
+  order: 5
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz } from '~/components/mdx';
+
+Run a whole engagement for a fictional customer, from the first call to the
+handoff: discovery, a scope the sponsor agrees to, a build, an eval, a pilot with
+numbers, and the documents someone else needs to carry it on. The code is the
+smallest part. What you're showing is that you can turn a vague request into a
+measured result and a decision.
+
+Plan on 30 to 40 hours. You need the Customer craft track; this project uses almost
+every lesson in it.
+
+## The scenario
+
+Example Freight, a fictional parcel carrier, has a customer service team of nine
+who can't keep up with email. Its Head of Customer Service, Dana, wants to know
+whether AI can help. Everything you get is in folder `end-to-end-customer-pilot` of
+[fde-capstones.zip](/downloads/fde-capstones.zip):
+
+- `brief.md`: Dana's request, in her words.
+- `discovery_transcript.md`: your first call with Dana, Lee (the day-shift lead) and
+  Ravi (IT).
+- `simulate_data.py`: writes `shipments.csv`, a stand-in for the tracking system,
+  and `emails.csv`, four weeks of email statistics from before the pilot.
+- `baseline.py` and `check_deliverables.py`, shown below. All of it needs only the
+  standard library.
+
+```txt title="end-to-end-customer-pilot/brief.md"
+# Brief: Example Freight customer email
+
+A fictional scenario for the FDE Path end-to-end pilot capstone.
+
+**From:** Dana, Head of Customer Service, Example Freight
+**To:** your team
+
+We're a parcel carrier with a customer service team of nine. We get far too much
+email, and customers wait hours for a reply to simple questions. Most of it is
+people asking where their parcel is. I'd like to see whether AI can take that off
+the team's hands.
+
+What I need from you:
+
+- A pilot running with my team within six weeks of kick-off.
+- Proof that it helps, in numbers I can take to our operations director.
+- Nothing that sends an email to a customer without one of my team checking it
+  first, at least during the pilot.
+- A plan for what happens after the pilot, whichever way it goes.
+
+You'll get a read-only key to our tracking system, a copy of four weeks of email
+statistics, and an hour a week with me and with Lee, who leads the day shift. Ravi
+in IT owns the tracking system and the helpdesk.
+```
+
+<Callout type="note" title="Simulated data">
+Example Freight, its people and its data are made up. `simulate_data.py` writes the
+same files every time, from a fixed seed. There's no real team to run a pilot with,
+so this page shows how to simulate one honestly, and how to say so in the report.
+</Callout>
+
+## Discovery and scope
+
+Read the transcript as if you'd been on the call. Then do what you said at the end
+of it: check the numbers, and write a scope.
+
+```sh
+cd fde-capstones/end-to-end-customer-pilot
+uv run simulate_data.py
+uv run baseline.py emails.csv shipments.csv
+```
+
+```txt wrap=false
+7200 emails in 4 weeks (1800 a week)
+
+  where is my shipment     3349   47%
+  delivery change          1169   16%
+  billing                   874   12%
+  other                     664    9%
+  damage claim              630    9%
+  complaint                 514    7%
+
+all emails                          7200  first reply median  212 min, 90th  504 min, within 10 min   0%, work 9.6 min
+where is my shipment                3349  first reply median  210 min, 90th  517 min, within 10 min   0%, work 7.0 min
+  of which no exception             2947  first reply median  210 min, 90th  522 min, within 10 min   0%, work 6.6 min
+  of which an exception              402  first reply median  211 min, 90th  462 min, within 10 min   0%, work 12.7 min
+
+plain 'where is my shipment' emails: 88 agent hours a week of hands-on work
+```
+
+Compare what people said with what the data shows, as in
+[Running discovery calls](/customer-craft/discovery-and-scoping/running-discovery-calls/).
+Dana said "where is my parcel?" was 60 or 70 percent of email; it's 47%. That
+doesn't make her wrong to care: it's still the largest topic by far, and about
+88 agent hours a week. But the scope and the business case should use the measured
+number, and you should tell her why it differs.
+
+Write two documents, then agree the scope with the sponsor before building:
+
+- **`discovery-notes.md`**: stakeholders, the current process, the numbers, and
+  open questions.
+- **`scope.md`**: the problem, the users, success metrics as numbers with their
+  baselines, what's in and out of scope, and the risks. See
+  [Scoping and requirements](/customer-craft/discovery-and-scoping/scoping-and-requirements/)
+  and [Defining success metrics](/customer-craft/discovery-and-scoping/defining-success-metrics/).
+
+Then **`proposal.md`**: the approach, a timeline, what it costs to run, and the
+decision you need from Dana, as in
+[Writing technical proposals](/customer-craft/proposing-and-building/writing-technical-proposals/).
+
+## Build and evals
+
+Build the smallest thing that can meet the scope: read an email, find the shipment,
+look up its status, and draft a reply for an agent to check. Exceptions (address
+problem, damaged, held at customs) get no draft; they go to a person with the
+status attached, because those customers need someone who can act.
+
+- Write a small lookup over `shipments.csv` that answers like the tracking API
+  Ravi described. An MCP server is a good fit, but not required.
+- Use Claude Opus 5.6 (`claude-opus-5-6`) for the drafts, with structured output for
+  the shipment number and the status the draft states.
+- Sign in with `ant auth login`, or set `ANTHROPIC_API_KEY` in `.env` from
+  `.env.example`. Never put a key in code or in the documents.
+- Log ids and outcomes, not email text: Ravi's data protection officer asked for it.
+
+<Callout type="warning" title="If you use Claude Code too">
+If Claude Code warns that its own `/login` is expiring or has ended, run `/login`
+first, or Claude Code can switch to this sign-in without asking, which sends the
+conversation so far to the Console organization and bills it.
+</Callout>
+
+Then measure it before anyone uses it. Write at least 100 test emails in customers'
+words, across all statuses, with more exceptions than real mail has, because those
+are the costly mistakes. Grade in code where you can: the status in the draft
+matches `shipments.csv`, and exceptions are never drafted. The
+[Eval harness](/capstones/eval-harness/) capstone has the method; one milestone of
+it is enough here. Write **`eval-report.md`**: the eval set, the graders, results
+with intervals, and the limits.
+
+## Pilot results
+
+With no real team, simulate the pilot, and say exactly how:
+
+- **Drafts.** Run the assistant on a fresh set of at least 150 emails you didn't tune
+  on. Audit every draft's status against `shipments.csv`.
+- **Time.** Write 20 replies by hand with only the tracking data, and time yourself.
+  Then check and send 20 drafts, and time that. Your own numbers aren't an agent's,
+  but they're measured, and the ratio is what matters.
+- **Use.** Count the drafts you'd send unchanged, with light edits, and not at all.
+
+Write **`pilot-report.md`**: the baseline from `baseline.py`, results with
+intervals, what went wrong, and a recommendation: continue, change, or stop, with
+the conditions. See [From pilot to production](/customer-craft/proposing-and-building/from-pilot-to-production/)
+for how to frame it.
+
+## Handoff and presentation
+
+Write **`handoff.md`** for whoever runs it after you: a runbook, named owners for
+each part, what to monitor and the alert levels, and known issues. Keep
+**`decisions.md`** from the first day: each decision with what you knew, what you
+chose, and why. See [Handoff and enablement](/customer-craft/working-with-stakeholders/handoff-and-enablement/).
+
+Then check the seven documents are all there and complete:
+
+```python title="end-to-end-customer-pilot/check_deliverables.py"
+"""Check the pilot's documents: every one present, every section filled, and the basics right.
+
+  uv run check_deliverables.py docs/
+Exits 1 if anything is missing. It checks structure and a few facts, not quality:
+that part is for the people you present to.
+"""
+
+import re
+import sys
+from pathlib import Path
+
+REQUIRED = {
+    "discovery-notes.md": ["Stakeholders", "Current process", "Numbers", "Open questions"],
+    "scope.md": ["Problem", "Users", "Success metrics", "In scope", "Out of scope", "Risks"],
+    "proposal.md": ["Summary", "Approach", "Timeline", "Costs", "Decision needed"],
+    "eval-report.md": ["Eval set", "Graders", "Results", "Limits"],
+    "pilot-report.md": ["Baseline", "Results", "What went wrong", "Recommendation"],
+    "handoff.md": ["Runbook", "Owners", "Monitoring", "Known issues"],
+    "decisions.md": [],
+}
+NUMBER = re.compile(r"\d")
+INTERVAL = re.compile(r"\d+(?:\.\d+)?%\s*(?:to|–|-)\s*\d+(?:\.\d+)?%")
+SECRET = re.compile(r"sk-ant-\w+|ANTHROPIC_API_KEY\s*=\s*\S+")
+EMAIL = re.compile(r"[\w.+-]+@([\w-]+\.[\w.]+)")
+
+
+def sections(text: str) -> dict[str, str]:
+    """Split a Markdown file on its ## headings."""
+    parts = re.split(r"^## +(.+?)\s*$", text, flags=re.MULTILINE)
+    return {parts[i].strip(): parts[i + 1].strip() for i in range(1, len(parts) - 1, 2)}
+
+
+def main(folder: str) -> int:
+    root = Path(folder)
+    problems: list[str] = []
+    found: dict[str, dict[str, str]] = {}
+    for name, needed in REQUIRED.items():
+        path = root / name
+        if not path.exists():
+            problems.append(f"{name}: missing")
+            continue
+        text = path.read_text(encoding="utf-8")
+        found[name] = parts = sections(text)
+        problems += [f"{name}: no '## {s}' section" for s in needed if s not in parts]
+        problems += [f"{name}: '{s}' is empty" for s in needed if s in parts and not parts[s]]
+        if SECRET.search(text):
+            problems.append(f"{name}: looks like it contains an API key")
+        problems += [
+            f"{name}: real-looking email address ({m.group(0)})"
+            for m in EMAIL.finditer(text)
+            if not m.group(1).endswith("example.com")
+        ]
+
+    def needs(name: str, section: str, pattern: re.Pattern[str], what: str) -> None:
+        body = found.get(name, {}).get(section)
+        if body and not pattern.search(body):
+            problems.append(f"{name}: '{section}' has no {what}")
+
+    needs("scope.md", "Success metrics", NUMBER, "number")
+    needs("pilot-report.md", "Baseline", NUMBER, "number")
+    needs("eval-report.md", "Results", INTERVAL, "interval, such as 81% to 92%")
+    needs("pilot-report.md", "Results", INTERVAL, "interval, such as 81% to 92%")
+    if "decisions.md" in found and len(found["decisions.md"]) < 3:
+        problems.append(f"decisions.md: {len(found['decisions.md'])} decisions; record at least 3")
+
+    order = list(REQUIRED)
+    problems.sort(key=lambda p: order.index(p.split(":")[0]))  # stable: keeps each file's order
+    print(f"{len(found)} of {len(REQUIRED)} documents found in {root}\n")
+    for p in problems:
+        print(f"  {p}")
+    print("\nready to present" if not problems else f"\n{len(problems)} problems")
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1]))
+```
+
+It checks structure and a few facts, not whether the documents are good. That's
+for your audience. Present to someone playing Dana, ten minutes: the problem and
+the baseline, what you built, the pilot's numbers with their ranges, the
+recommendation, and the decision you need. Then answer questions for ten more; see
+[Communicating trade-offs](/customer-craft/working-with-stakeholders/communicating-trade-offs/).
+
+## Rubric
+
+The capstone is scored with the [shared rubric](/capstones/overview-and-rubric/).
+For this project, "solid" looks like:
+
+| Criterion | Solid here means |
+| --- | --- |
+| Problem | A scope with measured baselines and goals the sponsor agreed to |
+| System | Drafts from tracking data, exceptions routed, runs from a clean clone |
+| Evaluation | 100+ test emails, 150+ in the pilot, a time comparison, intervals |
+| Decisions | A decisions file from day one, including where you disagreed with the sponsor |
+| Safety | No sending without a person, ids not text in logs, no keys in documents |
+| Communication | Seven documents that pass the check, and a ten-minute presentation |
+
+**Done when** `check_deliverables.py docs/` prints `ready to present`, and you've
+given the presentation to someone and written down their questions.
+
+<Callout type="in-the-field" title="Disagreeing with the sponsor's number">
+"It's 60 to 70 percent" is a typical first-call number: honest, and from memory. Correct
+it privately and early, with the data, and keep it as a decision. A sponsor who
+takes a wrong number to their director is embarrassed once, and won't trust your
+next number either.
+</Callout>
+
+<Callout type="interview-angle">
+  For "tell me about a project you took from discovery to handoff", say: what the
+  customer asked for and what the data showed; the scope and success metrics we
+  agreed; what I built and how I measured it; the pilot's results with their range;
+  my recommendation; and what I handed over, to whom.
+</Callout>
+
+<Exercise title="Review the first-week draft" minutes={20}>
+A teammate wrote the first three documents. Run the check on them, then fix
+`scope.md`'s two sections using the baseline above. Is there a problem the check
+can't find?
+
+```sh
+uv run check_deliverables.py sample_docs
+```
+
+```txt wrap=false
+3 of 7 documents found in sample_docs
+
+  scope.md: 'Out of scope' is empty
+  scope.md: 'Success metrics' has no number
+  proposal.md: missing
+  eval-report.md: missing
+  pilot-report.md: missing
+  handoff.md: missing
+  decisions.md: 2 decisions; record at least 3
+
+7 problems
+```
+
+  <div slot="hint">
+
+  Missing documents are expected in week one. Look at `sample_docs/scope.md` and
+  `sample_docs/discovery-notes.md`, and compare their numbers with `baseline.py`'s
+  output.
+
+  </div>
+
+  <div slot="solution">
+
+  The four missing documents come later; the fixes now are in `scope.md`, and a
+  third decision for `decisions.md`, such as "exceptions get no draft".
+
+  ```md title="scope.md (the two fixed sections)"
+  ## Success metrics
+
+  Measured on plain "where is my shipment?" emails (no exception status) on the day
+  shift, over the four pilot weeks, against the four weeks before:
+
+  - First reply: at least 50% within 10 minutes (before: 0%; median 210 minutes).
+  - Hands-on time: under 3 minutes per email, from 6.6 (88 agent hours a week).
+  - Correct status: no more than 2 wrong statuses in 200 audited drafts.
+  - Use: agents send at least 70% of drafts with no more than light edits.
+
+  ## Out of scope
+
+  - Exceptions (address problem, damaged, held at customs): drafted by no one; routed
+    to an agent as today, with the tracking status attached.
+  - Sending without a person checking.
+  - Other topics: delivery changes, claims, billing, complaints.
+  - The evening shift, until the day shift's results are in.
+  ```
+
+  Every metric has a baseline from the data, a target, and a way to measure it. Out
+  of scope says what you won't do as plainly as what you will, so nobody is
+  surprised in week four.
+
+  The check can't find the other problem: `discovery-notes.md` says "60–70% of
+  email", the sponsor's estimate, as if it were measured. The data says 47%. Correct
+  it, note where each number came from, and tell Dana before she repeats it.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Check what people say against the data, and correct the sponsor early and privately.
+- Agree a scope with measured baselines and numeric goals before building.
+- Build the smallest thing that meets the scope; send the risky cases to a person.
+- With no real users, simulate the pilot honestly and say how in the report.
+- Seven documents, a ten-minute presentation, and a decision asked for at the end.
+</KeyTakeaways>

@@ -1,0 +1,36 @@
+questions:
+  - prompt: 'Your code does `const ticket = (await res.json()) as Ticket` and the API renames a field. What happens?'
+    options:
+      - The compiler reports an error
+      - It compiles, and fails or passes wrong data at runtime
+      - TypeScript validates the JSON automatically
+      - fetch throws an error
+    answer: 1
+    explanation: as only tells the compiler to trust you. Types are erased at runtime, so nothing checks the real data. Validate it with a schema instead.
+
+  - prompt: What does `event satisfies never` in the default branch of a switch on a discriminated union do?
+    options:
+      - It throws at runtime for unknown events
+      - It's a compile error if any variant of the union isn't handled
+      - It silences type errors
+      - It converts the event to a string
+    answer: 1
+    explanation: If every variant is handled, event has type never there. Add a variant without a case and the compiler flags this line.
+
+  - prompt: Why derive types with `z.infer<typeof Schema>` instead of writing an interface by hand?
+    options:
+      - It makes the code run faster
+      - The type comes from the schema, so the runtime check and the type can't drift apart
+      - Interfaces don't work with Zod
+      - It removes the need for runtime validation
+    answer: 1
+    explanation: One definition gives you both the validator and the type. Change the schema and the type follows.
+
+  - prompt: An env var DEBUG is set to the string "false". What does z.coerce.boolean() produce?
+    options:
+      - 'false'
+      - 'true, because any non-empty string is truthy'
+      - An error
+      - undefined
+    answer: 1
+    explanation: Coercion uses JavaScript truthiness, so "false" becomes true. Use z.stringbool(), which understands true/false, 1/0, yes/no, and on/off.

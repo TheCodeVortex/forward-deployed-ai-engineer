@@ -1,0 +1,33 @@
+questions:
+  - prompt: You rebased your feature branch onto the latest main. Why push with --force-with-lease instead of --force?
+    options:
+      - It's faster
+      - It refuses to overwrite the remote branch if someone else pushed to it since you last fetched
+      - It keeps the old commits on the remote as a backup
+      - It's required for pull requests
+    answer: 1
+    explanation: A rebase rewrites commit IDs, so a force push is needed. The lease check protects a teammate's commits from being silently overwritten.
+  - prompt: During a rebase, Git stops with a conflict in a prompt file. What should you do?
+    options:
+      - Keep your version, because your branch is the newer work
+      - Keep the HEAD version, because main is always right
+      - Understand what each change was for, combine them, run the tests, then git add and git rebase --continue
+      - Run git rebase --skip to drop the conflicting commit
+    answer: 2
+    explanation: A conflict resolution is a code change. Both sides usually had a reason, and the correct result often keeps both.
+  - prompt: You ran git reset --hard HEAD~1 and lost a commit you needed. How do you get it back?
+    options:
+      - It's gone; reset --hard deletes commits immediately
+      - Find it with git reflog, then git reset --hard to that entry
+      - Run git revert HEAD
+      - Re-clone the repository
+    answer: 1
+    explanation: The reflog records every position of HEAD, and Git keeps those commits for at least 30 days by default. Only uncommitted changes are truly lost.
+  - prompt: You notice an API key in a commit that's already pushed. What comes first?
+    options:
+      - Rewrite history with git filter-repo
+      - Delete the file in a new commit
+      - Revoke and rotate the key
+      - Make the repository private
+    answer: 2
+    explanation: Once pushed, assume the key is compromised. Rotating it makes the leaked value useless; cleaning history is a separate, slower step.

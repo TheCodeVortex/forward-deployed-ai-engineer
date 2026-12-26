@@ -1,0 +1,351 @@
+---
+title: Node and TypeScript setup
+description: Set up a TypeScript project on Node.js with ESM and a strict tsconfig, run TypeScript files directly, and add ESLint and Prettier.
+type: lesson
+status: complete
+level: beginner
+estimatedTime: 35
+objectives:
+  - Choose a Node.js version and keep it consistent across machines
+  - Create a TypeScript project with ESM and a strict tsconfig
+  - Run TypeScript files directly during development
+  - Set up type-aware linting and formatting
+tags: [foundations, typescript, node, tooling]
+lastUpdated: 2026-12-25
+lastVerified: 2026-12-25
+sources:
+  - label: Node.js release schedule
+    url: https://nodejs.org/en/about/previous-releases
+  - label: Running TypeScript natively (Node.js docs)
+    url: https://nodejs.org/api/typescript.html
+  - label: TSConfig reference
+    url: https://www.typescriptlang.org/tsconfig/
+  - label: typescript-eslint getting started
+    url: https://typescript-eslint.io/getting-started/
+sidebar:
+  order: 1
+---
+
+import { Callout, Exercise, FileTree, KeyTakeaways, Quiz } from '~/components/mdx';
+
+TypeScript is the other language you'll meet most on AI engagements. Customer web
+apps, internal tools, and a lot of agent code are written in it, and both the
+Anthropic SDK and most MCP servers have first-class TypeScript support.
+
+This lesson sets up a project you can reuse: modern ES modules, strict types,
+TypeScript you can run without a build step, and linting that catches async bugs.
+
+## Node.js versions
+
+Use a **long-term support (LTS)** version of Node.js for anything a customer will
+run. LTS versions get security fixes for about two and a half years.
+
+| Version | Status in December 2026 |
+| ------- | ----------------------- |
+| Node 26 | Active LTS, supported until April 2029. Use this for new projects. |
+| Node 24 | Maintenance LTS until April 2028. Fine for existing projects. |
+| Node 22 | Maintenance LTS until April 2027. Plan upgrades now. |
+| Node 20 | End of life since April 2026. Upgrade. |
+| Node 27 | Alpha. The stable release is planned for April 2027. |
+
+Node used to release two major versions a year and make only the even-numbered ones
+LTS. From Node 27, there's one major release a year, in April, and each becomes LTS
+in October. The [release schedule](https://nodejs.org/en/about/previous-releases)
+has the current dates.
+
+Pin the version in the project so every machine and CI use the same one:
+
+```json title="package.json (excerpt)"
+{
+  "engines": { "node": ">=26" }
+}
+```
+
+A version manager like [fnm](https://github.com/Schniz/fnm) or
+[nvm](https://github.com/nvm-sh/nvm) reads a `.nvmrc` file (containing just `26`)
+and switches automatically when you enter the folder.
+
+This wiki uses **npm**, which comes with Node. pnpm and Yarn work too. In a customer
+repository, use whichever their lockfile says: `package-lock.json` for npm,
+`pnpm-lock.yaml` for pnpm, `yarn.lock` for Yarn.
+
+## Create the project
+
+```bash
+mkdir support-bot && cd support-bot
+npm init -y
+npm pkg set type=module
+npm install -D typescript@6 @types/node
+```
+
+`type: module` makes every `.js` file an ES module, so you use `import` and `export`,
+not `require`. That's the standard for new Node code.
+
+<Callout type="note" title="Why TypeScript 6 and not 7?">
+  TypeScript 7, the much faster native compiler, is the latest release. But the
+  linting setup below, typescript-eslint, supports TypeScript only up to 6.0 so far.
+  Until it supports 7, install `typescript@6`. Check the typescript-eslint docs for
+  the current supported range: when 7 is supported, upgrade and enjoy the speed.
+</Callout>
+
+## A strict tsconfig
+
+```json title="tsconfig.json"
+{
+  "compilerOptions": {
+    "target": "esnext",
+    "module": "nodenext",
+    "types": ["node"],
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true,
+    "rewriteRelativeImportExtensions": true,
+    "rootDir": "src",
+    "outDir": "dist",
+    "skipLibCheck": true
+  },
+  "include": ["src"]
+}
+```
+
+What the important options do:
+
+| Option | Effect |
+| ------ | ------ |
+| `module: nodenext` | Follows Node's own rules for ES modules and imports |
+| `strict` | Turns on every strict check, including `null` checks. Always on. |
+| `noUncheckedIndexedAccess` | `items[0]` is typed `Item \| undefined`, because the array might be empty |
+| `erasableSyntaxOnly` | Rejects syntax Node can't run directly, like `enum`. See below. |
+| `verbatimModuleSyntax` | Type-only imports must say `import type`, so they're removed cleanly |
+| `rewriteRelativeImportExtensions` | Lets you import `./greet.ts` and compiles it to `./greet.js` |
+
+`noUncheckedIndexedAccess` isn't part of `strict`, but it catches one of the most
+common bugs in integration code: reading the first result of a list that came back
+empty.
+
+## Run TypeScript directly
+
+Node 23.6 and later run TypeScript files directly. Node removes the type annotations
+and runs what's left, with no build step:
+
+```ts title="src/greet.ts"
+export function greet(name: string): string {
+  return `Hello, ${name}!`;
+}
+```
+
+```ts title="src/index.ts"
+import { greet } from "./greet.ts";
+
+interface User {
+  name: string;
+}
+
+const user: User = { name: "Ada" };
+console.log(greet(user.name), process.version);
+```
+
+```bash
+node src/index.ts
+node --watch src/index.ts   # restart on every save
+```
+
+Note the `.ts` extension in the import. Node needs real file names, and
+`rewriteRelativeImportExtensions` makes `tsc` rewrite them to `.js` when you build.
+
+Node only **removes** types. It doesn't check them, and it can't run TypeScript
+features that generate code, such as `enum` and constructor parameter properties.
+`erasableSyntaxOnly` makes the compiler reject those, so code that type-checks also
+runs in Node. Use a union of strings instead of an enum:
+
+```ts
+type Priority = "low" | "normal" | "urgent"; // instead of enum Priority { ... }
+```
+
+<Callout type="tip" title="tsx: TypeScript on any Node version">
+  On Node versions before 23.6, or for code that uses `enum`, use
+  [tsx](https://tsx.is/): `npx tsx src/index.ts`. It runs full TypeScript on Node 20
+  and later. The Claude API lessons in Track 3 use tsx so they work on every
+  supported Node version.
+</Callout>
+
+Type checking is a separate step. Run `tsc` for it, either in your editor (VS Code
+does this automatically), or from the command line:
+
+```bash
+npx tsc --noEmit   # check types only
+npx tsc            # check and compile to dist/
+```
+
+## Linting and formatting
+
+The TypeScript compiler checks types. **ESLint** with
+[typescript-eslint](https://typescript-eslint.io/) catches bugs that are type-correct
+but still wrong. The most important one in async code is a forgotten `await`.
+**Prettier** formats code so nobody argues about style.
+
+```bash
+npm install -D eslint @eslint/js typescript-eslint prettier
+```
+
+```js title="eslint.config.js"
+import js from "@eslint/js";
+import { defineConfig } from "eslint/config";
+import tseslint from "typescript-eslint";
+
+export default defineConfig(
+  { ignores: ["dist/"] },
+  js.configs.recommended,
+  tseslint.configs.strictTypeChecked,
+  {
+    languageOptions: {
+      parserOptions: {
+        projectService: { allowDefaultProject: ["eslint.config.js"] },
+      },
+    },
+    rules: {
+      // Allow `${count}` in template strings. Objects and null are still errors.
+      "@typescript-eslint/restrict-template-expressions": ["error", { allowNumber: true }],
+    },
+  },
+);
+```
+
+`strictTypeChecked` uses type information, so it can catch bugs like this one:
+
+```ts
+async function saveTicket(id: number): Promise<void> {
+  /* ... */
+}
+
+saveTicket(42); // runs without waiting, and any error disappears
+```
+
+```text
+2:1  error  Promises must be awaited, end with a call to .catch, end with a call to
+            .then with a rejection handler or be explicitly marked as ignored with
+            the `void` operator  @typescript-eslint/no-floating-promises
+```
+
+A floating promise means the code moves on before the work is done, and if it
+fails, nobody hears about it. In a webhook handler, that's a lost event.
+
+Prettier works without configuration. This wiki allows 100 characters per line, to
+match the Python setup, and Prettier skips the files listed in `.gitignore`:
+
+```json title=".prettierrc.json"
+{ "printWidth": 100 }
+```
+
+```txt title=".gitignore"
+node_modules/
+dist/
+.env
+```
+
+## Scripts
+
+Put the commands in `package.json` so everyone runs the same thing:
+
+```json title="package.json (excerpt)"
+{
+  "scripts": {
+    "dev": "node --watch src/index.ts",
+    "build": "tsc",
+    "start": "node dist/index.js",
+    "check": "tsc --noEmit && eslint . && prettier --check ."
+  }
+}
+```
+
+Run them with `npm run check`, or `node --run check`, which starts faster because it
+skips npm.
+
+<Callout type="tip" title="Environment variables without a library">
+  `node --env-file=.env src/index.ts` loads a `.env` file into `process.env`, with
+  no `dotenv` package needed. Use `--env-file-if-exists` if the file is optional.
+  Commit a `.env.example`, never the `.env` itself.
+</Callout>
+
+<Callout type="in-the-field">
+  Customer TypeScript codebases vary a lot: CommonJS and `require`, old Node
+  versions, Webpack builds, `tsconfig` files with `strict` turned off. Don't convert
+  their whole project on day one. Match what's there, turn on stricter checks for
+  the files you write, and propose the bigger migration as a separate piece of work.
+</Callout>
+
+<Exercise title="A project template you'll reuse" minutes={25}>
+  Build a TypeScript template for every Node service in this wiki:
+
+  1. Create `fde-template-ts` with ESM, Node 26 pinned, and the strict tsconfig.
+  2. Add ESLint with typescript-eslint and Prettier.
+  3. Write `src/index.ts` that reads `GREETING` from the environment (default
+     `"Hello"`) and prints it with a name. Load it from `.env` with `--env-file`, and
+     add a `.env.example`.
+  4. Add the scripts from this lesson, and make `npm run check` pass.
+
+  <div slot="hint">
+    `process.env.GREETING` has type `string | undefined`. Use `??` to supply the
+    default. The `dev` script becomes
+    `node --env-file-if-exists=.env --watch src/index.ts`.
+  </div>
+
+  <div slot="solution">
+
+  ```bash
+  mkdir fde-template-ts && cd fde-template-ts
+  npm init -y
+  npm pkg set type=module engines.node=">=26"
+  npm install -D typescript@6 @types/node eslint @eslint/js typescript-eslint prettier
+  ```
+
+  Add `tsconfig.json`, `eslint.config.js`, `.prettierrc.json`, and `.gitignore` from
+  this lesson, then:
+
+  ```ts title="src/index.ts"
+  const greeting = process.env.GREETING ?? "Hello";
+
+  export function greet(name: string): string {
+    return `${greeting}, ${name}!`;
+  }
+
+  console.log(greet("FDE"));
+  ```
+
+  ```txt title=".env.example"
+  # Copy to .env to override. Never commit .env.
+  GREETING=Hello
+  ```
+
+  ```json title="package.json (excerpt)"
+  {
+    "scripts": {
+      "dev": "node --env-file-if-exists=.env --watch src/index.ts",
+      "build": "tsc",
+      "start": "node --env-file-if-exists=.env dist/index.js",
+      "check": "tsc --noEmit && eslint . && prettier --check ."
+    }
+  }
+  ```
+
+  ```bash
+  npx prettier --write .
+  npm run check
+  node --env-file-if-exists=.env src/index.ts
+  ```
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Use the active Node LTS (Node 26 in December 2026) and pin it in `engines` and `.nvmrc`.
+- Use ESM (`"type": "module"`) and a strict tsconfig with `noUncheckedIndexedAccess`.
+- Node runs `.ts` files directly by stripping types. `erasableSyntaxOnly` keeps your
+  code compatible, and `tsc --noEmit` does the type checking.
+- Add typescript-eslint's type-checked rules to catch floating promises and other
+  async bugs, and Prettier for formatting.
+- In customer codebases, match what's there first.
+</KeyTakeaways>

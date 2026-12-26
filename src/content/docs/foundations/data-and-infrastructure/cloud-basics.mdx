@@ -1,0 +1,318 @@
+---
+title: Cloud basics
+description: The cloud concepts customers expect you to know, including compute, storage, networking, identity and least privilege, and the equivalent services on AWS, Google Cloud, and Azure.
+type: lesson
+status: complete
+level: beginner
+estimatedTime: 50
+prerequisites:
+  - foundations/data-and-infrastructure/docker-basics
+objectives:
+  - Choose between VMs, containers, and serverless for a workload
+  - Explain VPCs, private endpoints, and egress controls
+  - Read and write least-privilege IAM policies, and avoid long-lived keys
+  - Recognize equivalent services across AWS, Google Cloud, and Azure
+tags: [foundations, cloud, iam, networking, aws, gcp, azure]
+lastUpdated: 2026-12-25
+lastVerified: 2026-12-25
+sources:
+  - label: AWS IAM policy reference
+    url: https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies.html
+  - label: Google Cloud IAM overview
+    url: https://cloud.google.com/iam/docs/overview
+  - label: Azure role-based access control
+    url: https://learn.microsoft.com/en-us/azure/role-based-access-control/overview
+  - label: Boto3 credentials
+    url: https://boto3.amazonaws.com/v1/documentation/api/latest/guide/credentials.html
+  - label: Moto (mock AWS services)
+    url: https://docs.getmoto.org/
+  - label: Claude models overview
+    url: https://platform.claude.com/docs/en/about-claude/models/overview
+sidebar:
+  order: 4
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz, Term } from '~/components/mdx';
+
+Your code will run in the customer's cloud account, not yours. You won't own it,
+you'll have far fewer permissions than you'd like, and their platform and
+security teams will decide how it's deployed. To work well with them, you need
+the vocabulary and a few patterns that every enterprise cloud setup shares.
+
+Most large companies use at least one of the three big providers, and many use
+two. The concepts are the same on all of them; only the names change.
+
+## Compute: VMs, containers, and serverless
+
+| Option | What you manage | Good for | Watch out for |
+| ------ | --------------- | -------- | ------------- |
+| **Virtual machines** | The OS, patches, scaling | Legacy software, GPUs, full control | You own patching and uptime |
+| **Managed containers** | The image | Most APIs and workers | Cold starts on scale-to-zero platforms |
+| **Kubernetes** | Image and manifests (the cluster is often run by the platform team) | Companies that already standardized on it | Complexity, if you have to run the cluster yourself |
+| **Functions** | Code only | Small event handlers, webhooks, glue | Time limits, and awkward for long LLM calls |
+
+For an AI service, **managed containers** are the usual default. The image you
+built in [Docker basics](/foundations/data-and-infrastructure/docker-basics/) runs
+unchanged on all three clouds, and long-running streaming requests are fine.
+If the customer already runs Kubernetes, deploy there, because their platform
+team will support it.
+
+<Callout type="note">
+  Check timeouts end to end. A long Claude response can take minutes. Load
+  balancers, API gateways, and functions often cut connections at 30 to 60 seconds
+  by default. Stream the response, and raise the limits where the platform allows.
+</Callout>
+
+## Storage and databases
+
+- **Object storage** (S3, Cloud Storage, Blob Storage) holds files: exports,
+  documents for retrieval, model inputs and outputs, eval results. It's cheap,
+  durable, and addressed by bucket and key, not by a real directory tree.
+- **Managed relational databases** run Postgres for you, with backups, patching,
+  and failover. Use them instead of Postgres on a VM.
+- **Managed key-value and document stores** (DynamoDB, Firestore, Cosmos DB) suit
+  simple, high-volume lookups.
+- **Vector search** is offered by managed Postgres with `pgvector`, by dedicated
+  services, and by the search products on each cloud. [Track 5](/rag/) covers choosing one.
+
+Reading from object storage is a typical first task: the customer drops a nightly
+export into a bucket, and your job reads it. Notice what's missing from this code:
+
+```python title="exports.py"
+import json
+import os
+from typing import Any
+
+import boto3
+
+BUCKET = os.environ.get("EXPORT_BUCKET", "acme-support-exports")
+PREFIX = "tickets/"
+
+
+def load_tickets(s3: Any, bucket: str = BUCKET) -> list[dict[str, Any]]:
+    """Read every JSON Lines export under tickets/ in the bucket."""
+    tickets: list[dict[str, Any]] = []
+    for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=PREFIX):
+        for obj in page.get("Contents", []):
+            body = s3.get_object(Bucket=bucket, Key=obj["Key"])["Body"].read()
+            tickets.extend(json.loads(line) for line in body.splitlines() if line)
+    return tickets
+
+
+if __name__ == "__main__":
+    # No keys in the code: boto3 finds credentials itself, from the environment,
+    # an SSO profile, or the role attached to the container or VM it runs on.
+    s3 = boto3.client("s3")
+    print(f"{len(load_tickets(s3))} tickets")
+```
+
+There are no access keys. The same code runs on your laptop, after you sign in
+with `aws sso login`, and in production, where the container's role supplies
+temporary credentials. The Google Cloud and Azure SDKs work the same way, through
+Application Default Credentials and `DefaultAzureCredential`.
+
+You can test cloud code without an account. [Moto](https://docs.getmoto.org/)
+fakes AWS services in memory:
+
+```sh
+uv add boto3
+uv add --dev "moto[s3]" pytest
+```
+
+```python title="test_exports.py"
+import boto3
+from moto import mock_aws
+
+from exports import load_tickets
+
+
+@mock_aws
+def test_load_tickets_reads_every_file_under_the_prefix() -> None:
+    s3 = boto3.client("s3", region_name="eu-west-1")
+    s3.create_bucket(
+        Bucket="exports", CreateBucketConfiguration={"LocationConstraint": "eu-west-1"}
+    )
+    s3.put_object(Bucket="exports", Key="tickets/2026-12-01.jsonl", Body=b'{"id": 1}\n{"id": 2}\n')
+    s3.put_object(Bucket="exports", Key="tickets/2026-12-02.jsonl", Body=b'{"id": 3}\n')
+    s3.put_object(Bucket="exports", Key="contracts/acme.jsonl", Body=b'{"id": 99}\n')
+
+    assert [t["id"] for t in load_tickets(s3, "exports")] == [1, 2, 3]
+```
+
+## Networking: VPCs, private endpoints, and egress
+
+Enterprise networks are built to keep traffic private:
+
+- A **VPC** (on Azure, a VNet) is a private network inside the cloud. It's split
+  into **subnets**. Public subnets can be reached from the internet; private
+  subnets can't, and that's where your service and database belong.
+- **Security groups** and **firewall rules** decide which traffic may reach each
+  resource: for example, only the API may connect to the database on port 5432.
+- **Private endpoints** (PrivateLink, Private Service Connect, Private Link) let
+  resources reach managed services, such as storage or a model API, over the
+  provider's private network instead of the public internet.
+- **Egress** is outbound traffic. Many enterprises block it by default, or force
+  it through a proxy that only allows approved domains.
+
+Egress is where AI projects most often get stuck. Your service needs to reach the
+model API, and in a locked-down network it can't until someone approves it. Raise
+it in the first week, with the exact hostnames and ports. Alternatively, use the
+model through the customer's own cloud: Claude is available on Amazon Bedrock,
+Google Cloud's Vertex AI, and Microsoft Foundry. That keeps traffic on a private
+endpoint and billing on their existing cloud agreement, and it can satisfy
+<Term id="data-residency" /> requirements by choosing the region.
+
+<Callout type="in-the-field">
+  Ask for a network diagram early, even a rough one, and ask three questions: where
+  will our service run, what can it reach, and who approves changes to that? A
+  firewall change can take one day or six weeks, depending on the company, and you
+  want to know which before you plan the pilot.
+</Callout>
+
+## IAM and least privilege
+
+**Identity and access management** answers "who can do what to which resource".
+The building blocks are the same everywhere:
+
+- A **principal** is who's asking: a person, or a workload such as your container.
+- A **role** is a set of permissions that principals can take on.
+- A **policy** lists which actions are allowed on which resources.
+
+Apply <Term id="least-privilege" />: grant only the actions and resources the
+workload needs. Here is what `exports.py` needs, as an AWS policy: list the
+`tickets/` prefix of one bucket, and read objects under it, nothing more:
+
+```json title="read-ticket-exports.json"
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ListTicketExports",
+      "Effect": "Allow",
+      "Action": "s3:ListBucket",
+      "Resource": "arn:aws:s3:::acme-support-exports",
+      "Condition": { "StringLike": { "s3:prefix": ["tickets/*"] } }
+    },
+    {
+      "Sid": "ReadTicketExports",
+      "Effect": "Allow",
+      "Action": "s3:GetObject",
+      "Resource": "arn:aws:s3:::acme-support-exports/tickets/*"
+    }
+  ]
+}
+```
+
+Listing is an action on the **bucket**, and reading is an action on **objects**,
+so they need separate statements with different resource ARNs. Compare this with
+the policy you'll be tempted to ask for, `"Action": "s3:*", "Resource": "*"`: that
+one can read every bucket in the account, including ones holding data you must
+never touch, and delete them.
+
+Rules that keep you out of trouble:
+
+- **No long-lived keys.** Attach a role to the workload (an IAM role for the task
+  or instance, a service account on Google Cloud, a managed identity on Azure).
+  For CI, use OIDC federation so GitHub Actions gets short-lived credentials,
+  instead of storing a key as a secret.
+- **Separate identities per service.** The API and the nightly job get different
+  roles, so a bug in one can't use the other's access.
+- **Ask for what you need, with a reason.** A request such as "read-only on
+  `acme-support-exports/tickets/*` so the triage job can load the nightly export"
+  gets approved faster than "S3 access".
+
+## The same architecture on three clouds
+
+| Need | AWS | Google Cloud | Azure |
+| ---- | --- | ------------ | ----- |
+| Run a container | ECS on Fargate | Cloud Run | Container Apps |
+| Kubernetes | EKS | GKE | AKS |
+| Functions | Lambda | Cloud Run functions | Azure Functions |
+| Object storage | S3 | Cloud Storage | Blob Storage |
+| Managed Postgres | RDS for PostgreSQL, Aurora | Cloud SQL, AlloyDB | Azure Database for PostgreSQL |
+| Message queue | SQS | Pub/Sub | Service Bus |
+| Secrets | Secrets Manager | Secret Manager | Key Vault |
+| Workload identity | IAM role | Service account | Managed identity |
+| Private network | VPC | VPC | VNet |
+| Private access to services | PrivateLink | Private Service Connect | Private Link |
+| Logs and metrics | CloudWatch | Cloud Logging, Cloud Monitoring | Azure Monitor |
+| Claude | Amazon Bedrock | Vertex AI | Microsoft Foundry |
+
+Two more things matter on every cloud:
+
+- **Regions.** Resources live in a region, such as `eu-west-1` or
+  `europe-west4`. Put your service in the same region as the data, both for
+  latency and because data residency rules may require it.
+- **Cost.** You pay for compute time, storage, and data transfer. Traffic leaving
+  the cloud (egress) and between regions is the cost people forget. Tag every
+  resource you create with the project and owner, so the customer can see what it
+  costs and clean it up later.
+
+<Exercise title="Map one architecture onto three clouds" minutes={25}>
+  A customer wants a ticket-triage service: a containerized API that receives
+  helpdesk webhooks, puts them on a queue, and a worker that reads the queue,
+  calls Claude, and writes results to Postgres. The worker also reads nightly
+  exports from object storage, and needs one secret: the helpdesk API token.
+
+  1. Name the service you'd use for each component on AWS, Google Cloud, and Azure.
+  2. List the permissions the **worker** needs, and nothing more.
+  3. List the network paths that need to be open.
+
+  <div slot="hint">
+    Use the table above. For permissions, go through what the worker does: receive
+    and delete queue messages, read one export prefix, read one secret, call the
+    model, and connect to the database. The worker never receives webhooks, so it
+    needs no inbound traffic from the internet.
+  </div>
+
+  <div slot="solution">
+
+  | Component | AWS | Google Cloud | Azure |
+  | --------- | --- | ------------ | ----- |
+  | API and worker containers | ECS on Fargate | Cloud Run | Container Apps |
+  | Queue | SQS | Pub/Sub | Service Bus |
+  | Database | RDS for PostgreSQL | Cloud SQL for PostgreSQL | Azure Database for PostgreSQL |
+  | Exports | S3 | Cloud Storage | Blob Storage |
+  | Helpdesk token | Secrets Manager | Secret Manager | Key Vault |
+  | Model | Amazon Bedrock, or the Claude API through approved egress | Vertex AI, or the Claude API | Microsoft Foundry, or the Claude API |
+  | Worker identity | IAM task role | Service account | Managed identity |
+
+  The worker's permissions, scoped to single resources:
+
+  - Receive and delete messages on **one** queue (on AWS, `sqs:ReceiveMessage` and
+    `sqs:DeleteMessage` on that queue's ARN).
+  - List and read **one** prefix in the exports bucket, as in the policy above.
+  - Read **one** secret (`secretsmanager:GetSecretValue` on that secret's ARN, the
+    Secret Manager Secret Accessor role on that secret, or the Key Vault Secrets
+    User role on that vault).
+  - Invoke **only the model IDs** you use, if you call Claude through the cloud
+    provider.
+  - Connect to the database as a dedicated user that can only touch the triage
+    tables. Database permissions live in Postgres, not in cloud IAM.
+
+  The worker doesn't need permission to send to the queue (the API does that),
+  write to the bucket, or manage any of these resources.
+
+  Network paths: the helpdesk to the API over HTTPS (the only inbound path from the
+  internet), the API and worker to the queue, the worker to the database on port
+  5432, the worker to storage, secrets, and the model API through private endpoints,
+  or through the egress proxy for anything outside the cloud. The database gets no
+  public address at all.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Managed containers are the default for AI services. Check timeouts end to end
+  for long model calls.
+- Use object storage for files and managed Postgres for relational data, and
+  test cloud code offline with fakes such as Moto.
+- Put services and databases in private subnets, reach managed services through
+  private endpoints, and raise egress needs in week one.
+- Grant least privilege: specific actions on specific resources, a separate
+  identity per workload, and no long-lived keys.
+- The big three clouds offer the same building blocks under different names, and
+  Claude is available on all three.
+</KeyTakeaways>

@@ -1,0 +1,418 @@
+---
+title: Letting the model think
+description: Get better results on hard tasks with thinking and effort, write prompts that help reasoning instead of cutting it short, debug prompts with thinking summaries, and move to code what code does better.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 45
+prerequisites:
+  - llm-fundamentals/how-llms-work/reasoning-and-extended-thinking
+  - prompt-engineering/prompting-patterns/clear-instructions
+objectives:
+  - Choose effort for tasks that need reasoning, by measuring
+  - Write prompts that help reasoning, and avoid ones that get declined
+  - Use thinking summaries to debug prompts
+  - Weigh the cost and latency of thinking, and move deterministic steps to code
+tags: [prompt-engineering, thinking, effort, evals]
+lastUpdated: 2026-12-25
+lastVerified: 2026-12-25
+sources:
+  - label: Thinking (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/thinking
+  - label: Adaptive thinking (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/adaptive-thinking
+  - label: Prompting best practices, Thinking and reasoning (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices#thinking-and-reasoning
+  - label: Prompting Claude Opus 5.6 (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-6
+sidebar:
+  order: 4
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz, Term } from '~/components/mdx';
+
+Some tasks need more than recall: applying a policy with exceptions, checking dates,
+working out an amount, debugging a failure. Current Claude models handle this by
+<Term id="thinking">thinking</Term> before they answer. You don't switch it on or
+write "think step by step"; you control how much with effort, and your prompt can
+help or hinder it. This lesson is about the prompt side, and about the steps that
+belong in code instead.
+
+## Thinking and effort on current models
+
+[Reasoning and thinking](/llm-fundamentals/how-llms-work/reasoning-and-extended-thinking/)
+in Track 2 covers the mechanics. In short, for an API project:
+
+- **Thinking is adaptive.** The model decides per request whether and how much to
+  think. On Claude Opus 5.6 and Sonnet 5.6 it's always on, and the setting you
+  control is <Term id="effort" />: `low` to `max`, in `output_config`, with `medium`
+  as the default on both.
+- **Thinking tokens are output tokens.** They're billed at the output price and
+  counted in `usage.output_tokens`; `usage.output_tokens_details.thinking_tokens`
+  shows how many were thinking.
+- **`max_tokens` caps thinking and answer together.** Set it high enough for both,
+  or a long think ends in `stop_reason: "max_tokens"` with no answer.
+- **The response holds no raw reasoning.** Each thinking block is empty by default,
+  or a readable summary if you ask for one.
+
+## Prompts that help reasoning
+
+Anthropic's guidance for reasoning, applied to a prompt:
+
+- **Prefer a general instruction to a prescribed procedure.** "Think thoroughly about
+  which rule applies" often does better than a step-by-step plan you wrote, because
+  the model's own reasoning can go further than the plan.
+- **Show worked examples** when you want a method followed: the problem, the method,
+  and the answer. The model applies the method in its own thinking.
+- **Ask for a check against criteria**, such as "before you reply, check the amount
+  against the policy's rule for that item". This catches errors, especially in
+  calculations and code.
+- **Ask for the working on number-only answers.** When you ask Claude Opus 5.6 for a
+  number alone at `low` or `medium` effort, it occasionally skips steps and
+  miscalculates. Anthropic suggests telling it to work the calculation out step by
+  step, in its thinking or with a tool, even when the reply is the number only.
+- **State precedence when rules overlap.** "Faulty rules apply to sale items too"
+  saves the model from deciding which rule wins.
+
+And two things to avoid:
+
+- **Don't ask for the reasoning in the reply.** Old prompts say "think step by step
+  in `<thinking>` tags, then answer". On current models the thinking happens anyway,
+  and models with safety classifiers can decline a prompt that asks for written-out
+  reasoning, with `stop_reason: "refusal"`. Keep the reply for the answer.
+- **Don't prefill or force a format that cuts thinking short.** Prefilling the
+  assistant turn returns a 400 on current models; to get a fixed shape, use
+  [structured outputs](/claude-api/tool-use/structured-outputs/).
+
+If the model thinks more than a task needs, lower the effort first. A prompt line
+such as "When in doubt, respond directly" helps on some models, but effort is the
+more reliable control.
+
+## Measure: effort, prompt, or code?
+
+This comparison runs return decisions through four variants. Each case needs a day
+count and an amount, and the policy has overlapping rules: faulty sale items, an
+exact 30-day boundary, and an item cheaper than the return shipping.
+
+```python title="returns_check.py"
+"""Compare effort levels and prompt fixes on return decisions that need date arithmetic.
+
+Usage: python returns_check.py   (needs compare_prompts.py next to it)
+"""
+
+import json
+from datetime import date
+from pathlib import Path
+
+from compare_prompts import Case, Variant, compare
+
+POLICY = """You decide whether a returned item qualifies for a refund, for an online
+homeware shop. Apply this policy exactly:
+
+- Faulty items: refund the full price if today is at most 90 days after the delivery
+  date, used or not. No shipping charge. This applies to sale items too.
+- Unused items that aren't faulty: refund the price minus 4.95 return shipping if
+  today is at most 30 days after the delivery date.
+- Sale items that are unused and not faulty: store credit for the price minus 4.95
+  if today is at most 14 days after the delivery date.
+- Used items that aren't faulty: not eligible.
+- A refund or credit is never negative: if 4.95 is more than the price, it's 0.00.
+
+Reply with exactly one of these, and nothing else:
+refund <amount>
+credit <amount>
+not eligible
+Write amounts with two decimals, such as "refund 45.05"."""
+
+WORK_IT_OUT = """
+
+Before you reply, work out the number of days and the amount step by step in your
+thinking, even though your reply is the decision only."""
+
+
+def order(case: Case, *, with_days: bool = False) -> str:
+    lines = [
+        f"price: {case['price']}",
+        f"delivered: {case['delivered']}",
+        f"today: {case['today']}",
+        f"condition: {case['condition']}",
+        f"faulty: {'yes' if case['faulty'] else 'no'}",
+        f"sale item: {'yes' if case['sale'] else 'no'}",
+    ]
+    if with_days:  # do the date arithmetic in code, where it can't go wrong
+        days = (date.fromisoformat(case["today"]) - date.fromisoformat(case["delivered"])).days
+        lines.append(f"days since delivery: {days}")
+    return "<order>\n" + "\n".join(lines) + "\n</order>"
+
+
+def score(case: Case, text: str) -> str | None:
+    answer = text.strip().lower()
+    return None if answer == case["answer"] else f"said {answer!r}, expected {case['answer']!r}"
+
+
+def main() -> None:
+    lines = Path("returns.jsonl").read_text(encoding="utf-8").splitlines()
+    cases = [json.loads(line) for line in lines if line]
+    variants = [
+        Variant("policy @ low", POLICY, order, effort="low"),
+        Variant("policy @ high", POLICY, order, effort="high"),
+        Variant("work it out @ low", POLICY + WORK_IT_OUT, order, effort="low"),
+        Variant("days in code @ low", POLICY, lambda c: order(c, with_days=True), effort="low"),
+    ]
+    compare(variants, cases, score, runs=3)
+
+
+if __name__ == "__main__":
+    main()
+```
+
+```json title="returns.jsonl"
+{"id": "r01", "price": "50.00", "delivered": "2026-12-01", "today": "2026-12-20", "condition": "unused", "faulty": false, "sale": false, "answer": "refund 45.05"}
+{"id": "r02", "price": "89.99", "delivered": "2026-11-10", "today": "2026-12-10", "condition": "unused", "faulty": false, "sale": false, "answer": "refund 85.04"}
+{"id": "r03", "price": "89.99", "delivered": "2026-11-09", "today": "2026-12-10", "condition": "unused", "faulty": false, "sale": false, "answer": "not eligible"}
+{"id": "r04", "price": "120.00", "delivered": "2026-09-20", "today": "2026-12-10", "condition": "used", "faulty": true, "sale": false, "answer": "refund 120.00"}
+{"id": "r05", "price": "120.00", "delivered": "2026-09-01", "today": "2026-12-10", "condition": "used", "faulty": true, "sale": false, "answer": "not eligible"}
+{"id": "r06", "price": "35.50", "delivered": "2026-12-01", "today": "2026-12-12", "condition": "unused", "faulty": false, "sale": true, "answer": "credit 30.55"}
+{"id": "r07", "price": "35.50", "delivered": "2026-11-25", "today": "2026-12-12", "condition": "unused", "faulty": false, "sale": true, "answer": "not eligible"}
+{"id": "r08", "price": "60.00", "delivered": "2026-12-07", "today": "2026-12-12", "condition": "used", "faulty": false, "sale": false, "answer": "not eligible"}
+{"id": "r09", "price": "24.00", "delivered": "2026-11-01", "today": "2026-12-12", "condition": "used", "faulty": true, "sale": true, "answer": "refund 24.00"}
+{"id": "r10", "price": "4.50", "delivered": "2026-12-09", "today": "2026-12-12", "condition": "unused", "faulty": false, "sale": false, "answer": "refund 0.00"}
+```
+
+The variants test three fixes for the same failures: more effort, a prompt line that
+asks for the working, and doing the day count in code. Each variant sets its own
+effort with the `effort` field of `Variant` in `compare_prompts.py`. Run it with
+`compare_prompts.py` next to it:
+
+```sh
+uv add anthropic
+uv run returns_check.py
+```
+
+Expect a table of this shape:
+
+```txt
+variant                        pass rate  out tokens  mean s
+policy @ low                         <%>         <n>     <s>
+policy @ high                        <%>         <n>     <s>
+work it out @ low                    <%>         <n>     <s>
+days in code @ low                   <%>         <n>     <s>
+```
+
+Read the output tokens column next to the pass rate. Higher effort usually fixes
+some failures and costs more thinking on every case, including the easy ones. The
+prompt line costs a little. Counting days in code costs nothing extra and removes a
+whole class of error, because subtracting two dates is something code never gets
+wrong.
+
+## Debugging with thinking summaries
+
+When a case fails, the summary of the model's thinking shows where it went wrong:
+the wrong rule, a miscounted date, or a misread field. Set `display` to
+`"summarized"`; it costs the same as the default.
+
+```python title="show_thinking.py"
+"""Rerun one case with thinking summaries on, to see how the model reached its answer.
+
+Usage: python show_thinking.py r10 [effort]   (needs returns_check.py next to it)
+"""
+
+import json
+import sys
+from pathlib import Path
+from typing import cast, get_args
+
+import anthropic
+
+from compare_prompts import Effort
+from returns_check import POLICY, order
+
+case_id = sys.argv[1]
+level = sys.argv[2] if len(sys.argv) > 2 else "low"
+if level not in get_args(Effort):
+    sys.exit(f"effort must be one of {get_args(Effort)}")
+effort = cast(Effort, level)
+lines = Path("returns.jsonl").read_text(encoding="utf-8").splitlines()
+case = next(c for c in map(json.loads, filter(None, lines)) if c["id"] == case_id)
+
+client = anthropic.Anthropic()
+response = client.messages.create(
+    model="claude-opus-5-6",
+    max_tokens=16000,
+    system=POLICY,
+    # "summarized" fills each thinking block with a readable summary. It costs the same.
+    thinking={"type": "adaptive", "display": "summarized"},
+    output_config={"effort": effort},
+    messages=[{"role": "user", "content": order(case)}],
+)
+
+for block in response.content:
+    if block.type == "thinking" and block.thinking:
+        print(f"--- thinking summary ---\n{block.thinking}\n")
+    elif block.type == "text":
+        print(f"--- answer ---\n{block.text}\n")
+details = response.usage.output_tokens_details
+thinking_tokens = details.thinking_tokens if details else None
+print(f"expected: {case['answer']}")
+print(f"output tokens: {response.usage.output_tokens} (thinking: {thinking_tokens})")
+```
+
+```sh
+uv run show_thinking.py r10 low
+```
+
+Expect the summary, then the answer and the token counts:
+
+```txt
+--- thinking summary ---
+<a summary of how the model applied the policy>
+
+--- answer ---
+refund 0.00
+
+expected: refund 0.00
+output tokens: <n> (thinking: <n>)
+```
+
+A summary is a summary, not a transcript, so read it as evidence, not proof. It's
+good at showing which rule the model chose and which numbers it used, which is
+usually enough to find the instruction to fix. When you stream, note that on Opus
+5.6 and Sonnet 5.6 the summary arrives after the reasoning ends, not as it happens.
+
+<Callout type="in-the-field">
+  A return policy like this one is deterministic: given the dates, the price, and
+  the item's state, the answer is fixed. Put the policy in code, and use the model
+  for what code can't do, such as reading a customer's email and deciding whether
+  the item is used or faulty. Customers often ask for "AI that applies our policy";
+  the robust design is AI that extracts the facts and code that applies the rules.
+</Callout>
+
+## Cost and latency
+
+Thinking is the main reason one request costs more than another at the same input
+length. To keep it in check:
+
+- **Choose effort per task, by measuring.** Classification and extraction usually do
+  well at `low`; multi-step analysis and code need more.
+  [Choosing between Opus, Sonnet, and Haiku](/claude-api/optimizing/choosing-opus-sonnet-haiku/)
+  sweeps effort and model together.
+- **Track `thinking_tokens`** across a sample of real traffic, before and after a
+  change.
+- **Move deterministic steps to code**: date arithmetic, totals, lookups. It's
+  cheaper, faster, and exact.
+- **Stream long-thinking requests** so they don't time out, and show users a status
+  while the model thinks.
+
+<Callout type="interview-angle">
+  Asked how you'd improve accuracy on a reasoning-heavy task, give three levers in
+  order of cost: move deterministic steps such as arithmetic and lookups to code,
+  improve the prompt (precedence between rules, asking for the working), and raise
+  effort where measurement shows it helps. Then mention reading thinking summaries
+  of the failures to find which lever applies.
+</Callout>
+
+<Exercise title="Fix a prompt that fails on hard cases" minutes={45}>
+  Run `returns_check.py` and look at the failures of `policy @ low`.
+
+  1. For two failing cases, run `show_thinking.py` and write down where the
+     reasoning went wrong.
+  2. Write a new variant that fixes those failures without raising effort.
+  3. Add three cases of your own that are harder still, with their correct answers,
+     and run the comparison again.
+
+  <div slot="hint">
+    Group the failures: a day count off by one, the wrong rule winning, an amount
+    below zero, a misread "yes" or "no". Each group has its own fix. Some fixes go in
+    the prompt, such as the order in which to check the rules. Others go in code,
+    such as the day count. Write the expected answers for your new cases with code
+    too, not by hand.
+  </div>
+
+  <div slot="solution">
+
+  Typical findings, and their fixes:
+
+  - **Off-by-one day counts** on the 30-day boundary. The fix is the
+    `days in code` variant: compute the days and pass them in.
+  - **The wrong rule winning**, such as a faulty sale item treated as a sale item.
+    Number the rules and say to use the first one that applies. The order matters:
+    faulty, used, sale, then everything else. In the original order (faulty,
+    unused, sale, used), "first match" would give an unused sale item a refund
+    instead of store credit, so check the order against your cases.
+  - **A negative refund** for the 4.50 item. The rule is in the policy, but at low
+    effort the model may skip it. "Work it out" fixes most of these; computing the
+    amount in code fixes all of them.
+
+  ```python title="fixed_policy.py"
+  """The exercise fix: rules in a stated order, days computed in code (exercise solution).
+
+  Usage: python fixed_policy.py   (needs returns_check.py and compare_prompts.py next to it)
+  """
+
+  import json
+  from pathlib import Path
+
+  from compare_prompts import Variant, compare
+  from returns_check import POLICY, WORK_IT_OUT, order, score
+
+  ORDERED = """You decide whether a returned item qualifies for a refund, for an online
+  homeware shop. Check these rules in this order, and use the first one that applies:
+
+  1. Faulty item: refund the full price if today is at most 90 days after the delivery
+     date, used or not, sale or not. No shipping charge. Otherwise not eligible.
+  2. Used item: not eligible.
+  3. Sale item: store credit for the price minus 4.95 if today is at most 14 days
+     after the delivery date. Otherwise not eligible.
+  4. Any other item: refund the price minus 4.95 if today is at most 30 days after
+     the delivery date. Otherwise not eligible.
+
+  A refund or credit is never negative: if 4.95 is more than the price, it's 0.00.
+
+  Reply with exactly one of these, and nothing else:
+  refund <amount>
+  credit <amount>
+  not eligible
+  Write amounts with two decimals, such as "refund 45.05"."""
+
+
+  def main() -> None:
+      lines = Path("returns.jsonl").read_text(encoding="utf-8").splitlines()
+      cases = [json.loads(line) for line in lines if line]
+      variants = [
+          Variant("policy @ low", POLICY, order, effort="low"),
+          Variant(
+              "ordered, days in code @ low",
+              ORDERED + WORK_IT_OUT,
+              lambda c: order(c, with_days=True),
+              effort="low",
+          ),
+      ]
+      compare(variants, cases, score, runs=3)
+
+
+  if __name__ == "__main__":
+      main()
+  ```
+
+  Good harder cases: an item delivered on 29 February 2028 (a leap day), a faulty
+  item on exactly day 90, a sale item that's used and not faulty, and a price of
+  exactly 4.95. Compute their answers with a few lines of Python rather than by
+  hand. If those few lines are exact, that's the strongest argument for applying the
+  whole policy in code.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Current models think adaptively. Control the depth with effort, set `max_tokens`
+  for thinking plus answer, and remember thinking is billed as output.
+- Help reasoning with general instructions, worked examples, checks against
+  criteria, and clear precedence between rules.
+- Don't ask for reasoning in the reply: it can be declined, and the model thinks
+  anyway.
+- Debug failures with `display: "summarized"`, which costs nothing extra.
+- Move deterministic steps such as dates, totals, and lookups to code. It's the
+  cheapest and most reliable fix.
+</KeyTakeaways>

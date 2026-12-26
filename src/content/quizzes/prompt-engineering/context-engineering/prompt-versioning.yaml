@@ -1,0 +1,33 @@
+questions:
+  - prompt: Which of these should be versioned together with a prompt's text?
+    options:
+      - Only the system prompt; settings live in code
+      - The model ID, effort, max_tokens, the user template, and any examples, tools, or schemas it uses
+      - Nothing; the latest text is always what's deployed
+      - The eval results from last month
+    answer: 1
+    explanation: Everything that changes what a request does belongs in the same reviewed file. A prompt tuned at low effort, or on another model, is a different prompt.
+  - prompt: Why keep a content fingerprint as well as a version number?
+    options:
+      - The fingerprint replaces the need for a changelog
+      - Version numbers can't be logged
+      - The fingerprint is computed from the content, so it catches edits made without a new version and identifies the exact text behind a logged request
+      - The API requires a hash of the system prompt
+    answer: 2
+    explanation: People choose version numbers and sometimes forget to change them. A hash of the request fields can't be forgotten, so a lockfile check can fail on an unversioned edit.
+  - prompt: What should a per-request log line for a model call contain?
+    options:
+      - The prompt name, version, fingerprint, request ID, model, tokens, time, and stop reason, without the customer's text
+      - The full customer message and response, for debugging
+      - Only the response text
+      - The API key, so you know which account made the call
+    answer: 0
+    explanation: Identifiers and measurements let you connect a request to its prompt version and compare versions in production. Customer text and secrets don't belong in logs.
+  - prompt: A prompt change fixes three failing cases and breaks two that passed before. Overall pass rate goes up, above your 90% bar. What should a gate with a "no new failures" rule do?
+    options:
+      - Pass it, because the pass rate went up
+      - Pass it, because it cleared the bar
+      - Retry until the two cases pass
+      - Block it, and show which cases newly fail, so the author can fix them or the team can decide openly to accept the trade
+    answer: 3
+    explanation: A pass-rate bar alone hides trades. The regression rule makes the two broken cases visible before the change ships.

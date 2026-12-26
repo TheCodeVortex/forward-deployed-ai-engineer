@@ -1,0 +1,33 @@
+questions:
+  - prompt: One team owns an eval of 120 cases, engineers read the results, and it already gates CI. What should you recommend?
+    options:
+      - Buy a hosted platform before the eval grows
+      - Move it to a framework, since scripts don't scale
+      - Keep the script until a specific limit hurts
+      - Rewrite it as a red-teaming suite
+    answer: 2
+    explanation: A script you control is often enough. Move to a framework or platform when you need something it does better, such as sandboxes, a viewer, or shared review.
+  - prompt: A customer's traces may not leave its own cloud. Which options stay on the table?
+    options:
+      - Self-hosted options, such as Langfuse or LangSmith self-hosted
+      - Any hosted platform, as long as the contract mentions privacy
+      - None, so production scoring is impossible
+      - Only tools with an MIT licence
+    answer: 0
+    explanation: Where data may go is often the deciding constraint. Self-hosted platforms and frameworks that run where your code runs keep traces inside the customer's cloud.
+  - prompt: What's the main point of keeping eval cases in plain JSONL in the customer's repo?
+    options:
+      - JSONL is faster for the model to read
+      - Hosted platforms can't import any other format
+      - It's required for CI
+      - The eval set survives a change of tool or a vendor shutting down
+    answer: 3
+    explanation: Treat the tool as a runner and viewer. Vendors get acquired, relicensed or shut down, as Humanloop's platform was in 2025; your cases shouldn't go with them.
+  - prompt: 'The Phoenix server is under the Elastic License 2.0. What does that mean for a customer?'
+    options:
+      - It can't be used inside a company
+      - It's source-available rather than open source and restricts offering it to others as a managed service; internal use is usually fine, but legal should check
+      - It's the same as Apache 2.0
+      - It must be bought from Arize
+    answer: 1
+    explanation: Read licences, not labels. Phoenix's client libraries are Apache 2.0, but the server's licence has conditions a legal team will want to review.

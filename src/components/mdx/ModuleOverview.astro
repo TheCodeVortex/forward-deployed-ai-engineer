@@ -1,0 +1,62 @@
+---
+/**
+ * Body of a module overview page (<track>/<module>/index.mdx): the reader's progress
+ * in the module and its lessons. Reads the module from the page's ID.
+ *
+ * <ModuleOverview />
+ */
+import LessonList from '~/components/progress/LessonList.astro';
+import Meter from '~/components/progress/Meter.astro';
+import ProgressBar from '~/components/progress/ProgressBar.astro';
+import { getCurriculum } from '~/lib/curriculum';
+
+const id = Astro.locals.starlightRoute.id;
+const [trackSlug, moduleSlug] = id.split('/');
+const { tracks } = await getCurriculum();
+const mod = tracks.find((t) => t.slug === trackSlug)?.modules.find((m) => m.slug === moduleSlug);
+if (!mod) throw new Error(`<ModuleOverview /> is only for module overview pages, not "${id}".`);
+---
+
+<Meter
+  as="section"
+  class="fp-module-overview not-content"
+  lessons={mod.lessons}
+  total={mod.total}
+  available={mod.available}
+  aria-label="Your progress in this module"
+>
+  <div class="fp-module-overview__head">
+    <h2>Lessons</h2>
+    <span>
+      <span data-fp-count>0</span> of {mod.total} complete
+    </span>
+  </div>
+  <ProgressBar label={`${mod.label} progress`} total={mod.total} />
+  <LessonList lessons={mod.lessons} total={mod.total} />
+</Meter>
+
+<style>
+  .fp-module-overview {
+    display: grid;
+    gap: 0.75rem;
+    margin-top: 2rem;
+  }
+  .fp-module-overview__head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 1rem;
+  }
+  h2 {
+    margin: 0;
+    color: var(--fp-text-strong);
+    font-size: var(--fp-text-xl);
+    font-weight: 650;
+    letter-spacing: -0.015em;
+  }
+  .fp-module-overview__head span {
+    color: var(--fp-text-muted);
+    font-size: var(--fp-text-sm);
+    font-variant-numeric: tabular-nums;
+  }
+</style>

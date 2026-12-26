@@ -1,0 +1,36 @@
+questions:
+  - prompt: Your webhook handler calls a model for 40 seconds before returning 200. The sender's timeout is 10 seconds. What happens?
+    options:
+      - The sender waits for you
+      - The sender marks the delivery as failed and retries, so you process the same event again
+      - The model call gets faster
+      - Nothing, as long as you eventually return 200
+    answer: 1
+    explanation: Store the event, respond with 2xx straight away, and do the slow work afterwards in the background or a worker.
+
+  - prompt: Why verify the signature on the raw request bytes instead of re-serialized JSON?
+    options:
+      - Raw bytes are faster to hash
+      - Parsing and re-serializing changes whitespace and key order, so the HMAC won't match
+      - JSON can't be hashed
+      - The spec forbids parsing JSON
+    answer: 1
+    explanation: The sender signed the exact bytes it sent. Read the body as bytes, verify, then parse.
+
+  - prompt: What does the timestamp check in signature verification protect against?
+    options:
+      - Clock drift on your server
+      - Replay attacks, where a captured valid request is sent again later
+      - Duplicate deliveries from the sender
+      - Slow networks
+    answer: 1
+    explanation: A replayed request still has a valid signature. Rejecting old timestamps limits how long a captured request can be reused.
+
+  - prompt: The sender delivers the same event twice. What makes sure it's processed only once?
+    options:
+      - Responding faster
+      - A unique key on the event ID, so the second insert is ignored
+      - Verifying the signature twice
+      - Processing events in parallel
+    answer: 1
+    explanation: Senders deliver at least once. A database unique constraint on the event ID handles duplicates, even when two arrive at the same moment.

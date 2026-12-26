@@ -1,0 +1,451 @@
+---
+title: Tool design
+description: Design tools around the tasks an agent does, with names, descriptions, and errors that guide the model, and limits enforced in code so a mistake can't do much harm.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 45
+prerequisites:
+  - agents/agent-fundamentals/the-agent-loop
+  - claude-api/tool-use/defining-tools
+objectives:
+  - Scope tools around tasks, not endpoints
+  - Write descriptions and errors that guide the model
+  - Design tools that fail safely
+tags: [agents, tool-use, tool-design]
+lastUpdated: 2026-12-26
+lastVerified: 2026-12-26
+sources:
+  - label: Writing effective tools for agents (Anthropic engineering)
+    url: https://www.anthropic.com/engineering/writing-tools-for-agents
+  - label: Building effective agents, appendix on tool design (Anthropic engineering)
+    url: https://www.anthropic.com/engineering/building-effective-agents
+  - label: How tool use works (Claude docs)
+    url: https://platform.claude.com/docs/en/agents-and-tools/tool-use/how-tool-use-works
+  - label: Structured outputs (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/structured-outputs
+sidebar:
+  order: 3
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz, Term } from '~/components/mdx';
+
+An agent knows your systems only through its tools: their names, their descriptions,
+their parameters, and what they send back. A model that picks the wrong tool, passes
+an ID where a name was wanted, or gives up after an unhelpful error is usually
+following bad instructions, and the tool definitions are the instructions. This lesson
+takes a tool set that mirrors a backend's endpoints and redesigns it around the jobs a
+support agent does, with a linter that measures the difference.
+
+## Tools are the agent's interface
+
+"Building effective agents" calls this the agent-computer interface, and asks you to
+put as much effort into it as into a human interface. Two ideas from Anthropic's
+"Writing effective tools for agents" shape everything below:
+
+- **Tools are a contract with a non-deterministic user.** A person reads your API
+  docs once and learns; the model reads the definitions fresh on every call and acts on
+  exactly what they say.
+- **Tools should match tasks, not endpoints.** An API built for programs exposes
+  `GET /orders/{id}` and `GET /customers/{id}`. An agent answering "where's my order?"
+  needs one tool that returns what that question needs.
+
+Here is the tool set a team built first, by wrapping their endpoints:
+
+```python title="tool-design/tools_before.py"
+"""A tool set that mirrors the backend's endpoints. It works, and agents misuse it."""
+
+from anthropic.types import ToolParam
+
+TOOLS: list[ToolParam] = [
+    {
+        "name": "getData",
+        "description": "Gets data.",
+        "input_schema": {
+            "type": "object",
+            "properties": {"type": {"type": "string"}, "id": {"type": "string"}},
+            "required": ["type", "id"],
+        },
+    },
+    {
+        "name": "search",
+        "description": "Search.",
+        "input_schema": {
+            "type": "object",
+            "properties": {"q": {"type": "string"}},
+            "required": ["q"],
+        },
+    },
+    {
+        "name": "order",
+        "description": "Order operations: get, cancel or refund.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "id": {"type": "string"},
+                "action": {"type": "string"},
+                "amt": {"type": "number"},
+            },
+            "required": ["id", "action"],
+        },
+    },
+    {
+        "name": "customer_lookup",
+        "description": "Look up a customer by user.",
+        "input_schema": {
+            "type": "object",
+            "properties": {"user": {"type": "string"}},
+        },
+    },
+]
+```
+
+It works, in the sense that every capability is there. In practice the model has to
+guess what `getData`'s `type` takes, whether `id` is an order number or a customer ID,
+what `order` does with `action="refund"` and no amount, and that `customer_lookup`
+needs a `user` at all.
+
+## Scoping and naming
+
+- **One tool per task.** `orders_get`, `orders_cancel`, and `refunds_issue` instead of
+  one `order` tool with an `action` string. Reads and writes in separate tools also
+  let you allow one and gate the other (see
+  [Guardrails and permissions](/agents/claude-agent-sdk/guardrails-and-permissions/)).
+- **Consolidate where a task needs several calls.** The article's example is a
+  `schedule_event` tool that finds availability and books, instead of separate
+  `list_users`, `list_events`, and `create_event` tools. Fewer calls means fewer
+  chances to go wrong.
+- **Namespace by service.** `orders_`, `refunds_`, `help_` prefixes keep names
+  distinct when the agent also has tools from other systems or MCP servers.
+- **Keep the set small.** Every tool's definition is read on every call. Past 15 or 20
+  tools, choosing gets harder; split the work across agents, or load tools on demand.
+- **Name parameters for what they hold.** `order_number`, not `id`. Use enums for
+  closed sets, so `reason` can only be `damaged`, `faulty`, `missing`, or `late`.
+
+## Descriptions and examples
+
+Describe each tool "as if to a new hire": what it does, what it returns, when to use
+it, and when not to. The redesigned set:
+
+```python title="tool-design/tools_after.py"
+"""The same capabilities, designed around the tasks a support agent does."""
+
+from anthropic.types import ToolParam
+
+ORDER_NUMBER = {"type": "string", "description": "Order number, like SO-104233"}
+
+TOOLS: list[ToolParam] = [
+    {
+        "name": "orders_get",
+        "description": "Get one order: items, prices, status, delivery date, and whether a "
+        "refund was already issued. Use when the customer gives an order number. "
+        "detail='summary' (the default) returns status and dates only.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "order_number": ORDER_NUMBER,
+                "detail": {
+                    "type": "string",
+                    "enum": ["summary", "full"],
+                    "description": "summary: status and dates; full: adds items",
+                },
+            },
+            "required": ["order_number"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "orders_list_for_customer",
+        "description": "List the signed-in customer's recent orders, newest first, 10 at "
+        "most. Use when the customer doesn't know the order number.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "status": {
+                    "type": "string",
+                    "enum": ["any", "open", "shipped", "delivered"],
+                    "description": "Filter by status; 'any' for all",
+                },
+            },
+            "required": ["status"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "orders_cancel",
+        "description": "Cancel an order that hasn't shipped. This can't be undone: confirm "
+        "with the customer first. Fails if the order has shipped; then offer a return.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "order_number": ORDER_NUMBER,
+                "reason": {
+                    "type": "string",
+                    "enum": ["changed_mind", "ordered_by_mistake", "too_slow", "other"],
+                    "description": "The customer's reason",
+                },
+            },
+            "required": ["order_number", "reason"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "refunds_issue",
+        "description": "Refund part or all of a delivered order to the original payment "
+        "method. This can't be undone: confirm the amount with the customer first. Refunds "
+        "over £150 are queued for a team lead instead of paid.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "order_number": ORDER_NUMBER,
+                "amount_gbp": {"type": "number", "description": "In pounds, like 24.99"},
+                "reason": {
+                    "type": "string",
+                    "enum": ["damaged", "faulty", "missing", "late"],
+                    "description": "Why the refund is due",
+                },
+            },
+            "required": ["order_number", "amount_gbp", "reason"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "help_search",
+        "description": "Search the public help centre. Returns up to 3 articles with a short "
+        "excerpt each. Use for policy questions, such as return windows or delivery times.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "keywords": {"type": "string", "description": "A few words, like 'return window'"}
+            },
+            "required": ["keywords"],
+            "additionalProperties": False,
+        },
+    },
+]
+```
+
+- **What it returns** tells the model whether this tool answers its question before
+  it calls it: "items, prices, status, delivery date, and whether a refund was already
+  issued".
+- **When to use it** separates similar tools: `orders_get` when the customer gives an
+  order number, `orders_list_for_customer` when they don't.
+- **Examples in parameter descriptions** fix formats: "like SO-104233", "in pounds,
+  like 24.99".
+- **Consequences** go in the description of every tool that changes something: "This
+  can't be undone: confirm with the customer first."
+- **A `detail` option** controls how much comes back. The article measured a Slack
+  tool's "detailed" response at 206 tokens against 72 for "concise". Default to the
+  short one, and let the model ask for more.
+- **`additionalProperties: false`** rejects invented arguments. Add `strict: true` to a
+  tool to have the API guarantee that inputs match the schema (see
+  [Structured outputs](/claude-api/tool-use/structured-outputs/)).
+
+## Error messages that help recovery
+
+A tool's error is the model's only clue about what to do next. Write each one for the
+model to act on:
+
+| Unhelpful | Helpful |
+| --- | --- |
+| `404` | `No order SO-10423. Order numbers have 6 digits after SO-, like SO-104233. Ask the customer to check it.` |
+| `Invalid request` | `amount_gbp is 240.00 but the order total is 89.99. Refund at most 89.99.` |
+| `Error: shipped` | `SO-104233 has shipped, so it can't be cancelled. Offer a return instead: returns are free within 30 days.` |
+| A stack trace | `The order system timed out. Try once more; if it fails again, tell the customer a colleague will follow up.` |
+
+Return these as `tool_result` blocks with `is_error: true`, as the
+[agent loop](/agents/agent-fundamentals/the-agent-loop/) does. Keep internals out:
+the model may repeat an error message to the customer, so never include SQL, stack
+traces, or other customers' data.
+
+## Designing tools that fail safely
+
+Descriptions guide the model; code enforces the rules. Assume the model will
+eventually call any tool with any arguments, and design so that the worst call
+does little harm:
+
+- **Enforce limits inside the tool.** "Refunds over £150 are queued for a team lead" is
+  in the description so the model can explain it, and in the tool's code so it's true.
+  A prompt can be ignored or overridden; an `if` statement can't.
+- **Make mistakes hard to make.** The article calls this poka-yoke. Its example: a tool
+  that took relative file paths kept failing after the agent changed directory, so the
+  team required absolute paths and the errors stopped. Here, the order number comes
+  from the customer's session where possible, not from the model.
+- **Make writes idempotent.** If the model retries `refunds_issue` after a timeout, the
+  second call should find the first refund, not pay twice. Pass an idempotency key to
+  the payment system.
+- **Scope to the user.** `orders_list_for_customer` lists the signed-in customer's
+  orders, with no customer parameter at all, so the agent can't be talked into reading
+  someone else's.
+
+## Measuring tool quality
+
+Two measurements, one cheap and one real:
+
+**A linter for definitions.** `lint_tools.py` checks for the problems in the first
+set: names, short descriptions, vague parameters, missing enums, missing `required`
+lists, and writes that don't say whether they can be undone.
+
+```python title="tool-design/lint_tools.py"
+"""Check tool definitions for the problems that most often confuse agents.
+
+Usage: python lint_tools.py tools_before   (any module with a TOOLS list)
+These are heuristics: treat each warning as a question to answer, not a rule.
+"""
+
+import importlib
+import re
+import sys
+from typing import Any
+
+VAGUE_PARAMS = {"id", "q", "data", "type", "value", "user", "info", "obj", "amt", "action"}
+CLOSED_SET_HINTS = ("status", "reason", "type", "action", "category", "mode", "detail")
+WRITE_VERBS = ("cancel", "delete", "refund", "issue", "send", "update", "create", "pay")
+MAX_TOOLS = 20
+
+
+def lint(tools: list[dict[str, Any]]) -> list[str]:
+    problems = []
+    if len(tools) > MAX_TOOLS:
+        problems.append(f"{len(tools)} tools: more than {MAX_TOOLS} makes choosing harder")
+    for tool in tools:
+        name, desc = tool["name"], tool.get("description", "")
+        schema = tool["input_schema"]
+        props: dict[str, Any] = schema.get("properties", {})
+
+        def warn(message: str, name: str = name) -> None:
+            problems.append(f"{name}: {message}")
+
+        if not re.fullmatch(r"[a-z]+_[a-z_]+", name):
+            warn("name it service_action in snake_case, like orders_get")
+        if len(desc) < 60:
+            warn(f"description is {len(desc)} characters: say what it returns and when to use it")
+        if any(verb in name for verb in WRITE_VERBS) and not re.search(r"undone|confirm", desc):
+            warn("changes something: say whether it can be undone and what to confirm first")
+        if props and "required" not in schema:
+            warn("no 'required' list: the model has to guess which arguments matter")
+        for param, spec in props.items():
+            if param in VAGUE_PARAMS:
+                warn(f"parameter '{param}' is ambiguous: name what it holds, like order_number")
+            if "description" not in spec:
+                warn(f"parameter '{param}' has no description")
+            if (
+                spec.get("type") == "string"
+                and "enum" not in spec
+                and any(hint in param for hint in CLOSED_SET_HINTS)
+            ):
+                warn(f"parameter '{param}' looks like a closed set: use an enum")
+    return problems
+
+
+if __name__ == "__main__":
+    module = importlib.import_module(sys.argv[1])
+    found = lint(module.TOOLS)
+    for problem in found:
+        print("-", problem)
+    print(f"{len(module.TOOLS)} tools, {len(found)} warnings")
+    sys.exit(1 if found else 0)  # non-zero, so it can fail a CI step
+```
+
+```sh
+uv run lint_tools.py tools_before
+uv run lint_tools.py tools_after
+```
+
+On the first set it printed 24 warnings and exited with code 1. The last lines:
+
+```txt wrap=false
+- customer_lookup: description is 27 characters: say what it returns and when to use it
+- customer_lookup: no 'required' list: the model has to guess which arguments matter
+- customer_lookup: parameter 'user' is ambiguous: name what it holds, like order_number
+- customer_lookup: parameter 'user' has no description
+4 tools, 24 warnings
+```
+
+On the redesigned set it printed `5 tools, 0 warnings` and exited with code 0. Notice
+one thing it missed: `order` can refund money, but its name contains no write verb, so
+the "can it be undone?" rule never fired. A linter catches the common problems and
+proves nothing; the real test is the agent using the tools.
+
+**A tool eval.** Write 20 realistic requests with the right outcome for each ("cancel
+SO-104233" → cancelled, or a refusal because it shipped). Run the agent on each with
+both tool sets, and count:
+
+- tasks completed correctly;
+- calls per task, and how many were errors;
+- wrong-tool calls, such as `orders_cancel` on a shipped order;
+- tokens per task, which `detail` options and shorter results reduce.
+
+<Callout type="in-the-field">
+  Customers often already have an internal API and want you to "just expose it". Map
+  their endpoints to the five to ten tasks the agent does, and write those tools
+  first. The mapping is a useful deliverable in itself: it shows which tasks need
+  several calls, which need approval, and which their API can't do yet.
+</Callout>
+
+<Callout type="interview-angle">
+  Asked how you'd design tools for an agent, say tasks over endpoints, and give a
+  concrete before and after: `order(action=...)` becoming `orders_get`,
+  `orders_cancel`, and `refunds_issue`. Then mention errors that say what to do next,
+  limits enforced in code rather than in the prompt, and a tool eval to measure it.
+</Callout>
+
+<Exercise title="Redesign a confusing tool set" minutes={30}>
+  Start from `tools_before.py` and redesign it for a support agent that answers order
+  questions, cancels unshipped orders, and issues refunds within policy.
+
+  1. List the tasks the agent does, then write one tool per task in a new module.
+  2. Run `lint_tools.py` on it until it reports no warnings.
+  3. Write the error message `refunds_issue` returns when the amount is more than the
+     order total, and the one `orders_cancel` returns for a shipped order.
+  4. Add a rule to `lint_tools.py` that would have caught the `order` tool.
+
+  <div slot="hint">
+    For step 4, look at what the tool can do, not only at its name: a write verb in an
+    enum value or in the description is as telling as one in the name.
+  </div>
+
+  <div slot="solution">
+
+  `tools_after.py` above is one answer: five tools for the tasks get order, list my
+  orders, cancel, refund, and search the help centre. The two errors are in the table
+  above; what matters is that each names the limit and the next step.
+
+  For step 4, also check descriptions and enum values for write verbs. Add this inside
+  the loop, after the name check:
+
+  ```python
+  text = " ".join([desc, *(str(v) for spec in props.values() for v in spec.get("enum", []))])
+  if any(verb in text.lower() for verb in WRITE_VERBS) and not re.search(r"undone|confirm", desc):
+      warn("may change something: say whether it can be undone and what to confirm first")
+  ```
+
+  Run it on both sets. On `tools_before` it now finds 25 warnings, the new one being:
+
+  ```txt
+  - order: may change something: say whether it can be undone and what to confirm first
+  ```
+
+  On `tools_after` it finds 1, a false positive: `orders_get` only reads, but its
+  description says "whether a refund was already issued", which contains two write
+  verbs. That's the trade-off of every heuristic: catching `order` costs a warning on a
+  safe tool. You can accept it, add an allowlist for read tools, or reword the
+  description, but don't remove useful information from a description to satisfy a
+  linter.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Tools are the agent's whole view of your systems: design them for tasks, not to
+  mirror endpoints.
+- Use one tool per task, namespaced names, parameters named for what they hold, and
+  enums for closed sets.
+- Describe what each tool returns, when to use it, and what it can't undo, with
+  examples of formats.
+- Write errors the model can act on, and keep internals out of them.
+- Enforce limits, scoping, and idempotency in the tool's code, then measure with a
+  linter and a tool eval.
+</KeyTakeaways>

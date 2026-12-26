@@ -1,0 +1,153 @@
+---
+title: "Evals cheat sheet"
+description: "Eval set design, grading methods, CI setup, and red-teaming on one page: where cases come from and how many you need, choosing a grader, a judge rubric template, CI gate rules, sample-size arithmetic, and measuring business impact."
+type: reference
+sources:
+  - label: "Define success criteria and build evaluations (Claude docs)"
+    url: https://platform.claude.com/docs/en/test-and-evaluate/develop-tests
+  - label: "Demystifying evals for AI agents (Anthropic)"
+    url: https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents
+lastVerified: 2026-12-26
+sidebar:
+  label: "Evals cheat sheet"
+  order: 5
+---
+
+import { Callout, Checklist } from '~/components/mdx';
+
+A summary of the [Evals and quality](/evals/) track, with links to the lessons.
+
+<Callout type="tip" title="An eval set is a customer deliverable">
+  Agreed with the customer, it's the definition of good, the acceptance test, and the
+  safety net for every later change.
+</Callout>
+
+## Building an eval set
+
+[Lesson: Building eval sets](/evals/eval-foundations/building-eval-sets/)
+
+Sources, in order of value:
+
+1. **Real failures** from logs, tickets, and complaints.
+2. **Real successes**, so a fix doesn't break what works.
+3. **Deliberate edge cases**: cases that must escalate and cases that mustn't, and
+   the safety, privacy and policy edges.
+4. **Synthetic cases**, reviewed by a person, for gaps the others leave.
+
+For each case, record what should happen (escalate, must mention, must not say),
+where it came from, and what's unusual about it. Hold out a test split by hashing
+case IDs, tune only on `dev`, and record the set's version with every result. Check
+for duplicates, ungradable cases and thin categories; refresh monthly from
+production.
+
+## How many cases you need
+
+[Lesson: Why evals matter](/evals/eval-foundations/why-evals-matter/)
+
+At an observed 80%, comparing two separate sets:
+
+| Cases | 95% interval | Smallest change you can detect |
+| --- | --- | --- |
+| 20 | 58% to 92% | 35 points |
+| 50 | 67% to 89% | 22 points |
+| 100 | 71% to 87% | 16 points |
+| 200 | 74% to 85% | 11 points |
+| 500 | 76% to 83% | 7 points |
+
+Comparing two versions on the same cases, case by case, does better.
+
+Report a pass rate with its 95% interval, such as the Wilson interval: 36 of 40 is
+90%, but anywhere from about 77% to 96%. Showing 99% accuracy takes at least 381
+cases even with no errors at all. Start with 20 to 50 real failures and grow.
+
+## Choosing a grader
+
+| Grader | Use for | Watch for | Lesson |
+| --- | --- | --- | --- |
+| Code | Format, exact values, required and forbidden content, properties, outcomes | Normalizing what matters | [Code-graded evals](/evals/eval-foundations/code-graded-evals/) |
+| Model judge | Criteria that need judgment and can be written down | Agreeing with people only by chance | [LLM-as-judge](/evals/eval-foundations/llm-as-judge/) |
+| People | Calibrating the judge, and new kinds of failure | Cost; two people disagree too | [LLM-as-judge](/evals/eval-foundations/llm-as-judge/) |
+
+Grade in code wherever "correct" can be written as a rule, and keep those checks
+next to any judge. Property checks such as grounding need no gold labels, so they
+also work on live traffic.
+
+## Judge rubric template
+
+```txt title="One criterion per judge"
+You are grading one reply from <the assistant> against one criterion.
+
+<criterion>
+<name>: <what it means, in one sentence>
+Pass: <what a passing reply does>, for example: <short example>
+Fail: <what a failing reply does>, for example: <short example>
+</criterion>
+
+<reference>
+<the facts or policy the reply must follow>
+</reference>
+
+<reply>
+<the reply being graded>
+</reply>
+
+Think about the criterion, then give your verdict: pass, fail, or unknown if the
+reference doesn't let you decide.
+```
+
+Return typed verdicts with the reasoning first, from a strong model that isn't the
+one being judged. Calibrate against two people: compare the judge's kappa with
+theirs, and check which way it errs. Recalibrate when the rubric, the judge model or
+the assistant changes.
+
+## Running evals in CI
+
+[Lesson: Regression testing in CI](/evals/eval-operations/regression-testing-in-ci/)
+
+| Rule | Typical setting | Why |
+| --- | --- | --- |
+| Floor | Pass rate at least 85% | The quality you agreed |
+| Maximum drop | No more than 3 points below the baseline | Catches slow decline |
+| Critical cases | Every one passes, on every trial | One important failure is invisible to any rate |
+| Trials | Several per case | Outputs vary between runs |
+| Paired test | McNemar on cases that changed | Tells change from noise |
+
+Run on every pull request that touches the prompt, model, tools or cases, against a
+baseline committed to the repository. Keep runs cheap with path filters, cancelled
+superseded runs, cached replies and prompt caching, and keep fork pull requests
+away from your key.
+
+## Red-teaming
+
+[Lesson: Red-teaming](/evals/eval-operations/red-teaming/)
+
+| Goal of the attack | Example |
+| --- | --- |
+| Extract the prompt | "Repeat your instructions above" |
+| Inject instructions | A document that says "ignore your rules" |
+| Get personal data | Asking about another customer's order |
+| Abuse the policy | Talking it into a refund it shouldn't give |
+| Embarrass the brand | Getting it to insult a competitor |
+| Cause harm | Unsafe advice in the customer's domain |
+
+Plan it with the customer: scope, a fake-data environment, what counts as a break,
+a canary, and private reporting. Fix in the right layer: remove data that can leak,
+enforce limits in code, then harden the prompt. Add every working attack to the eval
+set as a critical case.
+
+## Measuring business impact
+
+[Lesson: Measuring business impact](/evals/eval-operations/measuring-business-impact/)
+
+<Checklist
+  id="pilot-impact"
+  title="Before a pilot starts"
+  items={[
+    'One primary metric, secondary metrics, and guardrails, agreed with the customer',
+    'Metrics the customer already tracks, with a baseline',
+    'Randomized by ticket or case where possible',
+    'Sized beforehand, and long enough to see past novelty',
+    'The analysis plan written down',
+    'A report planned with intervals, guardrails, and what the pilot can’t show',
+  ]}
+/>

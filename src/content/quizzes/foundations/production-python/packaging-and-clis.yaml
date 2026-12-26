@@ -1,0 +1,36 @@
+questions:
+  - prompt: Your CLI prints results and progress messages. A teammate runs `ticket-tools stats t.csv > counts.txt`. Where should the progress messages go?
+    options:
+      - stdout, with the results
+      - stderr, so only the results end up in the file
+      - A log file nobody asked for
+      - Nowhere. Remove them
+    answer: 1
+    explanation: Results go to stdout and messages to stderr. Redirecting stdout then captures only the results.
+
+  - prompt: A check finds bad rows in the input. What should the tool do?
+    options:
+      - Print a warning and exit 0
+      - Print what's wrong to stderr and exit with a non-zero code
+      - Raise an unhandled exception so there's a traceback
+      - Silently skip the bad rows
+    answer: 1
+    explanation: CI, cron, and shell chains only see the exit code. A non-zero code stops them, and a clear message tells a person what to fix.
+
+  - prompt: Which command installs a tool from a wheel into its own isolated environment and puts it on the PATH?
+    options:
+      - pip install --user
+      - uv tool install dist/tool-0.1.0-py3-none-any.whl
+      - uv add dist/tool.whl
+      - python setup.py install
+    answer: 1
+    explanation: uv tool install keeps each tool in its own environment, so it can't clash with other packages on the machine.
+
+  - prompt: You have a 40-line script that needs one library, and you want a customer analyst to run it with no setup. What's the lightest option?
+    options:
+      - A full package published to PyPI
+      - Inline script metadata (uv add --script), run with uv run script.py
+      - A Docker image
+      - A requirements.txt and setup instructions
+    answer: 1
+    explanation: PEP 723 metadata puts the dependencies in the file, and uv run installs them in a temporary environment first.

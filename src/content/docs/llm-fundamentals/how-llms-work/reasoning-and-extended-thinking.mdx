@@ -1,0 +1,402 @@
+---
+title: Reasoning and thinking
+description: How models reason before answering, what thinking costs, and how effort controls how deeply they think.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 40
+prerequisites:
+  - llm-fundamentals/how-llms-work/sampling-and-temperature
+objectives:
+  - Explain what thinking does and how it is billed
+  - Choose an effort level for a task, and measure the choice
+  - Request, stream, and display thinking summaries
+  - Handle thinking blocks correctly in multi-turn code
+tags: [llm-fundamentals, thinking, effort, cost, latency]
+lastUpdated: 2026-12-25
+lastVerified: 2026-12-25
+sources:
+  - label: Adaptive thinking
+    url: https://platform.claude.com/docs/en/build-with-claude/adaptive-thinking
+  - label: Effort
+    url: https://platform.claude.com/docs/en/build-with-claude/effort
+  - label: Building with extended thinking
+    url: https://platform.claude.com/docs/en/build-with-claude/extended-thinking
+  - label: Pricing
+    url: https://platform.claude.com/docs/en/about-claude/pricing
+sidebar:
+  order: 4
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz, TabItem, Tabs, Term } from '~/components/mdx';
+
+Ask a model which invoices a €1,521 payment settles, and it has a choice: answer
+straight away, or work through the combinations first. Current Claude models can
+do the second. They write out reasoning, called <Term id="thinking" />, before the
+final answer. Thinking makes hard tasks far more reliable. It also costs tokens and
+time, and you control how much of it happens. This lesson covers how.
+
+## Thinking before answering
+
+A model produces its answer one token at a time, and each token can only build on
+the text before it. Thinking gives it room to work: try an approach, check an
+intermediate result, notice a mistake, and only then commit to an answer. The
+response comes back as content blocks. Thinking arrives in `thinking` blocks,
+followed by the answer in `text` blocks.
+
+Three facts matter for every application:
+
+- **Thinking is billed as output tokens**, at the output price. On Claude Opus 5.6
+  that's $20 per million tokens, so 5,000 thinking tokens cost $0.10 before the
+  model writes a word of the answer.
+- **Thinking takes time.** The model generates thinking tokens before the answer,
+  so it adds directly to the wait for the first word of the answer.
+- **`max_tokens` caps the whole output, thinking included.** Set it with room for
+  both, and stream when it's large, so the request doesn't time out.
+
+## Adaptive thinking and effort
+
+On current models, thinking is **adaptive**: the model decides how much to think
+for each request, based on how hard the request looks. You steer it with one
+setting, **effort**: `low`, `medium`, `high`, `xhigh`, or `max`, set in
+`output_config`. Higher effort means deeper thinking and more thorough answers, at
+the cost of more tokens and time. Effort also changes more than thinking: at lower
+effort, the model makes fewer tool calls and writes shorter preambles and
+confirmations.
+
+The defaults differ by model, and change between versions, so set effort explicitly
+rather than relying on them:
+
+| Model | Thinking | Default effort |
+| --- | --- | --- |
+| Claude Fable 5.2 | Always on. Effort is the only control. | `high` |
+| Claude Opus 5.6 and 5.5 | Always on. Effort is the only control; asking to disable thinking returns a 400. | `medium` |
+| Claude Sonnet 5.6 | Always on, as on Opus. | `medium` |
+| Claude Sonnet 5.5 | On by default. To turn it off, send `thinking: {"type": "between_tools"}`, allowed at `high` effort or below. | `high` |
+| Claude Haiku 5.5 | On by default. It can be disabled at `high` effort or below. | `medium` |
+
+The same effort level doesn't mean the same amount of thinking on every model, even
+between versions of one model. When you change models, test effort again.
+
+<Callout type="warning" title="Fixed thinking budgets are gone">
+  Older code sets `thinking: {"type": "enabled", "budget_tokens": N}`. Current
+  models reject that with a 400. Replace it with adaptive thinking and an effort
+  level. If you need a hard ceiling on spend, lower `max_tokens`.
+</Callout>
+
+How to choose a level:
+
+- **`low`** for classification, extraction, short chat replies, and sub-tasks where
+  speed matters more than depth.
+- **`medium`** as a cost-saving default for everyday work, where quality holds.
+- **`high`** for anything intelligence-sensitive: analysis, multi-step reasoning,
+  most code generation.
+- **`xhigh`** for long agentic tasks and hard coding problems.
+- **`max`** only where correctness matters far more than cost, and you've measured
+  that it helps.
+
+The only reliable way to choose is to measure on your own task: run a sample at two
+or three levels and compare quality, tokens, and time. The exercise below does
+exactly that.
+
+## Calling a model with thinking
+
+This request asks for a readable summary of the thinking, streams the response, and
+reports how many output tokens went to thinking:
+
+<Tabs syncKey="lang">
+  <TabItem label="Python">
+
+  ```python title="thinking.py"
+  import anthropic
+
+  client = anthropic.Anthropic()
+
+  PROBLEM = """These invoices are open for one customer:
+  INV-101 €420, INV-102 €1,050, INV-103 €870, INV-104 €635,
+  INV-105 €1,265, INV-106 €389, INV-107 €712.
+  A payment of €1,521 arrived with no reference. Which invoices does it settle exactly?"""
+
+  with client.messages.stream(
+      model="claude-opus-5-6",
+      max_tokens=16_000,
+      thinking={"type": "adaptive", "display": "summarized"},
+      output_config={"effort": "high"},
+      messages=[{"role": "user", "content": PROBLEM}],
+  ) as stream:
+      response = stream.get_final_message()
+
+  for block in response.content:
+      if block.type == "thinking":
+          print(f"Thinking (summary):\n{block.thinking}\n")
+      elif block.type == "text":
+          print(f"Answer:\n{block.text}\n")
+
+  usage = response.usage
+  details = usage.output_tokens_details
+  thinking_tokens = details.thinking_tokens if details else 0
+  print(f"output tokens: {usage.output_tokens:,}, of which thinking: {thinking_tokens:,}")
+  ```
+
+  ```sh
+  uv add anthropic
+  uv run thinking.py
+  ```
+
+  </TabItem>
+  <TabItem label="TypeScript">
+
+  ```ts title="thinking.ts"
+  import Anthropic from "@anthropic-ai/sdk";
+
+  const client = new Anthropic();
+
+  const problem = `These invoices are open for one customer:
+  INV-101 €420, INV-102 €1,050, INV-103 €870, INV-104 €635,
+  INV-105 €1,265, INV-106 €389, INV-107 €712.
+  A payment of €1,521 arrived with no reference. Which invoices does it settle exactly?`;
+
+  const response = await client.messages
+    .stream({
+      model: "claude-opus-5-6",
+      max_tokens: 16_000,
+      thinking: { type: "adaptive", display: "summarized" },
+      output_config: { effort: "high" },
+      messages: [{ role: "user", content: problem }],
+    })
+    .finalMessage();
+
+  for (const block of response.content) {
+    if (block.type === "thinking") {
+      console.log(`Thinking (summary):\n${block.thinking}\n`);
+    } else if (block.type === "text") {
+      console.log(`Answer:\n${block.text}\n`);
+    }
+  }
+
+  const thinkingTokens = response.usage.output_tokens_details?.thinking_tokens ?? 0;
+  console.log(`output tokens: ${response.usage.output_tokens}, of which thinking: ${thinkingTokens}`);
+  ```
+
+  ```sh
+  npm install @anthropic-ai/sdk
+  node thinking.ts
+  ```
+
+  </TabItem>
+</Tabs>
+
+To authenticate, run `ant auth login` once (it signs you in to a Claude Console
+account, and the SDK picks it up with no key in your code), or set
+`ANTHROPIC_API_KEY` from a `.env` file as in
+[Secrets and configuration](/foundations/data-and-infrastructure/secrets-and-configuration/).
+
+<Callout type="warning" title="Using Claude Code?">
+  If Claude Code warns that its own `/login` is expiring or has ended, run `/login`
+  in Claude Code before going on. Otherwise Claude Code can switch to the
+  `ant auth login` sign-in without asking, which sends your conversation to that
+  Console organization and bills it there.
+</Callout>
+
+`usage.output_tokens` includes the thinking tokens. `output_tokens_details`
+breaks out how many of them were thinking. It can be missing, so the code falls back
+to zero.
+
+## Showing reasoning to users
+
+The raw reasoning is never returned. What you get depends on `display`:
+
+- **`"omitted"`, the default.** Thinking blocks arrive with an empty `thinking`
+  field. You still pay for the thinking; you just don't see it.
+- **`"summarized"`.** Thinking blocks contain a readable summary of the reasoning.
+
+`display` changes visibility only. Thinking happens, and is billed, the same way
+under both settings.
+
+When to show a summary:
+
+- **In a chat or agent UI**, stream it. With the default, a hard request looks like
+  a long silence before the answer starts. A streamed summary, or even a "thinking"
+  indicator driven by the thinking events, tells the user work is happening. On
+  Claude Opus 5.6 and Sonnet 5.6, each summary arrives after that stretch of
+  reasoning ends, and the API sends an empty thinking event about once a second
+  meanwhile, so reset any idle timeout on every event, not just on text.
+- **For review and debugging**, log summaries next to the answer. When an answer is
+  wrong, the summary often shows where the reasoning went off.
+- **Not as an audit trail.** A summary describes the reasoning; it's not a verified
+  record of it. If a decision has to be explained, have the model state its
+  reasons in the answer, in a structured field you can check.
+
+## Thinking blocks in multi-turn code
+
+When you send a conversation back to the API, as you do in every tool-use loop and
+chat, append the assistant's `response.content` exactly as you received it,
+thinking blocks included. Don't strip them, edit them, or rebuild the message from
+the text alone. Each block carries a signature, and the API uses the blocks to keep
+the model's reasoning across turns. If you later switch models mid-conversation,
+keep passing the blocks anyway: the API drops, unbilled, any it can't use.
+
+<Callout type="in-the-field">
+  Customers often ask for "the model's reasoning" to be stored for compliance. Be
+  precise about what you can offer: the final answer, any reasons the model gives in
+  it, the thinking summary if you requested one, the inputs, and the model and
+  settings used. Agree early which of those the auditor actually needs.
+</Callout>
+
+## Cost and latency in practice
+
+A few patterns cover most decisions:
+
+- **Effort is a per-route setting.** A support assistant might classify tickets at
+  `low`, draft replies at `medium`, and investigate escalations at `high`. One
+  global setting is either too slow and expensive for the easy routes or too shallow
+  for the hard ones.
+- **Judge cost per completed task, not per request.** A cheap answer that's wrong
+  half the time, and needs a retry or a person, costs more than one careful answer.
+- **Lower effort on a strong model often beats a weaker model.** Before building a
+  cascade of models, measure the most capable model at a lower effort on the same
+  task.
+- **Latency budgets drive effort.** If the user is waiting on a phone call, use
+  `low`. If the job runs overnight, depth is cheap in comparison.
+
+<Callout type="interview-angle">
+  Asked how you'd tune a slow or expensive LLM feature, mention effort before you
+  mention switching models: measure quality at two or three effort levels on real
+  requests, then set it per route. It shows you know the cheapest lever and that you
+  measure before you change.
+</Callout>
+
+<Exercise title="Compare effort levels on a hard task" minutes={30}>
+  Use the invoice puzzle from this lesson: seven open invoices and a €1,521 payment
+  that exactly one combination settles (INV-101, INV-106, and INV-107). Write a
+  script that:
+
+  1. Runs the task three times each at `low`, `medium`, `high`, and `xhigh` effort.
+  2. Gets the answer as structured output, a list of invoice ids, so you can check
+     it automatically.
+  3. Prints, for each run, whether the answer is correct, the output and thinking
+     tokens, the time taken, and the cost.
+
+  Each run is capped at 32,000 output tokens, so a run costs at most $0.64 on Claude
+  Opus 5.6, and the 12 runs together usually cost far less than that cap.
+
+  <div slot="hint">
+    Pass `output_format=Settlement` (a Pydantic model with `invoices: list[str]`) to
+    `client.messages.stream()`, and read `response.parsed_output` from the final
+    message. Compare the answer as a `set`, so the order doesn't matter.
+  </div>
+
+  <div slot="solution">
+
+  ```python title="compare_effort.py"
+  """Run one task at several effort levels, and compare correctness, tokens, time, and cost."""
+
+  import time
+  from typing import Literal
+
+  import anthropic
+  from pydantic import BaseModel, ValidationError
+
+  MODEL = "claude-opus-5-6"
+  OUTPUT_PRICE_PER_MTOK = 20.00  # Claude Opus 5.6, in USD. Check current pricing.
+  RUNS = 3
+
+  INVOICES = {
+      "INV-101": 420,
+      "INV-102": 1050,
+      "INV-103": 870,
+      "INV-104": 635,
+      "INV-105": 1265,
+      "INV-106": 389,
+      "INV-107": 712,
+  }
+  PAYMENT = 1521
+  EXPECTED = {"INV-101", "INV-106", "INV-107"}  # the only combination that sums to 1,521
+
+  PROBLEM = (
+      "These invoices are open for one customer: "
+      + ", ".join(f"{k} €{v:,}" for k, v in INVOICES.items())
+      + f". A payment of €{PAYMENT:,} arrived with no reference. "
+      "Which invoices does it settle exactly?"
+  )
+
+
+  class Settlement(BaseModel):
+      invoices: list[str]
+
+
+  client = anthropic.Anthropic()
+  Effort = Literal["low", "medium", "high", "xhigh"]
+
+
+  def run(effort: Effort) -> tuple[bool, int, int, float] | None:
+      """One run: (correct, output tokens, thinking tokens, seconds), or None on a schema error."""
+      start = time.perf_counter()
+      try:
+          with client.messages.stream(
+              model=MODEL,
+              max_tokens=32_000,
+              output_config={"effort": effort},
+              output_format=Settlement,
+              messages=[{"role": "user", "content": PROBLEM}],
+          ) as stream:
+              response = stream.get_final_message()
+      except ValidationError:  # rare: the output didn't match the schema
+          return None
+      seconds = time.perf_counter() - start
+      answer = response.parsed_output
+      correct = answer is not None and set(answer.invoices) == EXPECTED
+      details = response.usage.output_tokens_details
+      thinking = details.thinking_tokens if details else 0
+      return correct, response.usage.output_tokens, thinking, seconds
+
+
+  print(f"{'effort':<8}{'correct':>9}{'output tok':>12}{'thinking':>10}{'seconds':>9}{'cost':>9}")
+  for effort in ("low", "medium", "high", "xhigh"):
+      for _ in range(RUNS):
+          result = run(effort)
+          if result is None:
+              print(f"{effort:<8}  output didn't match the schema")
+              continue
+          correct, output, thinking, seconds = result
+          cost = output * OUTPUT_PRICE_PER_MTOK / 1_000_000
+          print(f"{effort:<8}{correct!s:>9}{output:>12,}{thinking:>10,}{seconds:>9.1f}{cost:>9.4f}")
+  ```
+
+  ```sh
+  uv add anthropic pydantic
+  uv run compare_effort.py
+  ```
+
+  Your numbers will differ from run to run, but the shape is predictable:
+
+  - **Thinking tokens and time rise with effort.** The jump is usually largest from
+    `low` to `high`.
+  - **Correctness may not change.** A seven-invoice puzzle is small, and the model
+    may solve it at every level. If it does, that's the lesson: the extra spend at
+    `high` and `xhigh` bought nothing here, and `low` or `medium` is the right setting
+    for this task.
+  - **If `low` gets it wrong**, look at where correctness becomes reliable across all
+    three runs. That's the lowest level you can use.
+
+  To make the test harder, add more invoices, or ask for every combination within
+  €5 of the payment. Then compare again: harder tasks are where higher effort earns
+  its cost.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Thinking lets a model reason before answering. It's billed as output tokens,
+  adds latency, and counts toward `max_tokens`.
+- On current models thinking is adaptive, and effort (`low` to `max`) controls how
+  deep it goes. Defaults differ by model, so set effort explicitly.
+- Fixed `budget_tokens` budgets are rejected on current models. Use effort, and
+  `max_tokens` for a hard ceiling.
+- `display: "summarized"` returns a readable summary; the default shows nothing.
+  Either way the thinking is billed the same.
+- Pass thinking blocks back unchanged in multi-turn code, and choose effort per
+  route by measuring quality, tokens, and time on real tasks.
+</KeyTakeaways>

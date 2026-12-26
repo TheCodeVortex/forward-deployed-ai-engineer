@@ -1,0 +1,340 @@
+---
+title: Query rewriting
+description: Rewrite follow-up questions into standalone search queries, expand and decompose queries, and measure whether the extra model call pays for itself.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 40
+prerequisites:
+  - rag/better-retrieval/hybrid-search
+  - claude-api/tool-use/structured-outputs
+objectives:
+  - Rewrite conversational follow-ups into standalone queries
+  - Expand and decompose queries, and fuse the results
+  - Weigh the latency, cost, and risks of rewriting
+  - Decide from measurements when rewriting helps
+tags: [rag, query-rewriting, conversation]
+lastUpdated: 2026-12-26
+lastVerified: 2026-12-26
+sources:
+  - label: Prompting best practices (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices
+  - label: Structured outputs (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/structured-outputs
+  - label: Choosing a model (Claude docs)
+    url: https://platform.claude.com/docs/en/about-claude/models/choosing-a-model
+  - label: Pricing (Claude docs)
+    url: https://platform.claude.com/docs/en/about-claude/pricing
+sidebar:
+  order: 4
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz, Term } from '~/components/mdx';
+
+Everything so far has assumed a query that makes sense on its own. In a chat, most
+don't. A customer asks how long they have to return something, gets an answer, and
+types "And if I'm an Example Plus member?" Searching for that sentence finds pages
+about Example Plus, not the returns window for members. The meaning is in the
+conversation, and the retriever only sees the last message.
+
+Query rewriting puts a step between the user and the retriever: turn what they typed
+into what should be searched for. This lesson measures when that's worth an extra
+model call before every search.
+
+## Why user queries retrieve poorly
+
+| Problem | Example | What helps |
+| --- | --- | --- |
+| Follow-ups that depend on earlier turns | "What about the stainless ones?" | Standalone rewriting |
+| The customer's words aren't the documents' words | "toaster warranty" (documents say "guarantee") | Expansion, or hybrid search |
+| Several questions in one | "How much is Example Plus, and how long do members get for returns?" | Decomposition |
+| Typos, chatter, and context | "hi!! so my kettel thing is flashing E2 again, ugh" | Rewriting into a clean query |
+
+The project's `conversations.jsonl` has six follow-ups, each with the sentence that
+answers it, such as:
+
+```json
+{"id": "c2", "history": [{"role": "user", "content": "How hot can my cast iron pan get in the oven?"}, {"role": "assistant", "content": "Cast iron pans are oven safe up to 260°C."}], "question": "What about the stainless ones?", "doc": "cookware", "evidence": "Stainless steel pans with steel handles are oven safe up to 220°C"}
+```
+
+## Standalone rewriting for chat
+
+The rewriter gets the conversation and returns one search query. It uses Claude Haiku
+5.5 at low effort: it runs before every search, so it has to be fast, and the task is
+simple.
+
+```python title="rewrite.py"
+"""Rewrite follow-up questions into standalone search queries, and expand a query into several.
+
+Usage: uv run --env-file .env rewrite.py   (measures rewriting on conversations.jsonl)
+"""
+
+import json
+from pathlib import Path
+from typing import Any
+
+import anthropic
+import psycopg
+from pydantic import BaseModel
+
+from evaluate import first_relevant
+from hybrid import hybrid_search, rrf
+from search import Hit
+from store import connect
+
+# Rewriting runs before every search, so it uses a fast, cheap model at low effort.
+MODEL = "claude-haiku-5-5"
+REWRITE = """Rewrite the customer's last message as a standalone search query for our help
+centre. Include the product, policy, or topic it refers to from earlier in the
+conversation. Keep the customer's own words where you can. Reply with the query only."""
+EXPAND = """Write three different search queries that together would find the help-centre
+passages needed to answer the customer's question: the question itself in standard
+terms, and the specific policies, products, or part numbers it involves."""
+
+client = anthropic.Anthropic()
+
+
+class Queries(BaseModel):
+    queries: list[str]
+
+
+def transcript(history: list[dict[str, str]], question: str) -> str:
+    turns = "\n".join(f"{m['role']}: {m['content']}" for m in history)
+    return f"<conversation>\n{turns}\nuser: {question}\n</conversation>"
+
+
+def rewrite(history: list[dict[str, str]], question: str) -> str:
+    response = client.messages.create(
+        model=MODEL,
+        max_tokens=1000,
+        output_config={"effort": "low"},
+        messages=[{"role": "user", "content": f"{transcript(history, question)}\n\n{REWRITE}"}],
+    )
+    text = "".join(b.text for b in response.content if b.type == "text").strip()
+    return text or question  # fall back to the original rather than search for nothing
+
+
+def expanded_search(conn: psycopg.Connection, question: str, k: int = 5) -> list[Hit]:
+    """Search for several phrasings of the question and fuse the results."""
+    response = client.messages.parse(
+        model=MODEL,
+        max_tokens=1000,
+        output_config={"effort": "low"},
+        messages=[{"role": "user", "content": f"<question>{question}</question>\n\n{EXPAND}"}],
+        output_format=Queries,
+    )
+    queries = [question, *(response.parsed_output.queries if response.parsed_output else [])]
+    return rrf([hybrid_search(conn, q, k=20) for q in queries])[:k]
+
+
+def main() -> None:
+    lines = Path("conversations.jsonl").read_text("utf-8").splitlines()
+    conversations: list[dict[str, Any]] = [json.loads(line) for line in lines if line]
+    strategies = {
+        "follow-up as typed": lambda c: c["question"],
+        "previous question + follow-up": lambda c: f"{c['history'][-2]['content']} {c['question']}",
+        "rewritten by the model": lambda c: rewrite(c["history"], c["question"]),
+    }
+    with connect() as conn:
+        for name, make_query in strategies.items():
+            ranks = []
+            for c in conversations:
+                query = make_query(c)
+                ranks.append(first_relevant(hybrid_search(conn, query), c["evidence"]))
+            found = sum(r is not None for r in ranks)
+            top = sum(r == 1 for r in ranks)
+            print(f"{name:<32} top 1: {top}/{len(ranks)}  top 5: {found}/{len(ranks)}")
+
+
+if __name__ == "__main__":
+    main()
+```
+
+- The conversation goes in `<conversation>` tags, as data. The instructions come
+  after it and ask for the query only.
+- "Keep the customer's own words where you can" stops the model from swapping in
+  vocabulary that keyword search won't match.
+- An empty answer falls back to the original question, so a failed rewrite searches
+  for what the customer typed rather than for nothing.
+
+`main()` compares three strategies with hybrid search: the follow-up as typed, a
+free baseline that prepends the previous question, and the model's rewrite.
+
+```sh
+ant auth login   # or set ANTHROPIC_API_KEY in .env
+uv run --env-file .env rewrite.py
+```
+
+If Claude Code warns that its own `/login` is expiring or has ended, run `/login`
+first, or Claude Code can switch to this sign-in without asking, which sends the
+conversation so far to the Console organization and bills it.
+
+The first two rows are measured; the third is yours to run (six requests, a
+fraction of a cent):
+
+```txt wrap=false
+follow-up as typed               top 1: 1/6  top 5: 5/6
+previous question + follow-up    top 1: 2/6  top 5: 6/6
+rewritten by the model           top 1: <n>/6  top 5: <n>/6
+```
+
+<Callout type="note" title="Not run against the API">
+  `rewrite.py` was type-checked and run against a local mock of the Messages API,
+  which returns fixed text, so its third row here would be meaningless.
+</Callout>
+
+As typed, one follow-up in six found its answer first. The free baseline did better,
+and got every answer into the top five: often the previous question is all the
+context the follow-up needs. The model's rewrite has to beat that baseline, not the
+raw follow-up, to be worth a model call. Six conversations are enough to see the
+problem, not to choose between the last two rows: write 30 from real chat logs before
+you decide.
+
+## Expansion and decomposition
+
+Two more rewrites use the same machinery:
+
+- **Expansion** writes several versions of the query, in the customer's words and in
+  the documents' words, and searches for all of them.
+- **Decomposition** splits a multi-part question into one query per part, so each
+  part gets its own top results.
+
+`expanded_search` in `rewrite.py` does both with one prompt: it asks for three
+queries, as [structured output](/claude-api/tool-use/structured-outputs/) so there's
+nothing to parse, searches for each of them and for the original question, and fuses
+the rankings with the same RRF as [hybrid search](/rag/better-retrieval/hybrid-search/).
+Keeping the original question in the fusion means a bad expansion can push good
+results down but rarely removes them.
+
+## Costs and risks
+
+- **Latency.** The rewrite runs before retrieval, so its time adds directly to every
+  response, typically a few hundred milliseconds or more even on a small model.
+  Expansion adds several searches on top. Skip the rewrite for the first message of
+  a conversation, where there's no history to resolve.
+- **Cost.** A rewrite reads the conversation and writes a short query. A 1,000-token
+  conversation on Haiku 5.5 costs about $0.0001 of input. It's small per query, but
+  it's every query, so check `response.usage` on real traffic, including any
+  thinking tokens.
+- **Drift.** A rewrite can drop a constraint ("for a trade account"), add one the
+  customer never said, or answer the question instead of rewriting it. Log the
+  original and the rewritten query together, so you can see what was searched.
+- **Injection.** The conversation is user input inside a prompt. Here the damage is
+  limited, because the output is only a search query and searches are filtered by
+  permissions in SQL, but keep the conversation in tags, as data, and never let a
+  rewrite widen what the user may see. [Prompt injection](/security/threats/prompt-injection/)
+  covers the general case.
+
+<Callout type="in-the-field">
+  Pull 50 real follow-up messages from the customer's chat logs before you build a
+  rewriter, and label the answer for each. You'll often find most follow-ups are
+  resolved by the previous question alone, and the rest are where a model earns its
+  latency. Show the customer both numbers: the free baseline is a legitimate design.
+</Callout>
+
+<Callout type="interview-angle">
+  Asked how you'd handle follow-up questions in a RAG chat, describe standalone query
+  rewriting with a small, fast model, explain why it's a separate step from
+  answering, and name a cheaper baseline (the previous turn plus the follow-up) you'd
+  measure it against. Mention latency, logging the rewritten query, and keeping
+  permissions in the retriever, not the prompt.
+</Callout>
+
+<Exercise title="Retrieval for multi-part questions" minutes={30}>
+  Decomposition is meant to help with questions that have several parts. Test
+  whether this pipeline needs it.
+
+  1. Write five questions that each need two passages, such as "How much does Example
+     Plus cost, and how long do members get to return things?", with an evidence
+     sentence for each part.
+  2. For hybrid search and for `expanded_search`, count how many questions have both
+     parts in the top five results.
+  3. Decide whether to add decomposition.
+
+  <div slot="hint">
+    Store each question with a list of evidence sentences, and reuse
+    `first_relevant` from `evaluate.py` once per sentence. Check first that each
+    sentence appears in exactly one chunk.
+  </div>
+
+  <div slot="solution">
+
+  ```json title="multipart.jsonl"
+  {"id": "m1", "question": "How much does Example Plus cost, and how long do members get to return things?", "evidence": ["Example Plus costs £29 a year", "Example Plus members have 60 days"]}
+  {"id": "m2", "question": "My KT-300 shows E2. Is it one of the recalled kettles?", "evidence": ["the kettle overheated", "Only kettles with batch codes K3-2609 to K3-2614 are affected"]}
+  {"id": "m3", "question": "What does Saturday delivery cost, and how long does a card refund take?", "evidence": ["Saturday delivery is available to most mainland UK postcodes for £9.95", "Card refunds can take a further 3 to 5 working days"]}
+  {"id": "m4", "question": "Can my cast iron pan go in the dishwasher, and what's the guarantee on it?", "evidence": ["Never put cast iron in the dishwasher", "The guarantee lasts for the lifetime of the pan"]}
+  {"id": "m5", "question": "What's the guarantee on the BL-700, and can I buy a spare jar for it?", "evidence": ["The guarantee lasts two years from delivery and covers the motor and the electronics", "JR-7010: 1.5 litre glass jar with lid, £35"]}
+  ```
+
+  ```python title="multi_part.py"
+  """Exercise solution: does retrieval find every part of a multi-part question?
+
+  Usage: uv run --env-file .env multi_part.py   (the expanded rows call Claude: about 5 requests)
+  """
+
+  import json
+  from pathlib import Path
+
+  from evaluate import first_relevant
+  from hybrid import hybrid_search
+  from rewrite import expanded_search
+  from store import connect
+
+
+  def main() -> None:
+      lines = Path("multipart.jsonl").read_text("utf-8").splitlines()
+      questions = [json.loads(line) for line in lines if line]
+      with connect() as conn:
+          for name, search in (("hybrid search", hybrid_search), ("expanded", expanded_search)):
+              complete = 0
+              for q in questions:
+                  hits = search(conn, q["question"], k=5)
+                  found = [first_relevant(hits, evidence) is not None for evidence in q["evidence"]]
+                  complete += all(found)
+                  print(f"  {name:<14} {q['id']}: {sum(found)} of {len(found)} parts in the top 5")
+              print(f"{name}: every part found for {complete} of {len(questions)} questions\n")
+
+
+  if __name__ == "__main__":
+      main()
+  ```
+
+  ```sh
+  uv run --env-file .env multi_part.py
+  ```
+
+  Measured for hybrid search:
+
+  ```txt wrap=false
+    hybrid search  m1: 2 of 2 parts in the top 5
+    hybrid search  m2: 2 of 2 parts in the top 5
+    hybrid search  m3: 2 of 2 parts in the top 5
+    hybrid search  m4: 2 of 2 parts in the top 5
+    hybrid search  m5: 2 of 2 parts in the top 5
+  hybrid search: every part found for 5 of 5 questions
+  ```
+
+  Hybrid search already found both parts of every question, so decomposition can't
+  improve these results, and would add a model call and several searches to every
+  query. Don't add it. With a larger corpus, many near-duplicate passages, or
+  questions with three or four parts, the result can change: keep the questions and
+  rerun them when the corpus grows. The `expanded` rows call Claude; run them to see
+  whether expansion keeps both parts or pushes one out.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- In a chat, the meaning of a follow-up is in the conversation, and the retriever
+  only sees the last message. Rewrite it into a standalone query first.
+- Measure the rewriter against a free baseline: here, prepending the previous
+  question got every follow-up's answer into the top five.
+- Expansion and decomposition search for several queries and fuse them with RRF.
+  Keep the original query in the fusion.
+- Rewriting adds latency to every query. Use a small, fast model, skip it when there's
+  no history, and log original and rewritten queries.
+- Test before adding stages: hybrid search already handled two-part questions here.
+</KeyTakeaways>

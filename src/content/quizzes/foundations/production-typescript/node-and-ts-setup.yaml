@@ -1,0 +1,36 @@
+questions:
+  - prompt: You run `node src/index.ts` on Node 26 and the file has a type error. What happens?
+    options:
+      - Node refuses to run it
+      - It runs. Node removes types without checking them, so you need tsc --noEmit for checking
+      - Node fixes the type error
+      - Node compiles it to dist/ first
+    answer: 1
+    explanation: Node strips type annotations and runs what's left. Type checking is a separate step, in your editor or with tsc.
+
+  - prompt: Why turn on erasableSyntaxOnly in a project you run with Node's type stripping?
+    options:
+      - It makes compilation faster
+      - It rejects syntax like enum that Node can't run by removing types
+      - It removes unused imports
+      - It enables decorators
+    answer: 1
+    explanation: Features like enum generate JavaScript, so they can't just be erased. The option keeps code that type-checks runnable in Node.
+
+  - prompt: Which bug does typescript-eslint's type-aware linting catch that the compiler doesn't?
+    options:
+      - Calling a function with the wrong argument type
+      - Calling an async function without awaiting or handling its promise
+      - Misspelling a variable name
+      - Importing a missing module
+    answer: 1
+    explanation: A floating promise is type-correct, but the code moves on before the work finishes and any error is lost. no-floating-promises flags it.
+
+  - prompt: Which Node version should a new customer project use in December 2026?
+    options:
+      - Node 27, because it's the newest
+      - Node 26, the active LTS
+      - Node 20, because it's the most tested
+      - Whatever is installed on your laptop
+    answer: 1
+    explanation: Node 26 is the active LTS. Node 27 is still an alpha until April 2027, and Node 20 reached end of life in April 2026.

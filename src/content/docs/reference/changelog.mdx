@@ -1,0 +1,78 @@
+---
+title: Changelog
+description: What's been added and changed on FDE Path, newest first.
+type: reference
+sidebar:
+  label: Changelog
+  order: 8
+---
+
+New tracks and significant corrections, newest first. Pages with fast-changing facts
+also show their own "Last verified" date at the bottom.
+
+## December 2026
+
+**The full curriculum**
+
+Every lesson is now written. In order of the tracks:
+
+- **Track 3, Building with the Claude API**, completed: tool use (defining tools, the
+  tool-use loop, parallel calls, Anthropic-hosted tools, structured outputs) and
+  optimizing (prompt caching, batch processing, token counting and cost, vision and
+  PDFs, and choosing between Opus, Sonnet and Haiku).
+- **Track 4, Prompt and context engineering**: prompting patterns, what goes in the
+  context, long-context strategies, memory and summarization, and prompt versioning.
+- **Track 5, Retrieval and RAG**: chunking, embeddings, pgvector, hybrid search,
+  reranking, contextual retrieval, query rewriting, and evaluating retrieval and
+  answers, built around one help-centre project
+  ([fde-rag.zip](/downloads/fde-rag.zip)).
+- **Track 6, Agents**: the agent loop, tool design, MCP servers and clients, MCP
+  security, the Claude Agent SDK, guardrails and human approval
+  ([fde-agents.zip](/downloads/fde-agents.zip)).
+- **Track 7, Evals and quality**: eval sets, code graders, model judges and their
+  calibration, regression testing in CI, red-teaming, and measuring business impact
+  ([fde-evals.zip](/downloads/fde-evals.zip)).
+- **Track 8, Production and LLMOps**: architecture, deployment, CI/CD, rollouts,
+  observability, cost monitoring, caching and fallbacks, and incident response
+  ([fde-production.zip](/downloads/fde-production.zip)).
+- **Track 9, Security, privacy, and compliance**: prompt injection, data exfiltration,
+  jailbreaks, access control, personal data, enterprise requirements, and responsible
+  AI ([fde-security.zip](/downloads/fde-security.zip)).
+- **Track 10, Customer-facing craft**: discovery, scoping, success metrics,
+  proposals, PoCs, pilots, stakeholders and handoff
+  ([fde-customer-craft.zip](/downloads/fde-customer-craft.zip)).
+- **Track 11, Case studies**: four engagements, start to finish
+  ([fde-case-studies.zip](/downloads/fde-case-studies.zip)).
+- **Track 12, Capstone projects**: a shared rubric and four projects, each with
+  milestones and check scripts
+  ([fde-capstones.zip](/downloads/fde-capstones.zip)).
+- **Track 13, Career**: portfolio, resume, the interview process, AI system design,
+  live coding, customer role-play, and a question bank collected from every lesson
+  ([fde-career.zip](/downloads/fde-career.zip)).
+- **Reference:** the prompting, RAG and evals cheat sheets, and curated resources.
+
+Scripts that call Claude were type-checked and run against a local mock of the API;
+those pages say so where they show output. Everything else was run, and the output
+shown is the real output.
+
+**Claude Opus 5.6**
+
+- Every example now uses Claude Opus 5.6 (`claude-opus-5-6`), and model comparisons use
+  Claude Sonnet 5.6. Prices are unchanged from 5.5. Lessons note what's new: 30-day data
+  retention, the `schema_enforcement_failed` stop reason for structured outputs, thinking
+  summaries that arrive after each stretch of reasoning, and where fast mode is available.
+- **Track 1, Engineering foundations**, and **Track 2, LLM fundamentals**, written in
+  full.
+
+**Preview release**
+
+- **Track 0, Start here**, written in full: what the role is, how it compares with
+  neighboring roles, a day in the life, the skills matrix with a self-assessment, and
+  learning paths.
+- **Track 3, API essentials**, written in full: setup and authentication, the Messages
+  API, system prompts, streaming, and errors and rate limits. All code samples are
+  checked against the Python SDK 2.25 and TypeScript SDK 1.25.
+- **Reference:** the glossary, the Claude API cheat sheet, and discovery questions.
+- **Every other lesson** has an outline page, so the full curriculum is visible on the
+  [roadmap](/roadmap/).
+- **Progress tracking** in your browser, with no account needed.

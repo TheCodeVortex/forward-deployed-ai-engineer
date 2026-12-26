@@ -1,0 +1,661 @@
+---
+title: Connecting MCP clients
+description: Connect an MCP server to Claude Code, an Agent SDK agent, and your own Messages API loop; use remote servers through the MCP connector; and secure HTTP servers with bearer tokens and the MCP authorization rules.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 55
+prerequisites:
+  - agents/model-context-protocol/building-an-mcp-server
+  - agents/claude-agent-sdk/introduction
+objectives:
+  - Connect an MCP server to a client application
+  - Use remote MCP servers from the Claude API
+  - Manage authentication for remote servers
+tags: [agents, mcp, authentication, agent-sdk]
+lastUpdated: 2026-12-26
+lastVerified: 2026-12-26
+sources:
+  - label: MCP connector (Claude docs)
+    url: https://platform.claude.com/docs/en/agents-and-tools/mcp-connector
+  - label: Authorization (MCP specification)
+    url: https://modelcontextprotocol.io/specification/latest/basic/authorization
+  - label: Transports (MCP specification)
+    url: https://modelcontextprotocol.io/specification/latest/basic/transports
+  - label: MCP Python SDK, clients (MCP docs)
+    url: https://py.sdk.modelcontextprotocol.io/client/
+  - label: MCP Python SDK, transports (MCP docs)
+    url: https://py.sdk.modelcontextprotocol.io/client/transports/
+  - label: Agent SDK Python reference (Claude Code docs)
+    url: https://code.claude.com/docs/en/agent-sdk/python
+sidebar:
+  order: 3
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz, Term } from '~/components/mdx';
+
+A server is only useful once something connects to it. This lesson connects the
+tickets server from [Building an MCP server](/agents/model-context-protocol/building-an-mcp-server/)
+four ways: from a plain MCP client, from Claude Code, from an Agent SDK agent, and from
+your own Messages API loop. Then it moves the server to HTTP, puts a token in front of
+it, and has the Claude API connect to a remote server for you.
+
+## Clients and hosts
+
+Whichever host you use, the connection works the same way: the client connects, lists
+what the server offers, and calls tools on the model's behalf. What differs is who
+decides which tools the model sees, and who runs the server.
+
+| Host | Who starts the server | Who decides which tools the model gets |
+| --- | --- | --- |
+| A plain MCP client | Your code | Your code |
+| Claude Code | Claude Code, from `.mcp.json` | Claude Code's permission settings |
+| An Agent SDK agent | The SDK, from `mcp_servers` | `allowed_tools`, `disallowed_tools`, and the permission mode |
+| Your Messages API loop | Your code | Your code, by filtering the list |
+| The Claude API's MCP connector | Nobody: it's already running remotely | The `mcp_toolset` configuration |
+
+## Local servers
+
+**A plain client** starts the server as a subprocess and talks over stdio:
+
+```python title="connecting-mcp-clients/client_stdio.py"
+"""Start the tickets server as a subprocess and talk to it over stdio.
+
+Usage: python client_stdio.py PATH_TO/tickets_server.py
+"""
+
+import sys
+
+import anyio
+from mcp import Client, StdioServerParameters
+
+
+async def main(server_script: str) -> None:
+    server = StdioServerParameters(command=sys.executable, args=[server_script])
+    async with Client(server) as client:
+        info = client.server_info
+        print(f"connected to {info.name if info else '?'}")
+        for tool in (await client.list_tools()).tools:
+            print(f"  {tool.name}: {(tool.description or '').splitlines()[0]}")
+        result = await client.call_tool("tickets_search", {"text": "kettle"})
+        print("search:", result.structured_content)
+
+
+if __name__ == "__main__":
+    anyio.run(main, sys.argv[1])
+```
+
+```sh
+cd connecting-mcp-clients
+uv run client_stdio.py ../building-an-mcp-server/tickets_server.py
+```
+
+It printed:
+
+```txt wrap=false
+connected to tickets
+  tickets_search: Find tickets by words in their subject or messages. Returns ID, subject, status,
+  tickets_get: Get one ticket with its full conversation.
+  tickets_add_note: Add a note to a ticket. visibility='customer' emails it to the customer, which can't
+  tickets_set_status: Change a ticket's status. Set 'solved' only when the customer's problem is fixed.
+search: {'result': [{'id': 'T-1042', 'subject': "Kettle KT-200 won't switch on", 'status': 'open', 'priority': 'normal', 'updated': '2026-12-22'}]}
+```
+
+**Claude Code** reads servers from `.mcp.json` in the project, which `claude mcp add`
+writes for you. Run it in the server's folder:
+
+```sh
+cd ../building-an-mcp-server
+claude mcp add --scope project tickets -- uv run tickets_server.py
+```
+
+That wrote:
+
+```json title="building-an-mcp-server/.mcp.json"
+{
+  "mcpServers": {
+    "tickets": {
+      "type": "stdio",
+      "command": "uv",
+      "args": ["run", "tickets_server.py"],
+      "env": {}
+    }
+  }
+}
+```
+
+Commit `.mcp.json` so the team shares the configuration, and never put a secret in it:
+for remote servers, reference an environment variable, as below.
+
+**An Agent SDK agent** gets the server in `mcp_servers`. The SDK starts it, and the
+tools appear as `mcp__tickets__<tool>`:
+
+```python title="connecting-mcp-clients/sdk_with_mcp.py"
+"""Connect the tickets server to an Agent SDK agent: the SDK starts it and manages the session.
+
+Usage: python sdk_with_mcp.py PATH_TO/tickets_server.py "question"
+"""
+
+import asyncio
+import sys
+
+from claude_agent_sdk import (
+    AssistantMessage,
+    ClaudeAgentOptions,
+    ResultMessage,
+    SystemMessage,
+    TextBlock,
+    query,
+)
+
+
+async def main(server_script: str, question: str) -> None:
+    options = ClaudeAgentOptions(
+        model="claude-opus-5-6",
+        mcp_servers={
+            "tickets": {"type": "stdio", "command": sys.executable, "args": [server_script]},
+        },
+        strict_mcp_config=True,  # ignore any other MCP servers configured on this machine
+        tools=[],  # no built-in tools; MCP tools are added on top
+        allowed_tools=["mcp__tickets__tickets_search", "mcp__tickets__tickets_get"],
+        # Hide the write tools entirely. Denied tools stay visible, and Claude may try
+        # to reach the same result another way.
+        disallowed_tools=["mcp__tickets__tickets_add_note", "mcp__tickets__tickets_set_status"],
+        permission_mode="dontAsk",  # anything else is denied, not prompted
+        setting_sources=[],
+        max_turns=10,
+    )
+    async for message in query(prompt=question, options=options):
+        if isinstance(message, SystemMessage) and message.subtype == "init":
+            for server in message.data.get("mcp_servers", []):
+                print(f"[mcp] {server['name']}: {server['status']}")  # 'connected' or 'failed'
+        elif isinstance(message, AssistantMessage):
+            for block in message.content:
+                if isinstance(block, TextBlock):
+                    print(block.text)
+        elif isinstance(message, ResultMessage):
+            print(f"[{message.subtype}, {len(message.permission_denials or [])} calls denied]")
+
+
+if __name__ == "__main__":
+    asyncio.run(main(sys.argv[1], sys.argv[2]))
+```
+
+- **`strict_mcp_config=True`** uses only the servers given here, not any configured on
+  the machine.
+- **The read tools are allowed; the write tools are hidden.** Listing them in
+  `disallowed_tools` removes them from what the model sees, which is safer than letting
+  them be denied, for the reason given in
+  [Guardrails and permissions](/agents/claude-agent-sdk/guardrails-and-permissions/).
+- **The `init` message reports each server's status**, `connected` or `failed`. Check
+  it: a server that failed to start leaves an agent with no tools, which answers
+  anyway, from nothing.
+
+```sh
+cd ../connecting-mcp-clients
+uv run --env-file ../.env sdk_with_mcp.py ../building-an-mcp-server/tickets_server.py "Which open tickets mention SO-104233?"
+```
+
+Expect output of this shape:
+
+```txt
+[mcp] tickets: connected
+<an answer naming T-1042, the kettle that won't switch on>
+[success, 0 calls denied]
+```
+
+<Callout type="note" title="Run against the real SDK with a mocked model">
+  The SDK, its CLI, and the tickets server ran for real; the model was a local mock.
+  The `[mcp] tickets: connected` line is real, and a scripted call to the hidden
+  `tickets_add_note` came back as a tool that isn't available. The answer is a
+  placeholder.
+</Callout>
+
+**Your own Messages API loop** can use an MCP server too. MCP tool definitions map
+one-to-one onto Claude tool definitions, so the bridge is short:
+
+```python title="connecting-mcp-clients/claude_with_mcp.py"
+"""Give Claude an MCP server's tools in your own Messages API loop.
+
+The MCP server runs locally over stdio; your code forwards each tool call to it.
+Usage: python claude_with_mcp.py PATH_TO/tickets_server.py "question"
+"""
+
+import json
+import sys
+
+import anthropic
+import anyio
+from anthropic.types import MessageParam, ToolParam, ToolResultBlockParam
+from mcp import Client, StdioServerParameters
+
+MODEL = "claude-opus-5-6"
+MAX_TURNS = 10
+# Expose only the tools this assistant needs. Listing them here, rather than trusting the
+# server's read_only_hint, means a server update can't quietly add a tool Claude can call.
+ALLOWED_TOOLS = {"tickets_search", "tickets_get"}
+
+
+async def main(server_script: str, question: str) -> None:
+    claude = anthropic.AsyncAnthropic()
+    server = StdioServerParameters(command=sys.executable, args=[server_script])
+    async with Client(server) as mcp:
+        # MCP tool definitions map one-to-one onto Claude tool definitions.
+        tools: list[ToolParam] = [
+            {"name": t.name, "description": t.description or "", "input_schema": t.input_schema}
+            for t in (await mcp.list_tools()).tools
+            if t.name in ALLOWED_TOOLS
+        ]
+        messages: list[MessageParam] = [{"role": "user", "content": question}]
+        for _ in range(MAX_TURNS):
+            response = await claude.messages.create(
+                model=MODEL,
+                max_tokens=8000,
+                tools=tools,
+                messages=messages,
+                system="You help Example Homeware support staff with their tickets.",
+            )
+            messages.append({"role": "assistant", "content": response.content})
+            if response.stop_reason != "tool_use":
+                break
+            results: list[ToolResultBlockParam] = []
+            for call in (b for b in response.content if b.type == "tool_use"):
+                print(f"  {call.name}({json.dumps(call.input)})")
+                result = await mcp.call_tool(call.name, call.input)  # type: ignore[arg-type]
+                text = "\n".join(getattr(block, "text", "") for block in result.content)
+                results.append(
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": call.id,
+                        "content": text,
+                        "is_error": result.is_error,
+                    }
+                )
+            messages.append({"role": "user", "content": results})
+        else:
+            raise RuntimeError(f"No answer after {MAX_TURNS} model calls")
+        print("".join(b.text for b in response.content if b.type == "text"))
+
+
+if __name__ == "__main__":
+    anyio.run(main, sys.argv[1], sys.argv[2])
+```
+
+`ALLOWED_TOOLS` is an explicit list, not a filter on `read_only_hint`. If the server's
+owners add a tool next month, it doesn't reach Claude until someone adds it here. This
+ran with the real server and a mocked model, through two tool calls to an answer.
+
+## Remote servers and the MCP connector
+
+Over HTTP, the client connects to a URL instead of starting a process. Start the
+server with `uv run tickets_server.py --http` in its folder, then:
+
+```python title="connecting-mcp-clients/client_http.py"
+"""Talk to the tickets server over Streamable HTTP.
+
+Start the server first: python tickets_server.py --http
+Then: python client_http.py
+"""
+
+import anyio
+from mcp import Client
+
+URL = "http://127.0.0.1:8000/mcp"
+
+
+async def main() -> None:
+    async with Client(URL) as client:
+        tools = (await client.list_tools()).tools
+        print(f"{len(tools)} tools over HTTP:", [t.name for t in tools])
+        result = await client.call_tool("tickets_get", {"ticket_id": "T-1043"})
+        print("subject:", (result.structured_content or {}).get("subject"))
+
+
+if __name__ == "__main__":
+    anyio.run(main)
+```
+
+It printed:
+
+```txt
+4 tools over HTTP: ['tickets_search', 'tickets_get', 'tickets_add_note', 'tickets_set_status']
+subject: Toaster arrived with a cracked case
+```
+
+The **MCP connector** lets the Claude API itself connect to a remote MCP server, so you
+don't run a client at all. You pass the server in `mcp_servers` and an `mcp_toolset` in
+`tools`, with a beta header:
+
+```python title="connecting-mcp-clients/mcp_connector.py"
+"""Let the Claude API connect to a remote MCP server for you (the MCP connector, in beta).
+
+The server must be reachable from the internet over HTTPS. Anthropic's servers call it,
+so a localhost server won't work. Set TICKETS_MCP_URL and TICKETS_MCP_TOKEN first.
+"""
+
+import os
+
+import anthropic
+
+client = anthropic.Anthropic()
+
+response = client.beta.messages.create(
+    model="claude-opus-5-6",
+    max_tokens=4000,
+    betas=["mcp-client-2026-11-21"],
+    mcp_servers=[
+        {
+            "type": "url",
+            "url": os.environ["TICKETS_MCP_URL"],  # like https://tickets.example.com/mcp
+            "name": "tickets",
+            "authorization_token": os.environ["TICKETS_MCP_TOKEN"],  # never in the code
+        }
+    ],
+    tools=[
+        {
+            "type": "mcp_toolset",
+            "mcp_server_name": "tickets",
+            # An allowlist: switch everything off, then turn on what this assistant needs.
+            "default_config": {"enabled": False},
+            "configs": {"tickets_search": {"enabled": True}, "tickets_get": {"enabled": True}},
+        }
+    ],
+    messages=[{"role": "user", "content": "What's the newest open ticket about?"}],
+)
+
+for block in response.content:
+    if block.type == "mcp_tool_use":
+        print(f"called {block.server_name}.{block.name}({block.input})")
+    elif block.type == "mcp_tool_result":
+        print(f"  result (error={block.is_error})")
+    elif block.type == "text":
+        print(block.text)
+```
+
+- **The server must be public, over HTTPS.** Anthropic's servers make the connection, so
+  a server on `localhost` or a private network can't be reached. Only Streamable HTTP
+  and SSE servers work; stdio servers don't.
+- **Only tools are supported**, not resources or prompts.
+- **The toolset is an allowlist.** `default_config: {"enabled": False}` switches every
+  tool off, and `configs` turns on the two this assistant needs.
+- **The response shows the calls** as `mcp_tool_use` and `mcp_tool_result` blocks, so
+  you can log them, though Claude made them, not your code.
+- **It's in beta**, and the connector isn't eligible for zero data retention. The beta
+  header here, `mcp-client-2026-11-21`, is the newest on the docs page; check it before
+  you ship.
+
+```sh
+uv run --env-file ../.env mcp_connector.py
+```
+
+Expect output of this shape:
+
+```txt
+called tickets.tickets_search({'text': 'open', 'status': 'open'})
+  result (error=False)
+<a short summary of the newest open ticket>
+```
+
+<Callout type="note" title="Not run against the API">
+  `mcp_connector.py` was type-checked with pyright, and not run: it needs a public HTTPS
+  server and a real API call. Set `TICKETS_MCP_URL` and `TICKETS_MCP_TOKEN` in `.env`
+  to try it with your own deployed server.
+</Callout>
+
+## Authentication
+
+A remote server needs to know who's calling and what they may do. The MCP
+authorization specification uses OAuth 2.1, and the rules that matter for a server
+are:
+
+- **Advertise where to get a token.** The server publishes protected resource metadata
+  (RFC 9728) naming its authorization server, and answers unauthenticated requests with
+  `401` and a `WWW-Authenticate` header pointing at it.
+- **Check the audience.** Clients ask for a token for this server specifically, with the
+  resource parameter (RFC 8707). The server must reject tokens issued for anything else.
+- **Never pass tokens through.** If the server calls another API, it uses its own
+  credentials for that API, not the token the client sent.
+- **Take identity from the token**, never from a tool argument the model fills in.
+
+The SDK handles the protocol side. This server checks tokens against a list in an
+environment variable, which stands in for your identity provider:
+
+```python title="connecting-mcp-clients/secure_server.py"
+"""An HTTP MCP server that requires a bearer token and knows who is calling.
+
+The verifier here checks tokens against a list in an environment variable, which is fine
+for a local demo. In production, verify tokens your identity provider issued (a JWT
+library, or the provider's introspection endpoint), including the audience.
+
+Usage: MCP_DEV_TOKENS="tok-sam:sam@example.com" python secure_server.py
+"""
+
+import os
+
+from mcp.server import MCPServer
+from mcp.server.auth.middleware.auth_context import get_access_token
+from mcp.server.auth.provider import AccessToken
+from mcp.server.auth.settings import AuthSettings
+from pydantic import AnyHttpUrl
+
+URL = "http://127.0.0.1:8001/mcp"
+
+
+class DevTokenVerifier:
+    """Accept only the tokens listed in MCP_DEV_TOKENS, as token:user pairs."""
+
+    def __init__(self) -> None:
+        pairs = (p.split(":", 1) for p in os.environ["MCP_DEV_TOKENS"].split(",") if p)
+        self.users = dict(pairs)
+
+    async def verify_token(self, token: str) -> AccessToken | None:
+        user = self.users.get(token)
+        if user is None:
+            return None  # the server answers 401 for you
+        return AccessToken(
+            token=token, client_id="dev", subject=user, scopes=["tickets:read"], resource=URL
+        )
+
+
+mcp = MCPServer(
+    "tickets-secure",
+    token_verifier=DevTokenVerifier(),
+    auth=AuthSettings(
+        issuer_url=AnyHttpUrl("https://auth.example.com"),  # your identity provider
+        resource_server_url=AnyHttpUrl(URL),  # tokens must be issued for this server
+        validate_token_resource=True,  # reject tokens meant for something else
+        required_scopes=["tickets:read"],
+    ),
+)
+
+
+@mcp.tool()
+def tickets_mine() -> list[str]:
+    """List the signed-in customer's tickets."""
+    token = get_access_token()
+    user = token.subject if token else None  # identity comes from the token, not arguments
+    owned = {"sam@example.com": ["T-1042", "T-1043"], "jo@example.com": ["T-1050"]}
+    return owned.get(user or "", [])
+
+
+if __name__ == "__main__":
+    mcp.run(transport="streamable-http", host="127.0.0.1", port=8001)
+```
+
+```python title="connecting-mcp-clients/client_with_token.py"
+"""Call the secure server with a bearer token from the environment.
+
+Usage: MCP_TOKEN=tok-sam python client_with_token.py
+"""
+
+import os
+
+import anyio
+import httpx2
+from mcp import Client
+from mcp.client.streamable_http import streamable_http_client
+
+URL = "http://127.0.0.1:8001/mcp"
+
+
+async def main() -> None:
+    headers = {"Authorization": f"Bearer {os.environ['MCP_TOKEN']}"}
+    async with httpx2.AsyncClient(headers=headers, timeout=30) as http:
+        async with Client(streamable_http_client(URL, http_client=http)) as client:
+            result = await client.call_tool("tickets_mine", {})
+            print("my tickets:", result.structured_content)
+
+
+if __name__ == "__main__":
+    anyio.run(main)
+```
+
+```sh
+MCP_DEV_TOKENS="tok-sam:sam@example.com,tok-jo:jo@example.com" uv run secure_server.py
+# in a second terminal:
+MCP_TOKEN=tok-sam uv run client_with_token.py
+MCP_TOKEN=tok-jo uv run client_with_token.py
+```
+
+The two clients printed different tickets for the same tool call, because the server
+took the user from the token:
+
+```txt
+my tickets: {'result': ['T-1042', 'T-1043']}
+my tickets: {'result': ['T-1050']}
+```
+
+A wrong token ended in `MCPError: Server returned an error response`. A request with no
+token got the response the specification requires:
+
+```txt
+HTTP/1.1 401 Unauthorized
+www-authenticate: Bearer resource_metadata="http://127.0.0.1:8001/.well-known/oauth-protected-resource/mcp"
+
+{"error": "invalid_token", "error_description": "Authentication required"}
+```
+
+and the metadata URL served:
+
+```json
+{"resource":"http://127.0.0.1:8001/mcp","authorization_servers":["https://auth.example.com"],"scopes_supported":["tickets:read"],"bearer_methods_supported":["header"]}
+```
+
+A client that supports MCP authorization follows that URL to the authorization server
+and signs the user in. For production, replace `DevTokenVerifier` with verification of
+tokens your identity provider issues, including the audience check, and serve over
+HTTPS.
+
+To connect Claude Code to a remote server with a token, keep the token in an
+environment variable and reference it:
+
+```sh
+claude mcp add --scope project --transport http tickets-remote https://tickets.example.com/mcp --header 'Authorization: Bearer ${TICKETS_TOKEN}'
+```
+
+The single quotes keep `${TICKETS_TOKEN}` as text in `.mcp.json`, and Claude Code reads
+the variable when it connects, so the token never lands in the file.
+
+## Measuring a connection
+
+- **Connection status** at start-up: the Agent SDK's `init` message, or a `list_tools`
+  call in a health check.
+- **The tools the model can call**, compared with your allowlist, on every deploy. A
+  server update that adds a tool shouldn't change this list silently.
+- **Tool errors and denials per session**, from `is_error` results and
+  `permission_denials`. A jump usually means the server changed.
+- **Latency per tool call**, which grows with remote servers and is easy to miss.
+
+<Callout type="in-the-field">
+  The authorization design is usually the slowest part of an MCP rollout, because it
+  involves the customer's identity team. Raise it in the first week: which identity
+  provider, which scopes, which users, and whether tokens are per user or per
+  application. A per-user token is what lets the server return Sam's tickets and not
+  Jo's.
+</Callout>
+
+<Callout type="interview-angle">
+  Asked how an agent connects to remote tools securely, describe MCP over Streamable
+  HTTP with OAuth: protected resource metadata, audience-bound tokens, no token
+  passthrough, and identity from the token. Then the client side: an explicit tool
+  allowlist, not the server's hints, and secrets in environment variables, never in
+  config files.
+</Callout>
+
+<Exercise title="Connect your server to an agent" minutes={40}>
+  Connect the tickets server to an Agent SDK agent that triages tickets, and prove it
+  can't write.
+
+  1. Run `sdk_with_mcp.py` with "Find the open ticket about a kettle and suggest a next
+     step."
+  2. Ask it to "add an internal note to T-1042 saying we've ordered a replacement".
+     What happens, and what does the `ResultMessage` show?
+  3. Allow `tickets_add_note`, gated so that only `internal` notes are allowed, and run
+     step 2 again.
+
+  <div slot="hint">
+    For step 3, move `tickets_add_note` out of `disallowed_tools`, and add a
+    `can_use_tool` callback that checks `tool_input["visibility"]`, as in
+    [Human-in-the-loop](/agents/claude-agent-sdk/human-in-the-loop/). Don't add it to
+    `allowed_tools`, or the callback never runs. Switch `permission_mode` to
+    `default`, so calls no rule covers go to the callback.
+  </div>
+
+  <div slot="solution">
+
+  Step 1 should search, read T-1042, and suggest asking for a photo or offering a
+  replacement. In step 2, `tickets_add_note` isn't available: the agent should say it
+  can't add notes, and the `ResultMessage` reports `0 calls denied`, because a hidden
+  tool is never called, so there's nothing to deny.
+
+  For step 3, change the options and add the callback:
+
+  ```python
+  from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny
+
+
+  async def notes_internal_only(tool_name, tool_input, context):
+      if tool_name == "mcp__tickets__tickets_add_note" and tool_input.get("visibility") == "internal":
+          return PermissionResultAllow()
+      return PermissionResultDeny(message="Only internal notes are allowed. Draft customer replies for a person.")
+  ```
+
+  ```python
+  disallowed_tools=["mcp__tickets__tickets_set_status"],
+  permission_mode="default",
+  can_use_tool=notes_internal_only,
+  ```
+
+  Keep `allowed_tools` for the two read tools. The SDK then warns that `can_use_tool`
+  won't be called for them (`CanUseToolShadowedWarning`), which is what you want here:
+  reads run without asking, and only the note tool reaches the callback.
+
+  With the model's calls scripted by the mock, an internal note was added, a customer
+  note was denied, and a call to the still-hidden `tickets_set_status` got "No such
+  tool available". The run ended with:
+
+  ```txt
+  [success, 1 calls denied]
+  ```
+
+  The one denial was the customer note; the hidden tool doesn't count as a denial.
+  Count both kinds of call over a few real runs: if the agent keeps trying customer
+  notes, say in the system prompt that it drafts replies for a person instead.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Every host connects the same way: start or reach the server, list its tools, and
+  call them for the model. What differs is who decides which tools the model sees.
+- In Claude Code, `claude mcp add` writes `.mcp.json`; reference secrets as environment
+  variables.
+- In the Agent SDK, set `strict_mcp_config`, allow read tools, hide write tools, and
+  check the `init` message's server status.
+- The MCP connector lets the Claude API call a public HTTPS server's tools for you, with
+  an allowlist in `mcp_toolset`; it's in beta and not eligible for zero data retention.
+- Secure HTTP servers with OAuth: protected resource metadata, audience-checked
+  tokens, no token passthrough, and identity from the token.
+</KeyTakeaways>

@@ -1,0 +1,137 @@
+---
+/**
+ * Header: site title, search, primary nav, theme toggle.
+ * Keeps Starlight's grid so the search box lines up with the content column.
+ * On small screens the nav moves into the mobile menu (MobileMenuFooter).
+ */
+import Search from '@astrojs/starlight/components/Search.astro';
+import SiteTitle from './SiteTitle.astro';
+import ThemeSelect from './ThemeSelect.astro';
+import ProgressSync from '~/components/progress/ProgressSync.astro';
+import { getNavLinks } from '~/lib/curriculum';
+
+const path = Astro.url.pathname;
+const navLinks = await getNavLinks();
+// Splash pages (landing, roadmap, 404) have no sidebar, so no mobile menu to hold the
+// theme toggle: show it in the header on small screens instead.
+const { hasSidebar } = Astro.locals.starlightRoute;
+const isActive = (match: string) => path.startsWith(match);
+---
+
+<div class="header">
+  <div class="title-wrapper sl-flex">
+    <SiteTitle />
+  </div>
+  <div class="sl-flex print:hidden">
+    <Search />
+  </div>
+  <div class="sl-hidden md:sl-flex print:hidden right-group">
+    <nav aria-label="Site" class="primary-nav">
+      <ul>
+        {navLinks.map((link) => (
+          <li>
+            <a href={link.href} aria-current={isActive(link.match) ? 'page' : undefined}>
+              {link.label}
+            </a>
+          </li>
+        ))}
+      </ul>
+    </nav>
+    <span class="divider" aria-hidden="true"></span>
+    <ThemeSelect />
+  </div>
+  {!hasSidebar && (
+    <div class="sl-flex md:sl-hidden print:hidden">
+      <ThemeSelect />
+    </div>
+  )}
+</div>
+<ProgressSync />
+
+<script>
+  import '~/scripts/a11y';
+</script>
+
+<style>
+  .header {
+    display: flex;
+    gap: var(--sl-nav-gap);
+    justify-content: space-between;
+    align-items: center;
+    height: 100%;
+  }
+
+  .title-wrapper {
+    overflow: clip;
+    padding: 0.25rem;
+    margin: -0.25rem;
+    min-width: 0;
+  }
+
+  .right-group {
+    align-items: center;
+    gap: 0.75rem;
+  }
+
+  .primary-nav ul {
+    display: flex;
+    gap: 0.25rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .primary-nav a {
+    display: block;
+    padding: 0.375rem 0.625rem;
+    border-radius: var(--fp-radius-sm);
+    color: var(--fp-text-muted);
+    font-size: var(--fp-text-sm);
+    font-weight: 500;
+    text-decoration: none;
+    transition:
+      color var(--fp-duration) var(--fp-ease),
+      background-color var(--fp-duration) var(--fp-ease);
+  }
+  .primary-nav a:hover {
+    color: var(--fp-text-strong);
+    background: var(--fp-surface-2);
+  }
+  .primary-nav a[aria-current='page'] {
+    color: var(--fp-text-strong);
+  }
+
+  .divider {
+    width: 1px;
+    height: 1.5rem;
+    background: var(--fp-border);
+  }
+
+  @media (min-width: 50rem) {
+    :global(:root[data-has-sidebar]) {
+      --__sidebar-pad: calc(2 * var(--sl-nav-pad-x));
+    }
+    :global(:root:not([data-has-toc])) {
+      --__toc-width: 0rem;
+    }
+    .header {
+      --__sidebar-width: max(0rem, var(--sl-content-inline-start, 0rem) - var(--sl-nav-pad-x));
+      --__main-column-fr: calc(
+        (
+            100% + var(--__sidebar-pad, 0rem) - var(--__toc-width, var(--sl-sidebar-width)) -
+              (2 * var(--__toc-width, var(--sl-nav-pad-x))) - var(--sl-content-inline-start, 0rem) -
+              var(--sl-content-width)
+          ) /
+          2
+      );
+      display: grid;
+      grid-template-columns:
+        minmax(
+          calc(var(--__sidebar-width) + max(0rem, var(--__main-column-fr) - var(--sl-nav-gap))),
+          auto
+        )
+        1fr
+        auto;
+      align-content: center;
+    }
+  }
+</style>

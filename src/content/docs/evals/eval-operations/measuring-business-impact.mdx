@@ -1,0 +1,349 @@
+---
+title: Measuring business impact
+description: Choose business metrics with the customer, size and run a controlled pilot, and report the result with its uncertainty, including what the pilot couldn't show.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 50
+prerequisites:
+  - evals/eval-foundations/why-evals-matter
+objectives:
+  - Define business metrics with the customer
+  - Design a measurement plan for a pilot
+  - Report impact honestly, including uncertainty
+tags: [evals, business-impact, pilots, statistics]
+lastUpdated: 2026-12-26
+lastVerified: 2026-12-26
+sources:
+  - label: Define success criteria and build evaluations (Claude docs)
+    url: https://platform.claude.com/docs/en/test-and-evaluate/develop-tests
+  - label: Demystifying evals for AI agents (Anthropic engineering)
+    url: https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents
+sidebar:
+  order: 3
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz, Term } from '~/components/mdx';
+
+An assistant can pass 95% of its evals and change nothing the business cares about.
+Evals measure whether the system does what you designed it to do; impact measures
+whether that made work faster, cheaper, or better for customers. The customer is paying
+for the second. This lesson designs a <Term id="pilot">pilot</Term> for Example
+Homeware's reply-drafting assistant, sizes it, analyzes its results, and reports them
+without overstating.
+
+## Quality is not impact
+
+| | Quality | Impact |
+| --- | --- | --- |
+| Question | Does the assistant do the task well? | Did the business outcome change? |
+| Measured on | An eval set | Real work, against a comparison |
+| Example | 92% of drafts pass the judge | Support agents resolve tickets 1.8 minutes faster |
+| Can be fooled by | A narrow eval set | Novelty, seasonality, selection, small samples |
+
+Both matter, and they can disagree. Drafts that pass every eval may still go unused if
+they need too much editing, and a rough assistant can still save time on the dull 60% of
+tickets.
+
+## Choosing metrics
+
+Agree three kinds of <Term id="success-metric">success metric</Term> with the customer
+before the pilot starts, and write them down (see [Defining success metrics](/customer-craft/discovery-and-scoping/defining-success-metrics/)):
+
+- **One primary metric**, the one the decision rests on, with the change that would
+  justify rolling out: "median handle time down by at least 10%".
+- **Secondary metrics** that explain the result: first-contact resolution, how often
+  drafts are used unedited.
+- **Guardrail metrics** that must not get worse: customer satisfaction (CSAT), escalation
+  rate, complaints, reopened tickets.
+
+Choose metrics the customer already measures, so there's a baseline and nobody argues
+about the definition. Name one metric as primary in advance: if you measure ten and
+report the best, one will look good by chance.
+
+## Baselines and comparisons
+
+"Handle time was 13 minutes before the pilot and 10 after" proves little: the season,
+the product mix, and the team all changed too. Compare at the same time instead:
+
+- **Randomize by ticket, where you can.** Each incoming ticket is assigned to the
+  assistant or to the usual process at random. Here every support agent handles both
+  kinds, so differences between agents cancel out.
+- **If you must randomize by agent or team,** you need more of them, because groups of
+  people differ more than random halves of tickets do.
+- **Run long enough to see past the novelty.** People try harder with a new tool in the
+  first week, or work slower while they learn it.
+- **Size the pilot before it starts.** A pilot too small to detect the change you care
+  about can only end in "inconclusive".
+
+`sample_size.py` uses the control group's numbers as the baseline and computes the
+tickets needed per group for 95% confidence and 80% power:
+
+```python title="measuring-business-impact/sample_size.py"
+"""How many tickets per group does the pilot need? Run it before the pilot, not after.
+
+Usage: python sample_size.py pilot_tickets.csv   (uses the control group as the baseline)
+Normal approximation, 95% confidence, 80% power, two groups of equal size.
+"""
+
+import csv
+import math
+import statistics
+import sys
+
+Z = 1.96 + 0.84  # 95% confidence (two-sided) plus 80% power
+
+control = [r for r in csv.DictReader(open(sys.argv[1], encoding="utf-8")) if r["arm"] == "control"]
+minutes = [float(r["handle_minutes"]) for r in control]
+mean, sd = statistics.mean(minutes), statistics.stdev(minutes)
+fcr = statistics.mean(float(r["resolved_first_contact"]) for r in control)
+
+print(f"baseline: mean handle time {mean:.1f} min (sd {sd:.1f}), first-contact {fcr:.0%}\n")
+for cut in (0.05, 0.10, 0.20):
+    n = math.ceil(2 * (Z * sd / (cut * mean)) ** 2)
+    print(f"detect a {cut:.0%} cut in mean handle time:   {n:>6} tickets per group")
+for lift in (0.03, 0.05, 0.10):
+    p = fcr + lift / 2  # variance at the midpoint of the two rates
+    n = math.ceil(2 * Z**2 * p * (1 - p) / lift**2)
+    print(f"detect +{lift * 100:.0f} points first-contact resolution: {n:>5} tickets per group")
+```
+
+<Callout type="note" title="Simulated data">
+  `pilot_tickets.csv` holds 2,400 simulated tickets, generated with a fixed seed, with a
+  novelty effect built into the first week. It shows how the analysis works; it isn't
+  from a real pilot.
+</Callout>
+
+```sh
+cd measuring-business-impact
+uv run sample_size.py pilot_tickets.csv
+```
+
+It printed:
+
+```txt wrap=false
+baseline: mean handle time 13.0 min (sd 7.6), first-contact 67%
+
+detect a 5% cut in mean handle time:     2137 tickets per group
+detect a 10% cut in mean handle time:      535 tickets per group
+detect a 20% cut in mean handle time:      134 tickets per group
+detect +3 points first-contact resolution:  3754 tickets per group
+detect +5 points first-contact resolution:  1328 tickets per group
+detect +10 points first-contact resolution:   316 tickets per group
+```
+
+The planned pilot has 1,200 tickets per group: enough to detect a 10% cut in handle time,
+but short of the 1,328 needed for a 5-point rise in first-contact resolution, and far
+short for 3 points. Say so before the pilot, so nobody is surprised when that metric comes
+back inconclusive.
+
+## Analyzing the pilot
+
+`analyze_pilot.py` compares the two groups on each metric, with a 95% bootstrap interval:
+it resamples the tickets 2,000 times and recomputes the difference, and the middle 95% of
+those differences is the interval.
+
+```python title="measuring-business-impact/analyze_pilot.py"
+"""Compare the pilot's assisted tickets with the control group, with honest uncertainty.
+
+Usage: python analyze_pilot.py pilot_tickets.csv
+No dependencies. Intervals are 95% bootstrap intervals (resample tickets, recompute).
+"""
+
+import csv
+import random
+import statistics
+import sys
+from collections import defaultdict
+
+random.seed(1)  # so the intervals are the same each run
+RESAMPLES = 2000
+
+rows = list(csv.DictReader(open(sys.argv[1], encoding="utf-8")))
+arms: dict[str, list[dict]] = defaultdict(list)
+for row in rows:
+    arms[row["arm"]].append(row)
+
+
+def interval(control: list[float], assisted: list[float], stat) -> tuple[float, float, float]:
+    """The difference stat(assisted) - stat(control), with a 95% bootstrap interval."""
+    point = stat(assisted) - stat(control)
+    diffs = sorted(  # resampling for statistics, not security, so random is fine
+        stat(random.choices(assisted, k=len(assisted)))  # noqa: S311
+        - stat(random.choices(control, k=len(control)))  # noqa: S311
+        for _ in range(RESAMPLES)
+    )
+    return point, diffs[int(0.025 * RESAMPLES)], diffs[int(0.975 * RESAMPLES)]
+
+
+def column(arm: str, name: str, weeks: set[str] | None = None) -> list[float]:
+    return [
+        float(r[name]) for r in arms[arm] if r[name] != "" and (not weeks or r["week"] in weeks)
+    ]
+
+
+print(f"tickets: control {len(arms['control'])}, assisted {len(arms['assisted'])}\n")
+metrics = [  # label, column, statistic, shown as percentage points?
+    ("median handle time (min)", "handle_minutes", statistics.median, False),
+    ("first-contact resolution", "resolved_first_contact", statistics.mean, True),
+    ("escalation rate", "escalated", statistics.mean, True),
+    ("CSAT (1-5, survey replies)", "csat", statistics.mean, False),
+]
+for label, name, stat, as_points in metrics:
+    point, low, high = interval(column("control", name), column("assisted", name), stat)
+
+    def fmt(x: float, as_points: bool = as_points) -> str:
+        return f"{x * 100:+.1f} pts" if as_points else f"{x:+.2f}"
+
+    verdict = "clear" if low > 0 or high < 0 else "not distinguishable from zero"
+    print(f"{label:28} {fmt(point):>10}  (95% CI {fmt(low)} to {fmt(high)}): {verdict}")
+
+print("\nhandle time by week (novelty effects show up here):")
+for week in sorted({r["week"] for r in rows}):
+    c = statistics.median(column("control", "handle_minutes", {week}))
+    a = statistics.median(column("assisted", "handle_minutes", {week}))
+    print(f"  week {week}: control {c:.1f}, assisted {a:.1f} ({(a - c) / c:+.0%})")
+```
+
+```sh
+uv run analyze_pilot.py pilot_tickets.csv
+```
+
+It printed:
+
+```txt wrap=false
+tickets: control 1200, assisted 1200
+
+median handle time (min)          -2.40  (95% CI -2.95 to -1.80): clear
+first-contact resolution       +3.7 pts  (95% CI +0.0 pts to +7.5 pts): not distinguishable from zero
+escalation rate                -1.6 pts  (95% CI -3.7 pts to +0.5 pts): not distinguishable from zero
+CSAT (1-5, survey replies)        -0.01  (95% CI -0.14 to +0.13): not distinguishable from zero
+
+handle time by week (novelty effects show up here):
+  week 1: control 11.1, assisted 7.8 (-30%)
+  week 2: control 11.8, assisted 8.7 (-26%)
+  week 3: control 11.4, assisted 9.6 (-16%)
+  week 4: control 11.1, assisted 9.4 (-15%)
+```
+
+What it shows, and what it doesn't:
+
+- **Handle time fell, clearly**: the median dropped 2.4 minutes, and the whole interval is
+  below zero.
+- **But the effect shrank** from 30% in week 1 to about 15% in weeks 3 and 4. The
+  overall figure includes the novelty weeks, so it overstates the lasting effect.
+- **First-contact resolution may have improved**, by up to 7.5 points, or not at all. As
+  the sample size showed, the pilot was too small to tell.
+- **The guardrails held as far as we can tell.** Escalation and CSAT show no clear change,
+  but CSAT comes from 615 survey replies, about a quarter of tickets, and people who reply
+  aren't a random sample.
+
+## Reporting results
+
+Write the report so a reader who only reads the first paragraph gets it right:
+
+- **Lead with the primary metric, the steady-state effect, and its interval**: "In weeks
+  3 and 4, drafts cut median handle time by about 1.8 minutes (95% interval 0.9 to 2.7)."
+- **Turn it into the customer's terms, with their numbers**: at their volume and cost per
+  agent-hour, what that saves per month, as a range.
+- **Report the guardrails**: no detectable change in escalations or satisfaction, with
+  the intervals.
+- **Say what's inconclusive and why**: "first-contact resolution needs about 1,300
+  tickets per group to measure a 5-point change; we had 1,200."
+- **List the threats to the result**: novelty, the survey's response rate, anything
+  unusual during the pilot such as a sale or an outage.
+- **Recommend a decision**, and what to measure after rollout.
+
+<Callout type="warning" title="Don't round uncertainty away">
+  "Up to 30% faster" quotes the best week. "2.4 minutes faster" quotes the average
+  including novelty. Both are true and both mislead. Customers forgive an honest range;
+  they don't forgive a number that doesn't hold up after rollout.
+</Callout>
+
+<Callout type="in-the-field">
+  Agree the analysis plan in writing before the pilot: the primary metric, the
+  comparison, the length, the sample size, and what result means "roll out". It takes an
+  hour, and it stops the end-of-pilot meeting from becoming a negotiation about which
+  number counts.
+</Callout>
+
+<Callout type="interview-angle">
+  Asked how you'd prove an assistant's value, separate quality from impact, then describe
+  the pilot: one primary metric agreed in advance, guardrail metrics, randomization by
+  ticket, a sample size computed beforehand, and enough weeks to see past novelty. Report
+  intervals, the steady-state effect, and what the pilot couldn't show.
+</Callout>
+
+<Exercise title="A measurement plan for a pilot" minutes={40}>
+  1. Change `analyze_pilot.py` to take an optional list of weeks, so you can analyze the
+     steady state on its own.
+  2. Run it on weeks 3 and 4, and write the first paragraph of the report.
+  3. Write the measurement plan for a second pilot that must measure first-contact
+     resolution: the metrics, the comparison, the length, and the size.
+
+  <div slot="hint">
+    `column` already takes a set of weeks. Read them from a second argument, such as
+    `3,4`, and pass them to both calls in the metrics loop.
+  </div>
+
+  <div slot="solution">
+
+  Before the metrics loop:
+
+  ```python
+  only = set(sys.argv[2].split(",")) if len(sys.argv) > 2 else None  # e.g. "3,4"
+  print(f"weeks: {', '.join(sorted(only)) if only else 'all'}\n")
+  ```
+
+  and in it:
+
+  ```python
+  point, low, high = interval(
+      column("control", name, only), column("assisted", name, only), stat
+  )
+  ```
+
+  `uv run analyze_pilot.py pilot_tickets.csv 3,4` printed, above the unchanged weekly
+  table:
+
+  ```txt wrap=false
+  tickets: control 1200, assisted 1200
+  weeks: 3, 4
+
+  median handle time (min)          -1.75  (95% CI -2.65 to -0.90): clear
+  first-contact resolution       +3.2 pts  (95% CI -2.0 pts to +8.5 pts): not distinguishable from zero
+  escalation rate                -1.3 pts  (95% CI -4.5 pts to +1.7 pts): not distinguishable from zero
+  CSAT (1-5, survey replies)        +0.01  (95% CI -0.18 to +0.19): not distinguishable from zero
+  ```
+
+  The steady-state effect is smaller than the overall one, 1.75 minutes against 2.4, and
+  less certain, because it rests on half the tickets. A first paragraph: "Once the
+  novelty wore off, in weeks 3 and 4, drafted replies cut median handle time by about 1.8
+  minutes per ticket (95% interval 0.9 to 2.7 minutes), roughly 15%. Escalations and
+  customer satisfaction showed no detectable change. The pilot was too small to measure
+  first-contact resolution."
+
+  For the second pilot: first-contact resolution as the primary metric, aiming to detect
+  5 points, which needs about 1,330 tickets per group in the steady state. At this
+  volume, 300 tickets per group per week, that's four and a half weeks, so run seven
+  weeks and analyze weeks 3 to 7: 1,500 per group. Randomize by ticket as before. Keep handle
+  time as secondary, and escalations, CSAT, and reopened tickets as guardrails. Decide in
+  advance: roll out if resolution rises with an interval above zero and no guardrail gets
+  clearly worse.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Quality is measured on eval sets; impact is measured on real work, against a
+  comparison. The customer pays for impact.
+- Agree one primary metric, secondary metrics, and guardrails before the pilot, using
+  metrics the customer already tracks.
+- Randomize by ticket where you can, size the pilot beforehand, and run long enough to
+  see past novelty.
+- Report intervals, the steady-state effect, the guardrails, and what the pilot couldn't
+  show.
+- Write the analysis plan down before the pilot starts.
+</KeyTakeaways>

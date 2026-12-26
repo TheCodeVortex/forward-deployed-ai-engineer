@@ -1,0 +1,33 @@
+questions:
+  - prompt: Which of these count toward a request's context window?
+    options:
+      - Only the latest user message
+      - The system prompt and the latest message
+      - The system prompt, tool definitions, every message in the conversation, attached documents, and the output
+      - Only the documents
+    answer: 2
+    explanation: The model has no memory between requests. Everything it should see is sent each time, and the output shares the window too.
+  - prompt: A request comes back with stop_reason max_tokens. What happened?
+    options:
+      - The input was too long and the request was rejected
+      - The output reached the max_tokens you set, so the answer is cut off
+      - The model refused the request
+      - The model finished normally
+    answer: 1
+    explanation: Too much input is rejected with a 400 before the model runs. max_tokens means the answer was truncated; raise the limit or stream.
+  - prompt: You need answers from a single 300-page contract. Where should the question go in the prompt?
+    options:
+      - Before the contract, so the model knows what to look for
+      - After the contract, at the end of the prompt
+      - In the system prompt only
+      - It makes no difference
+    answer: 1
+    explanation: Anthropic's guidance is to put long documents at the top and the instructions and question after them.
+  - prompt: A customer has 50,000 support articles and wants an assistant to answer questions from them. What's the usual design?
+    options:
+      - Put all the articles in every request
+      - Retrieve the few most relevant passages for each question and send those
+      - Summarize all 50,000 articles into one paragraph
+      - Fine-tune the model on the articles first
+    answer: 1
+    explanation: The collection is far larger than any context window, and each question needs only a few passages. Retrieval keeps each request small, fast, and cheap.

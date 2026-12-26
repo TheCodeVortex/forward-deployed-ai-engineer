@@ -1,0 +1,385 @@
+---
+title: HTTP and REST
+description: The HTTP you need for integration work, covering methods, status codes, the headers that matter, pagination, and debugging API calls with curl and request logs.
+type: lesson
+status: complete
+level: beginner
+estimatedTime: 40
+objectives:
+  - Read and write HTTP requests and responses fluently
+  - Use the right status codes and headers, including auth, caching, and rate limits
+  - Walk every common pagination style correctly
+  - Debug API calls with curl and request logs
+tags: [foundations, http, apis, integration]
+lastUpdated: 2026-12-25
+lastVerified: 2026-12-25
+sources:
+  - label: HTTP semantics (RFC 9110)
+    url: https://www.rfc-editor.org/rfc/rfc9110
+  - label: HTTP overview (MDN)
+    url: https://developer.mozilla.org/en-US/docs/Web/HTTP/Overview
+  - label: HTTPX documentation
+    url: https://www.python-httpx.org/
+sidebar:
+  order: 1
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz } from '~/components/mdx';
+
+Almost every system a customer will ask you to connect to speaks HTTP: their CRM,
+their ticketing tool, their internal services, and the model API itself. FDEs spend
+a surprising amount of time reading API docs, poking endpoints with curl, and working
+out why a request that "should work" returns a 403. This lesson covers the HTTP you
+need to do that quickly.
+
+## Requests and responses
+
+An HTTP exchange is plain text: a request goes out, a response comes back. Here's a
+real request to GitHub's public API, with `curl -i` to show the response headers:
+
+```bash
+curl -i "https://api.github.com/repos/astral-sh/uv/issues?per_page=2&state=open" \
+  -H "Accept: application/vnd.github+json"
+```
+
+```text
+HTTP/1.1 200 OK
+Date: Fri, 25 Dec 2026 15:42:56 GMT
+Content-Type: application/json; charset=utf-8
+Cache-Control: public, max-age=60, s-maxage=60
+ETag: W/"147db5881f85c946c34aaa322c84084c885c329cb877fc0865337cee43b49038"
+Link: <https://api.github.com/repositories/699532645/issues?per_page=2&state=open&after=Y3Vyc29yOnYyOpLPAAABoqkBbkjPAAAAAbA6NF8%3D&page=2>; rel="next"
+X-RateLimit-Limit: 60
+X-RateLimit-Remaining: 59
+X-RateLimit-Reset: 1798216976
+X-GitHub-Request-Id: 7073:B0055:528F9D8:7E1E104:6B2E8F00
+
+[{"url": "https://api.github.com/repos/astral-sh/uv/issues/…", "title": "…", …}, …]
+```
+
+(Some headers are left out.) Every response has the same three parts: a **status
+line**, **headers**, and a **body**. Most of what you need to debug an integration
+is in the first two, which is why `-i` is the first flag to reach for.
+
+### Methods
+
+| Method | Use | Safe | Idempotent |
+| ------ | --- | ---- | ---------- |
+| `GET` | Read a resource | Yes | Yes |
+| `POST` | Create a resource, or run an action | No | **No** |
+| `PUT` | Replace a resource completely | No | Yes |
+| `PATCH` | Update some fields of a resource | No | Not necessarily |
+| `DELETE` | Delete a resource | No | Yes |
+
+**Safe** means the request doesn't change anything. **Idempotent** means sending it
+twice has the same effect as sending it once. That matters the moment you retry: a
+retried `PUT` is harmless, but a retried `POST /refunds` can refund twice.
+[Retries, rate limits, and idempotency](/foundations/apis-and-integration/retries-rate-limits-and-idempotency/)
+covers how to make `POST` safe to retry.
+
+### Status codes
+
+The first digit tells you who should act:
+
+| Range | Meaning | What to do |
+| ----- | ------- | ---------- |
+| `2xx` | Success | Read the body |
+| `3xx` | Redirect, or "not modified" | Follow it (HTTP clients can do this), or use your cached copy for `304` |
+| `4xx` | **Your** request is wrong | Fix the request. Retrying usually won't help |
+| `5xx` | **Their** server failed | Retry with backoff |
+
+The ones you'll see most in integration work:
+
+| Code | Name | Usually means |
+| ---- | ---- | ------------- |
+| `200` | OK | Success, with a body |
+| `201` | Created | A `POST` created something. The `Location` header often points to it |
+| `204` | No Content | Success, with no body (common for `DELETE`) |
+| `304` | Not Modified | Your cached copy is still current |
+| `400` | Bad Request | Malformed or invalid input. Read the error body |
+| `401` | Unauthorized | Missing, invalid, or expired credentials |
+| `403` | Forbidden | Valid credentials, but not allowed to do this |
+| `404` | Not Found | Wrong URL or ID, or no permission to see it |
+| `409` | Conflict | The resource changed, or already exists |
+| `422` | Unprocessable Content | Well-formed but invalid data (common in validation errors) |
+| `429` | Too Many Requests | Rate limited. Check `Retry-After` |
+| `500` / `502` / `503` / `504` | Server errors | Their side failed or is overloaded. Retry later |
+
+<Callout type="tip" title="401 or 403?">
+  A `401` means "I don't know who you are": the token is missing, wrong, or expired.
+  A `403` means "I know who you are, and the answer is no": the token is valid but
+  lacks a scope or permission. Telling a customer's IT team which one you're getting
+  saves a day of back-and-forth.
+</Callout>
+
+## Headers that matter
+
+| Header | Direction | What it's for |
+| ------ | --------- | ------------- |
+| `Authorization: Bearer <token>` | Request | Credentials. Some APIs use their own, like `x-api-key` |
+| `Content-Type: application/json` | Both | The format of the body being sent |
+| `Accept: application/json` | Request | The format you want back. Some APIs version through it |
+| `User-Agent` | Request | Who's calling. Set a descriptive one so the customer can find your traffic in their logs |
+| `ETag` / `If-None-Match` | Both | Caching: send the ETag back, and get `304` if nothing changed |
+| `Retry-After` | Response | How long to wait after a `429` or `503`, in seconds or as a date |
+| `X-RateLimit-*`, `RateLimit-*` | Response | Your remaining quota and when it resets. Names vary by API |
+| `X-Request-Id` and similar | Response | The ID to quote when you ask the provider's support about a request |
+| `Idempotency-Key` | Request | Makes a `POST` safe to retry, on APIs that support it |
+
+Conditional requests are an easy win when you poll. Send the ETag from the last
+response, and an unchanged resource comes back as an empty `304`:
+
+```bash
+curl -i "https://api.github.com/repos/astral-sh/uv" \
+  -H 'If-None-Match: W/"e1ed21bdcb35f74333cb5b47e39debacb16746739bce3aae40e941f3556f4ff4"'
+```
+
+```text
+HTTP/1.1 304 Not Modified
+```
+
+Some APIs, GitHub among them, don't count a `304` against your rate limit when the
+request is authenticated.
+
+## Calling APIs from Python
+
+This wiki uses [HTTPX](https://www.python-httpx.org/) for HTTP in Python. Create one
+client per API, with the base URL, auth, and timeouts in one place:
+
+```python title="github.py"
+import httpx
+
+client = httpx.Client(
+    base_url="https://api.github.com",
+    headers={"Accept": "application/vnd.github+json", "User-Agent": "fde-path-example"},
+    timeout=httpx.Timeout(10.0, connect=5.0),
+)
+
+response = client.get("/repos/astral-sh/uv", params={"per_page": 1})
+response.raise_for_status()  # raises httpx.HTTPStatusError on 4xx and 5xx
+repo = response.json()
+print(repo["full_name"], repo["stargazers_count"] > 0)
+print("requests left this hour:", response.headers["x-ratelimit-remaining"])
+```
+
+`raise_for_status()` turns error responses into exceptions, so a `404` can't pass
+silently as a dict with an `"message"` field. Never leave out the timeout: without
+one, a request to a hung server waits forever.
+
+## Pagination
+
+APIs return large collections in pages. There are four common styles, and you need
+to recognize all of them:
+
+| Style | Looks like | Watch out for |
+| ----- | ---------- | ------------- |
+| **Offset** | `?offset=200&limit=100` | Records shift if items are added or deleted while you page, so you skip or repeat some |
+| **Page number** | `?page=3&per_page=100` | The same shifting problem |
+| **Cursor** | `?cursor=eyJpZCI6MTIzfQ` with `next_cursor` in the body | Cursors are opaque: pass them back exactly, never build them yourself |
+| **Link header** | `Link: <...&page=2>; rel="next"` | Follow the URL as given. GitHub and many others use this |
+
+Cursor pagination is the most reliable, because the cursor marks a position that
+doesn't move when data changes. For every style, the loop is the same: request a
+page, yield its items, and stop when there's no next page. A generator keeps that
+logic in one place:
+
+```python title="pagination.py"
+from collections.abc import Iterator
+from typing import Any
+
+import httpx
+
+
+def paginate_cursor(client: httpx.Client, path: str, page_size: int = 100) -> Iterator[Any]:
+    """Yield every item from an endpoint that returns {"data": [...], "next_cursor": ...}."""
+    params: dict[str, str | int] = {"limit": page_size}
+    while True:
+        response = client.get(path, params=params)
+        response.raise_for_status()
+        body = response.json()
+        yield from body["data"]
+        if not body.get("next_cursor"):
+            return
+        params["cursor"] = body["next_cursor"]
+
+
+def paginate_links(client: httpx.Client, path: str) -> Iterator[Any]:
+    """Yield every item from an endpoint that uses Link headers, like GitHub's."""
+    url: str | None = path
+    while url:
+        response = client.get(url)
+        response.raise_for_status()
+        yield from response.json()
+        url = response.links.get("next", {}).get("url")  # httpx parses Link for you
+```
+
+Callers just loop: `for ticket in paginate_cursor(client, "/tickets"): ...`. They
+don't know or care how many pages there were.
+
+<Callout type="warning" title="Stop conditions">
+  Always stop on an explicit "no next page" signal: a missing cursor, no `next`
+  link, or `has_more: false`. Some APIs return a short last page, and some return an
+  empty page with a cursor. If you stop on "fewer items than I asked for", you'll
+  sometimes miss the last records.
+</Callout>
+
+## Debugging API calls
+
+When a call fails, work through it in this order:
+
+1. **Reproduce it with curl**, outside your code. If curl fails too, the problem is
+   the request, the credentials, or the network, not your code.
+2. **Read the status code and the error body.** Most APIs say exactly what's wrong:
+   `{"error": "invalid_scope", "message": "token lacks tickets:write"}`.
+3. **Compare your request with the docs**, header by header. Check the base URL
+   (sandbox or production?), the API version, and the content type.
+4. **Log the request ID** from the response headers, and include it when you ask the
+   provider's support.
+
+The curl flags you'll use most:
+
+```bash
+curl -i URL                          # show response headers
+curl -v URL                          # show request and response headers, and TLS
+curl --json '{"subject": "Test"}' URL  # POST JSON with the right headers
+curl -s -o /dev/null -w "%{http_code} %{time_total}s\n" URL  # status and timing only
+```
+
+To see what your Python code actually sends, add event hooks to the client:
+
+```python
+import httpx
+
+
+def log_request(request: httpx.Request) -> None:
+    print(f"> {request.method} {request.url}")
+
+
+def log_response(response: httpx.Response) -> None:
+    request_id = response.headers.get("x-github-request-id", "-")  # each API names this differently
+    print(f"< {response.status_code} {response.request.url} request-id={request_id}")
+
+
+client = httpx.Client(event_hooks={"request": [log_request], "response": [log_response]})
+client.get("https://api.github.com/zen", headers={"User-Agent": "fde-path-example"})
+```
+
+```text
+> GET https://api.github.com/zen
+< 200 https://api.github.com/zen request-id=6A1E:17796:52879EA:7DE47F5:6B2E8F59
+```
+
+<Callout type="warning">
+  Never log the `Authorization` header, API keys, or full request bodies that may
+  contain customer data. Log the method, URL, status, timing, and request ID. That's
+  almost always enough.
+</Callout>
+
+<Callout type="in-the-field">
+  Ask for the customer's API docs, a sandbox account, and a working curl example on
+  the first day. A curl command that works on their side is the fastest way to
+  separate "our code is wrong" from "the credentials or network aren't set up", and
+  it gives their IT team something concrete to test when it's the latter.
+</Callout>
+
+<Exercise title="Export all records from a paginated API" minutes={30}>
+  A helpdesk API returns tickets with cursor pagination:
+  `GET /api/tickets?limit=50&cursor=...` responds with
+  `{"data": [...], "next_cursor": "..." | null}`. It also returns `429` with a
+  `Retry-After` header if you go too fast.
+
+  Write `export_tickets(client, path)` that writes every ticket to a JSON Lines file
+  (one JSON object per line), waits and retries on `429`, and prints how many tickets
+  and pages it fetched. Test it against a fake API built with `httpx.MockTransport`:
+  237 tickets, and a `429` on the third request.
+
+  <div slot="hint">
+    Reuse `paginate_cursor`, but handle `429` inside the loop before calling
+    `raise_for_status()`: sleep for `Retry-After` seconds and request the same page
+    again. A mock transport is a function from `httpx.Request` to `httpx.Response`.
+  </div>
+
+  <div slot="solution">
+
+  ```python title="export_tickets.py"
+  import json
+  import time
+  from pathlib import Path
+
+  import httpx
+
+
+  def export_tickets(client: httpx.Client, path: str, out: Path, page_size: int = 50) -> None:
+      params: dict[str, str | int] = {"limit": page_size}
+      tickets = pages = 0
+      with out.open("w", encoding="utf-8") as f:
+          while True:
+              response = client.get(path, params=params)
+              if response.status_code == 429:
+                  wait = float(response.headers.get("retry-after", "1"))
+                  print(f"rate limited, waiting {wait}s")
+                  time.sleep(wait)
+                  continue  # same params: request the same page again
+              response.raise_for_status()
+              body = response.json()
+              pages += 1
+              for ticket in body["data"]:
+                  f.write(json.dumps(ticket) + "\n")
+                  tickets += 1
+              if not body["next_cursor"]:
+                  break
+              params["cursor"] = body["next_cursor"]
+      print(f"exported {tickets} tickets from {pages} pages to {out}")
+
+
+  # A fake helpdesk: 237 tickets, cursor pagination, one 429 on the third request.
+  ALL = [{"id": i, "subject": f"Ticket {i}"} for i in range(1, 238)]
+  calls = 0
+
+
+  def fake_api(request: httpx.Request) -> httpx.Response:
+      global calls
+      calls += 1
+      if calls == 3:
+          return httpx.Response(429, headers={"Retry-After": "0.5"})
+      start = int(request.url.params.get("cursor", "0"))
+      limit = int(request.url.params["limit"])
+      page = ALL[start : start + limit]
+      more = start + limit < len(ALL)
+      return httpx.Response(
+          200, json={"data": page, "next_cursor": str(start + limit) if more else None}
+      )
+
+
+  if __name__ == "__main__":
+      client = httpx.Client(
+          base_url="https://helpdesk.example.com", transport=httpx.MockTransport(fake_api)
+      )
+      export_tickets(client, "/api/tickets", Path("tickets.jsonl"))
+  ```
+
+  ```text
+  rate limited, waiting 0.5s
+  exported 237 tickets from 5 pages to tickets.jsonl
+  ```
+
+  The fake API uses the offset as its cursor to keep the example short. Real cursors
+  are opaque: your code passes them back without looking inside, so it works either
+  way. To run against a real API, create the client without `transport=` and add
+  its auth header.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- An HTTP response is a status line, headers, and a body. `curl -i` shows you all
+  three.
+- `4xx` means fix your request, `5xx` means retry later. `401` is "who are you?",
+  `403` is "not allowed".
+- Know which methods are idempotent before you retry them. `POST` isn't.
+- Write one pagination generator per API, and stop only on an explicit "no next
+  page" signal.
+- Debug with curl first, log request IDs, and never log credentials.
+</KeyTakeaways>

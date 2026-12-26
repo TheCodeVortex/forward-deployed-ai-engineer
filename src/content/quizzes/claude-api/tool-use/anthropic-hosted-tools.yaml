@@ -1,0 +1,36 @@
+questions:
+  - prompt: Claude uses the web search tool and the response includes server_tool_use and web_search_tool_result blocks. What do you send back?
+    options:
+      - A tool_result block for each search
+      - Nothing extra; the API already ran the searches and filled in the results
+      - The search results, copied into the system prompt
+      - An is_error block
+    answer: 1
+    explanation: Server tools run on Anthropic's side within the request. You only send tool_result blocks for your own client tools.
+
+  - prompt: A response comes back with stop_reason "pause_turn". What should your code do?
+    options:
+      - Treat it as an error and show a message to the user
+      - Add a user message saying "continue"
+      - Send the conversation back with the response appended as an assistant message
+      - Raise max_tokens and start over
+    answer: 2
+    explanation: The server paused a long turn. Re-send the conversation with the response as the last assistant message, and Claude carries on.
+
+  - prompt: "Which hosted tool, as described on December 25, 2026, isn't eligible for zero data retention?"
+    options:
+      - Web search with allowed_callers set to direct
+      - Web fetch with allowed_callers set to direct
+      - Code execution
+      - None of them; all are eligible
+    answer: 2
+    explanation: Code execution isn't ZDR-eligible. The newer web search and fetch versions use it for dynamic filtering, so for ZDR you set allowed_callers to direct to turn that off.
+
+  - prompt: The answers an assistant needs are in a customer's internal policy documents. Which approach fits best?
+    options:
+      - Web search with no domain filter
+      - Web fetch on the public website
+      - Retrieval over the customer's own documents
+      - Code execution
+    answer: 2
+    explanation: Hosted web tools reach the public web. When the answers are in private documents, you need your own retrieval, which Track 5 covers.

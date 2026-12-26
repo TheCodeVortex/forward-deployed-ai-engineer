@@ -1,0 +1,342 @@
+---
+title: Workflows vs agents
+description: Decide between a single call, a fixed workflow, and an agent, and explain the trade-off in reliability, cost, and flexibility to a customer.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 40
+prerequisites:
+  - claude-api/tool-use/the-tool-use-loop
+  - claude-api/tool-use/structured-outputs
+objectives:
+  - Distinguish workflows from agents
+  - Choose the simplest design that works
+  - Explain the trade-offs to a customer
+tags: [agents, workflows, architecture]
+lastUpdated: 2026-12-26
+lastVerified: 2026-12-26
+sources:
+  - label: Building effective agents (Anthropic engineering)
+    url: https://www.anthropic.com/engineering/building-effective-agents
+  - label: Managed Agents overview (Claude docs)
+    url: https://platform.claude.com/docs/en/managed-agents/overview
+  - label: Agent SDK overview (Claude Code docs)
+    url: https://code.claude.com/docs/en/agent-sdk/overview
+  - label: Structured outputs (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/structured-outputs
+  - label: Pricing (Claude docs)
+    url: https://platform.claude.com/docs/en/about-claude/pricing
+sidebar:
+  order: 1
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz, Term } from '~/components/mdx';
+
+"We want an agent" is one of the most common things a customer will say to you, and
+often the wrong design for what they need. This lesson gives you the vocabulary and a
+decision process: what separates a single call, a <Term id="workflow">workflow</Term>,
+and an <Term id="agent">agent</Term>, when the extra freedom of an agent pays for
+itself, and how to explain the choice in terms a customer cares about.
+
+## Single calls, workflows, and agents
+
+Anthropic's "Building effective agents" draws the line by who decides the next step:
+
+- **Workflows** are "systems where LLMs and tools are orchestrated through predefined
+  code paths." Your code decides what happens next; the model fills in a step.
+- **Agents** are "systems where LLMs dynamically direct their own processes and tool
+  usage." The model decides which tool to call, with what, and when it's done.
+
+Below both sits the single call: one request, one response, no tools. Most useful
+features are single calls or short workflows.
+
+| Design | Who chooses the next step | Typical use | Cost and latency |
+| --- | --- | --- | --- |
+| Single call | Nobody: there is one step | Classify, extract, summarize, draft | One request |
+| Workflow | Your code | Route a ticket, then draft a reply; extract, then validate | A fixed, known number of requests |
+| Agent | The model, in a loop | Research across documents, fix a bug, resolve a case that needs several lookups | Varies per task; needs limits |
+
+The same article names five workflow patterns. You will use all of them:
+
+- **Prompt chaining**: one call's output feeds the next, with a check in code between
+  them. Outline, check the outline, then write.
+- **Routing**: classify the input, then send it down a path built for that class. The
+  example below.
+- **Parallelization**: run independent calls at once, either *sectioning* (split the
+  work: one call checks tone while another checks facts) or *voting* (run the same
+  check several times and combine the answers).
+- **Orchestrator-workers**: a model breaks a task into subtasks and hands them to
+  workers. Unlike sectioning, the subtasks aren't known in advance.
+- **Evaluator-optimizer**: one call writes, another grades against criteria, and the
+  writer revises until it passes or runs out of attempts. See
+  [Planning and reflection](/agents/agent-fundamentals/planning-and-reflection/).
+
+## A routing workflow
+
+Example Homeware's support inbox gets order-status questions, return requests, and
+product questions. A routing workflow handles them with two model calls at most, and
+every path is in the code:
+
+```python title="route_workflow.py"
+"""A routing workflow: a cheap model classifies the ticket, then code decides what happens.
+
+Every path is written down in advance. The model fills in a label and a draft; it never
+chooses which systems to touch.
+"""
+
+from typing import Literal
+
+import anthropic
+from pydantic import BaseModel, Field
+
+CLASSIFIER = "claude-haiku-5-5"  # one short call per ticket: the cheapest model that's accurate
+WRITER = "claude-opus-5-6"
+
+ORDERS = {"SO-104233": {"status": "shipped", "carrier": "CarryCo", "eta": "2026-12-29"}}
+
+
+class Route(BaseModel):
+    category: Literal["order_status", "return_request", "product_question", "other"]
+    order_number: str | None = Field(description="Like SO-104233, if the customer gave one")
+
+
+def classify(client: anthropic.Anthropic, ticket: str) -> Route:
+    response = client.messages.parse(
+        model=CLASSIFIER,
+        max_tokens=1000,
+        messages=[{"role": "user", "content": f"Classify this support ticket.\n\n{ticket}"}],
+        output_format=Route,
+    )
+    if response.parsed_output is None:  # refusal or a cut-off reply: send it to a person
+        return Route(category="other", order_number=None)
+    return response.parsed_output
+
+
+def draft_reply(client: anthropic.Anthropic, ticket: str, facts: str) -> str:
+    response = client.messages.create(
+        model=WRITER,
+        max_tokens=2000,
+        output_config={"effort": "low"},  # a short, grounded reply doesn't need deep thinking
+        system="You write short, friendly replies for Example Homeware support. Use only "
+        "the facts given. If they don't answer the question, say a colleague will follow up.",
+        messages=[
+            {"role": "user", "content": f"<ticket>{ticket}</ticket>\n<facts>{facts}</facts>"}
+        ],
+    )
+    return "".join(block.text for block in response.content if block.type == "text")
+
+
+def handle(client: anthropic.Anthropic, ticket: str) -> str:
+    route = classify(client, ticket)
+    print(f"route: {route.category} order={route.order_number}")
+    if route.category == "order_status" and route.order_number in ORDERS:
+        return draft_reply(client, ticket, str(ORDERS[route.order_number]))
+    if route.category == "return_request":
+        return "Queued for the returns team (they check eligibility and issue labels)."
+    # Anything the workflow doesn't cover goes to a person, not to an open-ended agent.
+    return "Queued for a support agent."
+
+
+if __name__ == "__main__":
+    print(handle(anthropic.Anthropic(), "Hi, has SO-104233 shipped yet? It's a gift."))
+```
+
+- **The model only labels.** Claude Haiku 5.5 returns a typed `Route` through
+  [structured outputs](/claude-api/tool-use/structured-outputs/), and Python decides
+  what happens. Haiku is the right model for a short classification on every ticket:
+  it's the cheapest, and the label is easy to check.
+- **The lookup is code.** The order comes from a dictionary here and from the order
+  system in real life. The model never chooses which system to query.
+- **The writer gets only facts.** Claude Opus 5.6 drafts the reply from the ticket and
+  the order record, at low effort because a short grounded reply doesn't need deep
+  thinking.
+- **Everything else goes to a person.** Returns go to the returns team's queue, and
+  anything unrecognized goes to a support agent. Unknown inputs don't fall into an
+  open-ended agent.
+
+Every script in this track is in [fde-agents.zip](/downloads/fde-agents.zip), one
+folder per lesson, with a `pyproject.toml` that pins `anthropic`, `claude-agent-sdk`,
+`mcp`, and `pydantic`, a `uv.lock`, and this `.env.example`:
+
+```sh title=".env.example"
+# Copy to .env and fill in only what you use. Never commit .env.
+# Messages API scripts find your credentials themselves after `ant auth login`.
+# Agent SDK scripts need an API key, so set one here when you reach them:
+# ANTHROPIC_API_KEY=
+
+# Connecting MCP clients: a token for your remote MCP server
+# TICKETS_MCP_URL=
+# TICKETS_MCP_TOKEN=
+```
+
+Set it up once, then run this lesson's script:
+
+```sh
+cd fde-agents
+cp .env.example .env
+uv sync
+ant auth login   # or set ANTHROPIC_API_KEY in .env
+cd workflows-vs-agents
+uv run --env-file ../.env route_workflow.py
+```
+
+If Claude Code warns that its own `/login` is expiring or has ended, run `/login`
+first, or Claude Code can switch to this sign-in without asking, which sends the
+conversation so far to the Console organization and bills it.
+
+Expect output of this shape:
+
+```txt
+route: order_status order=SO-104233
+<a short, friendly reply: it shipped with CarryCo and should arrive on 29 December>
+```
+
+<Callout type="note" title="Not run against the API">
+  `route_workflow.py` was type-checked and run against a local mock of the Messages
+  API, which returned a placeholder label and took the "Queued for a support agent"
+  path. The reply above is the shape to expect, not a real response.
+</Callout>
+
+### Measuring it
+
+A workflow is easy to measure because each step has its own output:
+
+- **Route accuracy**: label 50 to 100 real tickets by hand and compare `classify`'s
+  category with yours. A confusion table shows which categories get mixed up.
+- **Reply quality**: grade the drafts on the order-status path, as in
+  [LLM-as-judge](/evals/eval-foundations/llm-as-judge/).
+- **Coverage**: the share of tickets that end in "Queued". If it's 70%, the workflow
+  automates little, and you know which category to build next.
+- **Cost per ticket**: one Haiku call costs a fraction of a cent; the Opus draft adds
+  about half a cent for a few hundred tokens each way. Check `response.usage` for your
+  own numbers.
+
+## When agents are worth it
+
+An agent earns its place when the steps can't be written down in advance: which
+documents to read depends on what the last one said, or the fix for a bug depends on
+what the tests show. Before you build one, check four things:
+
+1. **Complexity**: is the task multi-step and hard to specify in advance? "Find out why
+   this customer was charged twice" is; "extract the order number" isn't.
+2. **Value**: is the outcome worth more cost and latency than a workflow?
+3. **Viability**: can a model do this task well? Try it by hand with a strong model and
+   the tools it would have, before you build anything.
+4. **Cost of error**: can mistakes be caught and undone? Tests, review, and rollback
+   make agents safe for code. A refund that can't be reversed needs approval steps
+   (see [Human-in-the-loop](/agents/claude-agent-sdk/human-in-the-loop/)).
+
+If any answer is no, stay with a single call or a workflow.
+
+## Reliability and cost trade-offs
+
+Agents trade predictability for flexibility, and the trade shows in three places:
+
+- **Errors compound.** If each step goes right 95% of the time, ten steps in a row all
+  go right about 60% of the time (0.95 to the power of 10). A workflow has fewer
+  steps, and checks between them catch errors before they spread.
+- **Cost varies.** A workflow's cost per input is close to fixed. An agent's depends on
+  how many turns it takes, so the average is not enough: report the spread, and set
+  limits on turns, time, and spend (see [The agent loop](/agents/agent-fundamentals/the-agent-loop/)).
+- **Testing is harder.** A workflow has steps you can test one by one. An agent can
+  reach a right answer by different paths, so you grade outcomes, not paths, and run
+  each task several times (see [Why evals matter](/evals/eval-foundations/why-evals-matter/)).
+
+What an agent buys is coverage: it handles requests nobody wrote a path for, and it
+can recover from a surprise, such as a missing file or an unexpected search result.
+
+## Hybrid designs
+
+Most production systems mix the two. Three common shapes:
+
+- **A workflow with an agent step.** Route and validate in code, and give one hard
+  step to an agent with a narrow tool set and a budget. The workflow's checks still
+  apply to the agent's output.
+- **An agent with workflow tools.** The agent chooses among tools, but each tool is a
+  tested workflow, such as "issue refund", which checks the policy itself. The model
+  decides what to do; the code decides whether it's allowed.
+- **Escalation from workflow to agent to person.** Known cases go through the workflow,
+  unclear ones to an agent with read-only tools, and anything the agent can't settle
+  to a person with the agent's notes.
+
+### Where an agent runs
+
+If you do build an agent, three options decide how much you host and maintain:
+
+| Option | You write | Anthropic runs |
+| --- | --- | --- |
+| Messages API with your own loop | The loop, the tools, and the hosting | The model |
+| [Claude Agent SDK](/agents/claude-agent-sdk/introduction/) | A prompt and options; tools are built in | The model. The SDK runs the Claude Code harness on your machines. |
+| Managed Agents (beta) | The agent's configuration and any custom tools | The model, the agent loop, and a sandbox per session |
+
+Managed Agents is a "pre-built, configurable agent harness that runs in managed
+infrastructure", suited to long-running and asynchronous work. It's in beta, bills
+session runtime on top of tokens, and isn't currently eligible for zero data
+retention or HIPAA, which settles the choice for some customers.
+
+<Callout type="in-the-field">
+  When a customer asks for an agent, ask them to walk you through ten real cases and
+  write down each step a person takes. If the steps are the same every time, you have
+  a workflow, which will be cheaper, faster, and easier to test. Keep the agent for
+  the cases where the steps differ, and show them the numbers for both.
+</Callout>
+
+<Callout type="interview-angle">
+  Asked "agent or workflow?", define both by who chooses the next step, then go
+  through complexity, value, viability, and cost of error. Mention compounding error
+  and that a workflow's steps can be tested one by one. Strong answers end with a
+  hybrid: a workflow for the known paths, an agent with limits for the rest.
+</Callout>
+
+<Exercise title="Choose the design for five use cases" minutes={25}>
+  For each use case, choose a single call, a workflow (name the pattern), an agent, or
+  a hybrid. Give one reason and one number you'd measure.
+
+  1. Tag 20,000 product reviews with a sentiment and a topic each night.
+  2. Answer "where is my order?" from the order system.
+  3. Investigate why a customer was charged twice, across payments, orders, and the
+     refund log.
+  4. Write a weekly report that summarizes three dashboards in a fixed format.
+  5. Fix failing tests in a repository after a dependency upgrade.
+
+  <div slot="hint">
+    Ask whether you could write the steps down before seeing the input. If you can,
+    it's a workflow or a single call. If the next step depends on what the last one
+    found, it's an agent.
+  </div>
+
+  <div slot="solution">
+
+  1. **Single call per review, through the Batch API**, with Claude Haiku 5.5 and a
+     typed output. Nothing depends on a previous step. Measure label accuracy on 100
+     hand-labelled reviews, and cost per thousand reviews.
+  2. **Routing workflow**, like the example above: classify, look the order up in code,
+     draft. Measure route accuracy and the share of tickets answered without a person.
+  3. **Agent with read-only tools**, because which records to read depends on what the
+     first ones show. Any refund it suggests goes through a workflow tool with an
+     approval step. Measure resolution rate on 20 past cases with known answers, and
+     turns and cost per case.
+  4. **Prompt chain**: fetch the three dashboards in code, summarize each, then combine
+     into the template, with a check that every number in the report appears in the
+     source data. Measure how many numbers don't match the sources.
+  5. **Agent**, through the Claude Agent SDK, which has file and shell tools built in.
+     Tests make errors cheap to catch, which is what makes an agent safe here. Measure
+     the share of upgrades where all tests pass and a reviewer accepts the change.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- A workflow follows code paths you wrote; an agent chooses its own next step. A
+  single call has one step.
+- Start with the simplest design that works, and build an agent only when the task is
+  complex, valuable, doable by a model, and has errors you can catch.
+- Errors compound over steps, and an agent's cost varies per task: measure the spread
+  and set limits.
+- Use the five workflow patterns: chaining, routing, parallelization,
+  orchestrator-workers, and evaluator-optimizer.
+- Hybrids are the norm: workflows for known paths, a limited agent for the rest, and
+  people for what neither settles.
+</KeyTakeaways>

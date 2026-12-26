@@ -1,0 +1,262 @@
+---
+title: "Resume and applications"
+description: "Write a resume that shows FDE skills, and target applications where you fit. How resumes get read, bullets with an action, a number and a result, tailoring to a posting, and finding roles through people."
+type: lesson
+status: complete
+level: beginner
+estimatedTime: 40
+prerequisites:
+  - career/building-an-fde-portfolio
+objectives:
+  - "Write resume bullets that show impact"
+  - "Tailor applications to FDE roles"
+  - "Find roles that fit your background"
+tags: [career, resume]
+lastUpdated: 2026-12-26
+sidebar:
+  order: 2
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz } from '~/components/mdx';
+
+Your resume has one job: to get a person to read your portfolio and talk to you.
+It does that by making it obvious, fast, that you've built things that worked for
+someone, and that you can work with customers. This lesson covers how resumes get
+read, how to write bullets that show results, and how to aim applications at roles
+you fit.
+
+## How resumes are read
+
+Expect two reads, by different people, both quick:
+
+- **A first screen**, often by a recruiter, sometimes helped by software: does the
+  resume match the posting's must-haves? Job title, years, the key skills in words
+  they'd search for.
+- **A second read** by the hiring manager or an engineer: is there evidence? What
+  did you build, for whom, and what changed because of it?
+
+Write for both. Use the words the posting uses for skills you really have, so the
+first read finds them. Then make every bullet evidence, so the second read believes
+them. One page is enough for most people; two if you have long, relevant
+experience.
+
+Put a short line at the top saying what you are and what you're after, such as
+"Software engineer, four years building data pipelines; moving into
+customer-facing AI work." Then experience, then two or three projects with links,
+then skills.
+
+## Bullets that show impact
+
+A strong bullet has three parts: **an action** you took, **a number** that shows
+scale, and **a result**: what changed because of it.
+
+- Weak: "Responsible for the company's customer support chatbot."
+- Strong: "Built a support assistant that drafts replies for 12 agents, cutting
+  median first-reply time from 4 hours to 25 minutes."
+
+`bullets.py` checks for the common mistakes: starting with a duty instead of an
+action, no number, no result, filler words, and bullets over 30 words.
+
+```python title="resume-and-applications/bullets.py"
+"""Check resume bullets: an action first, a number, a result, and no filler.
+
+  uv run bullets.py sample_bullets.txt
+One bullet per line. Exits 1 if any bullet has a problem. It catches the common
+mistakes; it can't tell whether the work was impressive. That part is up to you.
+"""
+
+import re
+import sys
+
+VAGUE_STARTS = ("responsible for", "worked on", "helped", "involved in", "assisted", "participated")
+FILLER = {"passionate", "synergy", "cutting-edge", "leveraged", "various", "dynamic",
+          "innovative", "world-class", "rockstar", "ninja", "results-driven", "team player",
+          "hard-working"}  # fmt: skip
+RESULT_WORDS = re.compile(
+    r"\b(cut|reduc|increas|rais|sav|improv|grew|lower|faster|fewer|from .+ to|so that|which|"
+    r"enabl|let|caught|prevent|shipped|launched|adopted|used by)",
+    re.IGNORECASE,
+)
+IRREGULAR = {"built", "led", "ran", "wrote", "made", "won", "cut", "set", "taught", "drove"}
+MAX_WORDS = 30
+
+
+def problems(bullet: str) -> list[str]:
+    text = bullet.lstrip("-• ").strip()
+    found = []
+    first = text.split()[0].lower() if text else ""
+    if text.lower().startswith(VAGUE_STARTS):
+        found.append("starts with a duty, not an action: lead with what you did")
+    elif not first.endswith("ed") and first not in IRREGULAR:
+        found.append(f"starts with '{first}': start with a past-tense action, such as 'Built'")
+    if not re.search(r"\d", text):
+        found.append("no number: how many, how much, how fast, or for how many people")
+    if not RESULT_WORDS.search(text):
+        found.append("no result: say what changed because of it")
+    if hits := sorted(w for w in FILLER if w in text.lower()):
+        found.append(f"filler: {', '.join(hits)}")
+    if len(text.split()) > MAX_WORDS:
+        found.append(f"{len(text.split())} words: keep it under {MAX_WORDS}")
+    return found
+
+
+def main(path: str) -> int:
+    with open(path, encoding="utf-8") as f:
+        bullets = [line.strip() for line in f if line.strip()]
+    bad = 0
+    for i, bullet in enumerate(bullets, start=1):
+        found = problems(bullet)
+        bad += bool(found)
+        print(f"{i}. {'ok' if not found else 'fix'}: {bullet.lstrip('-• ')}")
+        for p in found:
+            print(f"     {p}")
+    print(f"\n{len(bullets) - bad} of {len(bullets)} bullets ok")
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1]))
+```
+
+It's a crude check: it can't tell if the work was impressive, and a bullet can pass
+while being dull. Use it to catch mistakes, then read each bullet as the hiring
+manager would.
+
+Use your real numbers. If you don't know one, estimate it honestly and be ready to
+explain how: "about 40 people used it weekly, from the logs" is fine;
+a number you can't defend in an interview is worse than none.
+
+## Tailoring for FDE roles
+
+FDE postings usually ask for some mix of the same things. Make sure your resume
+shows evidence of each that you have:
+
+- **Shipping software** that real users rely on.
+- **Working with customers or stakeholders**: discovery, requirements, demos,
+  presenting results, handling pushback.
+- **AI systems**: retrieval, agents, evals, and taking them to production.
+- **Working through ambiguity**: projects where you defined the problem, not only
+  built the solution.
+
+Coming from support, consulting or sales engineering? Lead with the customer
+evidence, and use projects for the AI evidence. Coming from pure engineering? Find
+the moments you worked directly with users, and write those bullets first.
+
+For each application, reread the posting, find its three or four main asks, and
+check your top bullets answer them. Reorder rather than rewrite. A cover note, if
+there's a place for one, should be four sentences: the role, why you, one piece of
+evidence with a link, and a thank-you.
+
+## Finding roles and referrals
+
+The title varies: forward deployed engineer, applied AI engineer, solutions or
+customer engineer, and others. Read the duties, not the title; you're looking for
+building with customers, not only presales demos or only internal tooling.
+
+Applications through people tend to get read. Ask people you know for a referral,
+or write to engineers in roles you want:
+
+> Hi Jo, I'm a backend engineer moving into customer-facing AI work. I read your
+> post on evaluating RAG systems; I built something similar and measured it the
+> same way (link). Could I ask you two questions about the FDE role on your team?
+
+Keep it short, specific to them, with one link, and ask for something small.
+
+<Callout type="in-the-field" title="A resume is a scope document">
+Like a scope, it works when it's specific: who, what, and a number. The same habit
+that makes a good success metric, "first reply under 10 minutes for half of
+tracking emails", makes a good bullet.
+</Callout>
+
+<Callout type="interview-angle">
+  For "can you walk me through your resume?", say: two minutes, in time order, one
+  line per role on what you did and the result, then why this role is the next step.
+  Stop and let them choose where to go deeper.
+</Callout>
+
+<Exercise title="Rewrite five bullets" minutes={20}>
+Rewrite these five bullets so the checker passes, keeping each one believable.
+Invent the numbers here, and label them; on your own resume use real ones.
+
+```txt title="sample_bullets.txt"
+- Responsible for the company's customer support chatbot.
+- Worked on various machine learning projects using cutting-edge LLMs.
+- Leveraged Python and SQL to build dashboards for the sales team.
+- Helped customers integrate our API into their systems.
+- Passionate team player who presented technical topics to stakeholders at all levels of the organisation, including executives, managers and engineers.
+```
+
+```sh
+uv run bullets.py sample_bullets.txt
+```
+
+```txt wrap=false
+1. fix: Responsible for the company's customer support chatbot.
+     starts with a duty, not an action: lead with what you did
+     no number: how many, how much, how fast, or for how many people
+     no result: say what changed because of it
+2. fix: Worked on various machine learning projects using cutting-edge LLMs.
+     starts with a duty, not an action: lead with what you did
+     no number: how many, how much, how fast, or for how many people
+     filler: cutting-edge, various
+3. fix: Leveraged Python and SQL to build dashboards for the sales team.
+     no number: how many, how much, how fast, or for how many people
+     no result: say what changed because of it
+     filler: leveraged
+4. fix: Helped customers integrate our API into their systems.
+     starts with a duty, not an action: lead with what you did
+     no number: how many, how much, how fast, or for how many people
+     no result: say what changed because of it
+5. fix: Passionate team player who presented technical topics to stakeholders at all levels of the organisation, including executives, managers and engineers.
+     starts with 'passionate': start with a past-tense action, such as 'Built'
+     no number: how many, how much, how fast, or for how many people
+     no result: say what changed because of it
+     filler: passionate, team player
+
+0 of 5 bullets ok
+```
+
+  <div slot="hint">
+
+  For each one ask: what did I do, how much or for how many, and what changed? The
+  last bullet is really two ideas; keep the one with a result.
+
+  </div>
+
+  <div slot="solution">
+
+  One rewrite, with made-up numbers:
+
+  ```txt title="rewritten_bullets.txt"
+  - Built a support assistant that drafts replies for 12 agents, cutting median first-reply time from 4 hours to 25 minutes.
+  - Shipped 3 LLM features to production with eval suites of 60+ cases each, which caught 2 regressions before release.
+  - Built 6 sales dashboards in Python and SQL, used by 40 account managers every week.
+  - Led API integrations for 9 customers, reducing average time to first call from 3 weeks to 4 days.
+  - Presented pilot results to 5 executive sponsors, which led to 4 paid contracts.
+  ```
+
+  ```txt wrap=false
+  1. ok: Built a support assistant that drafts replies for 12 agents, cutting median first-reply time from 4 hours to 25 minutes.
+  2. ok: Shipped 3 LLM features to production with eval suites of 60+ cases each, which caught 2 regressions before release.
+  3. ok: Built 6 sales dashboards in Python and SQL, used by 40 account managers every week.
+  4. ok: Led API integrations for 9 customers, reducing average time to first call from 3 weeks to 4 days.
+  5. ok: Presented pilot results to 5 executive sponsors, which led to 4 paid contracts.
+
+  5 of 5 bullets ok
+  ```
+
+  Each now answers "so what?". The second also shows evals, and the fifth shows the
+  customer side, which is what an FDE hiring manager looks for.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Write for two quick reads: the posting's words for the first, evidence for the second.
+- Every bullet: an action, a number, and a result. Real numbers only.
+- Show the four things FDE postings ask for: shipping, customers, AI systems, ambiguity.
+- Read duties, not titles, and reorder your bullets for each posting.
+- Reach people with short, specific notes; referrals tend to get read.
+</KeyTakeaways>

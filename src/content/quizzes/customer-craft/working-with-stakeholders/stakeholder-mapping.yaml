@@ -1,0 +1,33 @@
+questions:
+  - prompt: The head of security can stop the project but isn't much affected by it. How do you keep them involved?
+    options:
+      - Manage closely, with a weekly 1:1
+      - Keep satisfied, with short updates and a heads-up before anything affects their area
+      - A monthly note is enough
+      - Only contact them when you need sign-off
+    answer: 1
+    explanation: High influence and low interest means keep satisfied. Gatekeepers rarely block a project they were told about early.
+  - prompt: Which question in early meetings is most likely to find stakeholders nobody mentioned?
+    options:
+      - '"Who might have concerns about this?"'
+      - '"What is your budget?"'
+      - '"Which model should we use?"'
+      - '"When can we start?"'
+    answer: 0
+    explanation: People list allies and their own team. Asking who might have concerns finds the staff representative, the legal owner, or the team whose work changes.
+  - prompt: A pilot handler distrusts the drafts after finding wrong payment dates. How should you treat them?
+    options:
+      - As a blocker to keep away from the rollout
+      - As someone to leave off the stakeholder map
+      - As someone to convince with a training session
+      - As information; their distrust pointed to a real bug, so fix it and show them
+    answer: 3
+    explanation: A sceptic often knows something you don't. Taking the concern seriously can turn them into a strong advocate.
+  - prompt: Your sponsor needs approval from their boss, whom you've never met. What should you do?
+    options:
+      - Leave it to the sponsor
+      - Go around the sponsor and email the boss directly
+      - Offer to meet the budget holder with the sponsor early, and find out what they need to approve it
+      - Wait until the proposal is approved
+    answer: 2
+    explanation: Help the sponsor make the case, with them rather than around them. Knowing what the budget holder needs shapes the PoC and the proposal.

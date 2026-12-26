@@ -1,0 +1,288 @@
+---
+title: Document-extraction pipeline
+description: An end-to-end engagement at a wholesaler, extracting invoice and contract data into an ERP with human review. Validation checks that do the real work, an accuracy target set against people's own error rate, and an auto-post threshold chosen from an audit, with the uncertainty included.
+type: case-study
+status: complete
+level: intermediate
+estimatedTime: 35
+prerequisites:
+  - claude-api/tool-use/structured-outputs
+  - claude-api/optimizing/vision-and-pdfs
+  - customer-craft/proposing-and-building/demos-and-pocs
+objectives:
+  - Follow an extraction project from discovery to production
+  - See how structured outputs and review queues fit together
+  - Learn how accuracy targets were set and met
+tags: [case-studies, extraction, structured-outputs, human-review]
+lastUpdated: 2026-12-26
+sidebar:
+  order: 3
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz } from '~/components/mdx';
+
+<Callout type="note" title="A fictional engagement">
+Example Wholesale is fictional, and this engagement is a composite of common FDE
+projects. Every number in it is simulated, including the outputs of the scripts.
+</Callout>
+
+The analysis script is in the `document-extraction-pipeline` folder of
+[fde-case-studies.zip](/downloads/fde-case-studies.zip). It needs only the standard
+library.
+
+## The customer and the problem
+
+Example Wholesale distributes building supplies to trade customers. Its accounts
+payable team of eight types about 4,000 supplier invoices a month into the ERP, at
+about eight minutes each. Procurement also enters supplier contracts, about 150 a
+month, for payment terms and volume rebates.
+
+Helen, the finance director, had two complaints: the team spends most of its time
+typing, and mistakes are expensive. A wrong amount gets paid, a missed early-payment
+discount is lost, and a duplicate invoice paid twice takes weeks to recover. She
+wanted the documents read automatically, and she wanted fewer mistakes, not more.
+
+## Document types and edge cases
+
+The FDE asked for a sample before discussing anything else: 2,000 invoices, drawn
+across suppliers and formats, plus 300 contracts. Sorting them took two days and
+shaped the whole project:
+
+- **Suppliers:** about 600, but the top 50 sent 70% of the invoices.
+- **Formats:** digital PDFs, scans, and phone photos of paper invoices.
+- **Edge cases:** credit notes that look like invoices, one invoice covering three
+  purchase orders, handwritten corrections, foreign-currency invoices, and
+  multi-page invoices with the total on page four.
+- **Contracts:** few, long, and each one different.
+
+The FDE also asked a question that changed the target: how accurate is the team
+today? Nobody knew. An audit of 500 invoices the team had keyed found errors in 1.6%
+of them, mostly transposed digits and wrong VAT codes. The target became "better
+than today", which everyone could support.
+
+## Extraction with structured outputs
+
+Each document is read with the PDF and image support described in
+[Vision and PDFs](/claude-api/optimizing/vision-and-pdfs/), and the fields come back
+through [structured outputs](/claude-api/tool-use/structured-outputs/) as a fixed
+schema: supplier, invoice number, dates, purchase order numbers, line items, VAT, and
+totals. Invoices are processed overnight in [batches](/claude-api/optimizing/batch-processing/),
+since nobody needs them within the minute.
+
+The model reads the document. The checks decide whether to trust it:
+
+- Line items add up to the subtotal, and VAT is right for the codes used.
+- Each purchase order exists in the ERP, and the amounts are within tolerance.
+- The invoice number hasn't been seen before for this supplier.
+- The bank details match the supplier master record.
+- A second extraction pass, with the fields in a different order, agrees.
+
+The checks produce a score from 0 to 1. A high score means every check passed and
+the two passes agree; any failed check pulls the score down and shows the reviewer
+which check failed.
+
+## Review queues and accuracy
+
+Documents above a threshold post without review; the rest go to a person, who sees
+the document beside the fields with the failed check highlighted. Choosing the
+threshold is the accuracy decision, so it was made from an audit: staff checked
+every field of the 2,000 sample invoices, and the pipeline's score was compared with
+the result.
+
+```sh
+uv run simulate_audit.py
+uv run threshold.py audit_invoices.csv 0.99 4000
+```
+
+Simulated data:
+
+```txt
+2,000 audited documents, target 99% correct when auto-posted
+
+threshold  auto-posted  errors  error rate  worst likely  meets
+     0.50          92%      52        2.8%          3.7%  no
+     0.55          92%      47        2.6%          3.4%  no
+     0.60          91%      37        2.0%          2.8%  no
+     0.65          87%      29        1.7%          2.4%  no
+     0.70          83%      24        1.4%          2.1%  no
+     0.75          80%      19        1.2%          1.9%  no
+     0.80          77%      14        0.9%          1.5%  no
+     0.85          74%       8        0.5%          1.1%  no
+     0.90          71%       6        0.4%          0.9%  yes
+     0.95          35%       2        0.3%          1.0%  no
+
+lowest threshold that meets the target: 0.90
+auto-posts 71%; about 1,152 a month go to review
+```
+
+```python title="document-extraction-pipeline/threshold.py"
+"""Choose the score above which documents post without review, for an accuracy target.
+
+  uv run threshold.py audit_invoices.csv 0.99 4000
+Arguments: the audit file, the accuracy target for auto-posted documents, and the
+monthly volume. A threshold meets the target only if the worst likely error rate
+(the upper end of the 95% interval) is within it, not just the observed rate.
+"""
+
+import csv
+import math
+import sys
+
+
+def wilson_upper(errors: int, n: int, z: float = 1.96) -> float:
+    p = errors / n
+    centre = (p + z * z / (2 * n)) / (1 + z * z / n)
+    half = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / (1 + z * z / n)
+    return centre + half
+
+
+def main(path: str, target: float, monthly: int) -> None:
+    with open(path, encoding="utf-8", newline="") as f:
+        docs = [(float(r["score"]), r["correct"] == "1") for r in csv.DictReader(f)]
+    allowed = 1 - target
+    print(f"{len(docs):,} audited documents, target {target:.0%} correct when auto-posted\n")
+    print(
+        f"{'threshold':>9}{'auto-posted':>13}{'errors':>8}"
+        f"{'error rate':>12}{'worst likely':>14}  meets"
+    )
+    best = None
+    for t in [x / 100 for x in range(50, 100, 5)]:
+        posted = [ok for s, ok in docs if s >= t]
+        if not posted:
+            continue
+        errors = posted.count(False)
+        upper = wilson_upper(errors, len(posted))
+        meets = upper <= allowed
+        if meets and best is None:
+            best = (t, len(posted) / len(docs))
+        print(
+            f"{t:>9.2f}{len(posted) / len(docs):>13.0%}{errors:>8}"
+            f"{errors / len(posted):>12.1%}{upper:>14.1%}  {'yes' if meets else 'no'}"
+        )
+    if best is None:
+        need = math.ceil(1.96**2 * (1 - allowed) / allowed)
+        print(f"\nno threshold meets the target on {len(docs):,} documents")
+        if len(docs) < need:
+            print(f"even with no errors, it takes about {need} auto-posted documents to show it")
+        else:
+            print("audit more documents, or fix the errors that still score high")
+        return
+    t, share = best
+    print(f"\nlowest threshold that meets the target: {t:.2f}")
+    print(f"auto-posts {share:.0%}; about {round(monthly * (1 - share)):,} a month go to review")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1], float(sys.argv[2]), int(sys.argv[3]))
+```
+
+The target was 99% correct for auto-posted invoices, judged on the worst likely
+error rate, not the observed one. At 0.85 the observed rate is 0.5%, but the audit
+can't rule out 1.1%. At 0.90 it can. Note that 0.95 fails again: fewer invoices pass
+it, so the audit has less evidence about them.
+
+So 71% of invoices post without review, and about 1,150 a month go to a person.
+Reviewers' corrections go back into the eval set, and a monthly audit of 200
+auto-posted invoices checks the rate holds.
+
+## Integration and results
+
+The ERP took documents through its API. For the first month, the pipeline created
+parked documents that a person posted with one click, so nothing reached the ledger
+unseen. Posting directly came after the first monthly audit.
+
+Two details mattered more than expected. Every posting carried an
+[idempotency key](/foundations/apis-and-integration/retries-rate-limits-and-idempotency/)
+built from the supplier and invoice number, because a retried request that posts an
+invoice twice is exactly the mistake Helen wanted to stop. And the bank-details
+check went live before anything else, for a reason below.
+
+After three months:
+
+- **Time on invoices** fell by over 80%: about 1,150 reviews a month at a few minutes
+  each, instead of 4,000 invoices typed at eight.
+- **Errors in auto-posted invoices** were 0.4% in the monthly audits, against 1.6%
+  for typed invoices before.
+- **Early-payment discounts taken** rose, because invoices reach approval days sooner.
+
+## What we'd do differently
+
+- **Measure people's accuracy first, every time.** The 1.6% audit turned an argument
+  about whether AI makes mistakes into a target everyone agreed with.
+- **Build the fraud check first.** During the pilot, an email asked the team to update
+  a supplier's bank details, and an invoice arrived with the new details. A person
+  caught it. The bank-details check moved to the front of the plan the next day.
+- **Leave contracts for later.** They were in the first scope. With 150 a month and
+  every one different, they took a third of the effort for a fraction of the value,
+  and as the exercise shows, the audit couldn't support auto-posting them anyway.
+
+<Callout type="interview-angle">
+  For "how do you set an accuracy target for extraction?", say: measure how accurate
+  people are today, set the target against that, let validation checks decide what
+  to trust, and choose the auto-post threshold from an audit using the worst likely
+  error rate. Then route the rest to review and keep auditing in production.
+</Callout>
+
+<Exercise title="Can contracts auto-post?" minutes={15}>
+Procurement asks for contracts to auto-post too, using the same 99% target. The
+audit checked 300 contracts. Run the threshold check and answer them.
+
+```sh
+uv run threshold.py audit_contracts.csv 0.99 150
+```
+
+  <div slot="hint">
+
+  Look at the last line of the output. How many contracts a month would it take to
+  build up that much evidence, and is auto-posting worth it at 150 a month?
+
+  </div>
+
+  <div slot="solution">
+
+  ```txt
+  300 audited documents, target 99% correct when auto-posted
+
+  threshold  auto-posted  errors  error rate  worst likely  meets
+       0.50          91%       6        2.2%          4.7%  no
+       0.55          90%       6        2.2%          4.7%  no
+       0.60          89%       4        1.5%          3.8%  no
+       0.65          87%       4        1.5%          3.9%  no
+       0.70          83%       3        1.2%          3.5%  no
+       0.75          79%       1        0.4%          2.3%  no
+       0.80          76%       1        0.4%          2.4%  no
+       0.85          75%       1        0.4%          2.5%  no
+       0.90          72%       1        0.5%          2.6%  no
+       0.95          38%       1        0.9%          4.8%  no
+
+  no threshold meets the target on 300 documents
+  even with no errors, it takes about 381 auto-posted documents to show it
+  ```
+
+  No threshold can meet the target, and the reason isn't only the errors. Even if
+  every auto-posted contract were correct, 300 audited contracts couldn't show 99%:
+  that takes at least 381 error-free ones. At 0.75 the observed error rate is 0.4%,
+  but the worst likely rate is 2.3%.
+
+  The answer for procurement: "Not yet. Contracts go to review, with the fields
+  filled in, which still saves most of the typing. Every reviewed contract becomes
+  audit evidence, so we can ask again once several hundred more have been checked.
+  And at 150 a month, review is a few hours a week, so auto-posting may not be worth
+  the risk even then."
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Sort a real sample of documents before building; volume by supplier and the edge
+  cases shape the scope.
+- Measure how accurate people are today, and set the target against it.
+- Let validation checks decide what to trust: sums, purchase orders, duplicates, bank
+  details, and agreement between two passes.
+- Choose the auto-post threshold from an audit using the worst likely error rate; a
+  small audit can't prove a high accuracy target, even with no errors.
+- Start with parked documents, use idempotency keys, keep auditing in production,
+  and put the fraud check first.
+</KeyTakeaways>

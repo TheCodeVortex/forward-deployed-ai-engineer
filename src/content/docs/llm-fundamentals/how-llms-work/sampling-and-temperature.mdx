@@ -1,0 +1,236 @@
+---
+title: Sampling and variability
+description: Why the same prompt can give different answers, what sampling is, and how to design for variability instead of fighting it.
+type: lesson
+status: complete
+level: beginner
+estimatedTime: 35
+prerequisites:
+  - llm-fundamentals/how-llms-work/tokens-and-tokenization
+objectives:
+  - Explain next-token prediction and sampling
+  - Explain why model output varies between runs, and why temperature isn't the fix
+  - Design systems that tolerate variability
+  - Measure consistency with repeated runs
+tags: [llm-fundamentals, sampling, reliability, evals]
+lastUpdated: 2026-12-25
+lastVerified: 2026-12-25
+sources:
+  - label: Structured outputs
+    url: https://platform.claude.com/docs/en/build-with-claude/structured-outputs
+  - label: API versioning
+    url: https://platform.claude.com/docs/en/api/versioning
+  - label: Effort
+    url: https://platform.claude.com/docs/en/build-with-claude/effort
+sidebar:
+  order: 3
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz, Term } from '~/components/mdx';
+
+Send the same prompt twice and you may get two different answers. Different
+wording is usually harmless. A support ticket labeled "billing" on Monday and
+"bug" on Tuesday is not. Customers notice, and "it's random" is not an
+explanation they'll accept. This lesson explains where variability comes from,
+and how to build systems that behave consistently anyway.
+
+## Next-token prediction and sampling
+
+A language model generates text one <Term id="token" /> at a time. At each step it
+computes a probability for every token in its vocabulary: after "The invoice was
+charged", perhaps "twice" is very likely, "again" likely, and "yesterday" possible.
+Then one token is **sampled** from that distribution, appended to the text, and
+the process repeats until the answer is done.
+
+Sampling means a likely token is usually chosen, but not always. Once one token
+differs, everything after it is conditioned on a different text, so a small early
+difference can become a different answer.
+
+## Why outputs vary
+
+- **Sampling**, as above. When two answers are close in probability, which one you
+  get changes from run to run.
+- **Thinking.** Models reason before answering, and different reasoning paths can
+  reach different conclusions on ambiguous inputs.
+- **Ambiguity in the task itself.** This is the cause you can do the most about. A
+  ticket that's about a charge *and* a broken button has two defensible labels.
+  If your instructions don't say which wins, the model has to guess, and its
+  guesses vary.
+
+## Why temperature isn't the answer
+
+Older tutorials tell you to set `temperature=0` for consistent output. That doesn't
+work on current Claude models:
+
+- Current models, including Claude Opus 5.6, Sonnet 5.6, and Haiku 5.5, return a
+  400 error when you set `temperature`, `top_p`, or `top_k` to anything but the
+  default.
+- API version `2026-10-21`, the default in current SDKs, rejects those fields on
+  every model, even at their default values.
+- The current Python and TypeScript SDKs don't have the parameters at all.
+
+When you inherit code or prompts from older projects, remove these settings. Even
+on models that accepted them, a low temperature never guaranteed identical
+outputs; it only made the most likely token more likely.
+
+## Controlling variability on current models
+
+These are the levers that work, roughly in order of impact:
+
+1. **Remove the ambiguity.** Write the rule the model is guessing at: "If a ticket
+   mentions a charge or refund, the category is `billing`, even if it also reports
+   a bug." Most inconsistency on real tasks disappears here.
+2. **Constrain the output.** With <Term id="structured-outputs" />, the answer always
+   matches your schema, and an enum limits a label to the values you allow. The
+   model can't drift into "Billing issue" or "billing/bug".
+3. **Show examples** of tricky cases and their correct answers. [Track 4](/prompt-engineering/)
+   covers examples in prompts.
+4. **Move deterministic work into code.** Dates, totals, lookups, and rules that
+   have one right answer don't need a model.
+5. **Cache results** for repeated identical inputs, if the same document may be
+   processed twice. The second run returns the first answer.
+
+## Designing for variability
+
+Even with all of the above, some variation remains. Build for it:
+
+- **Validate every output** against the schema and your business rules, and retry
+  when it fails. A retry is a fresh sample, so it often succeeds.
+- **Vote on high-stakes decisions.** Run the classification three or five times and
+  take the majority. How much the runs agree is a useful confidence signal.
+- **Route low agreement to a person.** When three runs give three answers, the
+  input is genuinely ambiguous, and that's exactly where
+  <Term id="human-in-the-loop" /> review pays off.
+- **Evaluate with repeated runs.** One run per test case hides flakiness. Running
+  each case several times shows you which ones are unstable. [Track 7](/evals/) builds
+  on this.
+
+<Callout type="interview-angle">
+  "How would you make the model's answers consistent?" is a common interview
+  question. A strong answer starts with the task (clear rules, constrained output,
+  examples) and ends with the system (validation, voting, review, and evals that
+  measure consistency), rather than with a sampling parameter.
+</Callout>
+
+<Exercise title="Measure answer consistency over 20 runs" minutes={25}>
+  Take a classification task with one genuinely ambiguous input, such as a ticket
+  that complains about a charge and reports a bug. Then:
+
+  1. Send the same request 20 times, concurrently but within rate limits, and
+     count the answers.
+  2. Add one rule to the prompt that resolves the ambiguity, and run it again.
+  3. Compare the agreement rate before and after.
+
+  Twenty short requests on Claude Opus 5.6 at low effort cost well under a dollar.
+
+  <div slot="hint">
+    Use `AsyncAnthropic` with an `asyncio.Semaphore` to limit concurrency, as in
+    [Async Python](/foundations/production-python/async-python/). Structured output
+    with a `Literal` field keeps every answer to one of your labels, so you can count
+    them with `collections.Counter`.
+  </div>
+
+  <div slot="solution">
+
+  ```python title="consistency.py"
+  """Send the same classification 20 times and measure how often the answers agree."""
+
+  import asyncio
+  from collections import Counter
+  from typing import Literal
+
+  import anthropic
+  from pydantic import BaseModel, ValidationError
+
+  MODEL = "claude-opus-5-6"
+  RUNS = 20
+
+  TICKET = """Subject: Charged again after cancelling
+
+  I cancelled my subscription on 2 December, but my card was charged on the 5th.
+  Also, the export button in the dashboard has been greyed out since last week."""
+
+
+  PROMPT = f"Classify this support ticket.\n\n<ticket>\n{TICKET}\n</ticket>"
+
+
+  class Triage(BaseModel):
+      category: Literal["billing", "bug", "account", "other"]
+      urgent: bool
+
+
+  client = anthropic.AsyncAnthropic()
+  limit = asyncio.Semaphore(5)  # stay well inside rate limits
+
+
+  async def classify() -> Triage | None:
+      """One classification, retried once if the output doesn't match the schema."""
+      for _ in range(2):
+          async with limit:
+              try:
+                  response = await client.messages.parse(
+                      model=MODEL,
+                      max_tokens=4_000,
+                      output_config={"effort": "low"},
+                      output_format=Triage,
+                      messages=[{"role": "user", "content": PROMPT}],
+                  )
+              except ValidationError:  # rare: the output didn't match the schema
+                  continue
+          if response.stop_reason == "end_turn" and response.parsed_output is not None:
+              return response.parsed_output
+      return None
+
+
+  async def main() -> None:
+      results = await asyncio.gather(*(classify() for _ in range(RUNS)))
+      labels = Counter((r.category, r.urgent) for r in results if r is not None)
+      for (category, urgent), n in labels.most_common():
+          print(f"{category:<10} urgent={urgent!s:<6} {n:>3} of {RUNS}")
+      if failed := results.count(None):
+          print(f"no valid answer: {failed} of {RUNS}")
+      top = labels.most_common(1)[0][1] if labels else 0
+      print(f"agreement: {100 * top / RUNS:.0f}%")
+
+
+  asyncio.run(main())
+  ```
+
+  ```sh
+  uv add anthropic pydantic
+  uv run consistency.py
+  ```
+
+  The script prints each distinct answer with its count, then the agreement rate.
+  What to expect:
+
+  - **Before the rule**, the ticket has two defensible categories, and the runs may
+    split between `billing` and `bug`. The `urgent` flag may vary too, since nothing
+    defines urgency.
+  - **After adding** "If a ticket mentions a charge or refund, the category is
+    billing, even if it also reports a bug. Mark it urgent only if the customer
+    can't use the product" to the prompt, agreement should rise to, or close to,
+    100%.
+
+  The lesson generalizes: when outputs vary, look first for the decision the
+  instructions left open. If agreement is still low after that, the input is
+  ambiguous even to a person, and the case belongs in review, or in a conversation
+  with the customer about what they want.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Models generate one token at a time by sampling from a probability distribution,
+  so a small early difference can change the whole answer.
+- Variability comes from sampling, thinking, and most of all from ambiguity in the
+  task.
+- `temperature`, `top_p`, and `top_k` are gone on current models and API versions.
+  Remove them from inherited code.
+- Reduce variability with explicit rules, structured outputs, examples, and code
+  for deterministic steps.
+- Design for what remains: validate and retry, vote on high-stakes decisions, route
+  low agreement to people, and evaluate with repeated runs.
+</KeyTakeaways>

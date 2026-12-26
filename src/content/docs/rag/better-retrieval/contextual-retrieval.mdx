@@ -1,0 +1,417 @@
+---
+title: Contextual retrieval
+description: Add document context to each chunk before indexing so chunks retrieve correctly on their own. Generating context with Claude, keeping it cheap with caching and batches, and measuring the gain.
+type: lesson
+status: complete
+level: advanced
+estimatedTime: 50
+prerequisites:
+  - rag/better-retrieval/reranking
+  - claude-api/optimizing/prompt-caching
+  - foundations/production-python/async-python
+objectives:
+  - Explain why chunks lose meaning out of context
+  - Generate chunk context with an LLM, concurrently and with caching
+  - Estimate the one-time cost, and when caching applies
+  - Measure the improvement on your eval set, against the free alternatives
+tags: [rag, contextual-retrieval, prompt-caching, batch-processing]
+lastUpdated: 2026-12-26
+lastVerified: 2026-12-26
+sources:
+  - label: Introducing Contextual Retrieval (Anthropic engineering blog)
+    url: https://www.anthropic.com/engineering/contextual-retrieval
+  - label: Contextual embeddings guide (Claude cookbook)
+    url: https://platform.claude.com/cookbook/capabilities-contextual-embeddings-guide
+  - label: Prompt caching (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/prompt-caching
+  - label: Batch processing (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/batch-processing
+  - label: Pricing (Claude docs)
+    url: https://platform.claude.com/docs/en/about-claude/pricing
+sidebar:
+  order: 3
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz, Term } from '~/components/mdx';
+
+A chunk cut from a quarterly report might say "Revenue grew by 3% over the previous
+quarter." Which company? Which quarter? The document knew; the chunk doesn't. A
+search for "ACME revenue growth Q2" can't match it, however good the embedding
+model is.
+
+Anthropic's Contextual Retrieval technique fixes this by having a model write a short
+context for each chunk, such as "This chunk is from ACME Corp's Q2 report, on revenue
+compared with Q1", and indexing the context together with the chunk. In their tests,
+it cut the share of queries whose answer wasn't in the top 20 results by 35% with
+embeddings alone (from 5.7% to 3.7%), by 49% with contextual keyword search added
+(2.9%), and by 67% with reranking on top (1.9%).
+
+This lesson implements it for the help centre, with Claude Haiku 5.5, and compares it
+with two free alternatives you've already seen.
+
+## The lost-context problem
+
+You've met the problem in [Chunking](/rag/retrieval-basics/chunking/): "The
+guarantee lasts five years from delivery" doesn't say it's about stainless steel
+pans. The help centre has headings, so the fix there was free: put the heading path
+in front of each chunk. Plenty of documents don't have usable headings:
+
+- Call and meeting transcripts.
+- PDFs exported without structure, and scanned documents after OCR.
+- Long reports and contracts, where a chunk says "the Supplier" or "this quarter".
+- Chat logs and email threads, where the subject was set ten messages ago.
+
+For those, fixed-size chunks are the only option, and they lose the most context.
+That's where contextual retrieval earns its cost.
+
+## Generating chunk context
+
+The prompt is Anthropic's, word for word: the whole document, then the chunk, then
+the instruction. `contextualize.py` runs it for each fixed-size chunk of the help
+centre, which has no headings to help:
+
+```python title="contextualize.py"
+"""Write a short context for each chunk with Claude, so the chunk retrieves well on its own.
+
+Usage: uv run contextualize.py   (writes contexts.jsonl for the fixed-size chunks)
+"""
+
+import asyncio
+import json
+from pathlib import Path
+
+import anthropic
+
+from chunking import Chunk, fixed_size
+from corpus import Document, load_corpus
+
+# A bulk job over every chunk: a fast, cheap model is the usual choice. Measure it.
+MODEL = "claude-haiku-5-5"
+PROMPT = """Here is the chunk we want to situate within the whole document:
+<chunk>
+{chunk}
+</chunk>
+Please give a short succinct context to situate this chunk within the overall document for
+the purposes of improving search retrieval of the chunk. Answer only with the succinct
+context and nothing else."""
+
+client = anthropic.AsyncAnthropic()
+
+
+async def context_for(limit: asyncio.Semaphore, doc: Document, chunk: Chunk) -> str:
+    async with limit:
+        response = await client.messages.create(
+            model=MODEL,
+            max_tokens=1000,
+            output_config={"effort": "low"},
+            messages=[
+                {
+                    "role": "user",
+                    "content": [
+                        # The whole document comes first and is the same for each of its
+                        # chunks, so it's cached: each later chunk reads it at a tenth of
+                        # the price. (Prefixes under the model's minimum aren't cached.)
+                        {
+                            "type": "text",
+                            "text": f"<document>\n{doc.body}\n</document>",
+                            "cache_control": {"type": "ephemeral"},
+                        },
+                        {"type": "text", "text": PROMPT.format(chunk=chunk.text)},
+                    ],
+                }
+            ],
+        )
+    return "".join(b.text for b in response.content if b.type == "text").strip()
+
+
+async def contextualize(docs: list[Document]) -> dict[str, str]:
+    limit = asyncio.Semaphore(4)
+    contexts: dict[str, str] = {}
+    for doc in docs:
+        chunks = fixed_size(doc)
+        # The first chunk writes the document to the cache; the rest can then read it.
+        contexts[chunks[0].id] = await context_for(limit, doc, chunks[0])
+        rest = await asyncio.gather(*(context_for(limit, doc, c) for c in chunks[1:]))
+        contexts.update(zip((c.id for c in chunks[1:]), rest, strict=True))
+    return contexts
+
+
+def main() -> None:
+    contexts = asyncio.run(contextualize(load_corpus()))
+    lines = [json.dumps({"chunk": cid, "context": text}) for cid, text in contexts.items()]
+    Path("contexts.jsonl").write_text("\n".join(lines) + "\n", "utf-8")
+    print(f"wrote contexts for {len(contexts)} chunks")
+
+
+if __name__ == "__main__":
+    main()
+```
+
+- **Haiku 5.5** suits a bulk job like this: it runs once per chunk, the task is
+  short, and the result is a sentence. Compare it with a larger model on a sample if
+  the contexts look thin.
+- **The document comes first**, in its own content block, with a cache breakpoint.
+  Each chunk of the same document then shares that prefix.
+- **The first chunk of each document runs alone**, so it writes the cache before the
+  others try to read it. Sent all at once, every request would miss and write.
+- **`asyncio.Semaphore(4)`** keeps four requests in flight, well inside typical rate
+  limits; the SDK retries 429 and 5xx responses itself.
+
+```sh
+ant auth login   # or set ANTHROPIC_API_KEY in .env
+uv run contextualize.py
+```
+
+If Claude Code warns that its own `/login` is expiring or has ended, run `/login`
+first, or Claude Code can switch to this sign-in without asking, which sends the
+conversation so far to the Console organization and bills it.
+
+It writes `contexts.jsonl`, one line per chunk. Expect lines of this shape:
+
+```json
+{"chunk": "cookware:3", "context": "<one or two sentences: which document, which product, which topic>"}
+```
+
+Read twenty of them before you index anything. Contexts that repeat the chunk, or
+describe the whole document instead of the chunk's place in it, need a better
+prompt, not more chunks.
+
+## Caching to keep it affordable
+
+Every request sends the whole document, so without caching the document is paid for
+once per chunk. With caching, it's written once and then read at a tenth of the
+input price. Anthropic estimated $1.02 per million document tokens with caching,
+for 800-token chunks of 8,000-token documents, at the prices of the model they used
+in 2024. Redo the estimate for your model and your documents. With Haiku 5.5 ($0.10
+per million input tokens, $0.125 to write the 5-minute cache, $0.01 to read it,
+$0.50 per million output tokens), one 8,000-token document with ten chunks costs:
+
+| Part | Tokens | Cost |
+| --- | ---: | ---: |
+| Document, written to the cache once | 8,000 | $0.00100 |
+| Document, read from the cache 9 times | 72,000 | $0.00072 |
+| Chunk and instructions, 10 times | 8,500 | $0.00085 |
+| Context written, 10 × 100 | 1,000 | $0.00050 |
+| **Per document** | | **about $0.003** |
+
+That's about $0.40 per million document tokens with caching, against about $1.20
+without. Thinking tokens, if the model uses any, are billed as output: check
+`response.usage` on the first few requests.
+
+<Callout type="warning" title="Short documents don't cache">
+  Haiku 5.5 caches a prefix only from 512 tokens up, and shorter prefixes are sent
+  uncached without an error. Every help-centre document here is under 2,000
+  characters, roughly 500 tokens or fewer, so most or all of them fall below the
+  minimum and won't cache. At this size it doesn't matter: the 46 requests cost well
+  under a cent. On a real corpus, check
+  `usage.cache_read_input_tokens` on the second chunk of a long document.
+</Callout>
+
+For a large corpus, send the requests through the
+[Message Batches API](/claude-api/optimizing/batch-processing/) instead: it costs
+half the standard price, and results arrive within 24 hours, which suits a one-time
+indexing job. Remember that a context depends on the whole document: editing any part
+of a document means regenerating the contexts of all its chunks.
+
+## Measuring it
+
+`compare_context.py` embeds the fixed-size chunks three ways (text only, with the
+document title, and with Claude's context) and runs the 67 questions against each,
+with chunks by heading as the reference:
+
+```python title="compare_context.py"
+"""Measure what context adds to chunks that have none: plain, with the title, with Claude's.
+
+The last variant needs contexts.jsonl, written by contextualize.py.
+Usage: uv run contextualize.py, then uv run compare_context.py
+"""
+
+import json
+from pathlib import Path
+
+from chunking import Chunk, by_heading, fixed_size
+from corpus import load_corpus
+from evaluate import load_questions, mrr, recall_at, run
+from memory_index import MemoryIndex
+
+
+def main() -> None:
+    docs = load_corpus()
+    questions = load_questions()
+    fixed = [c for d in docs for c in fixed_size(d)]
+    lines = Path("contexts.jsonl").read_text("utf-8").splitlines()
+    contexts = {row["chunk"]: row["context"] for row in map(json.loads, lines)}
+
+    variants = {
+        "fixed-size, text only": (fixed, lambda c: c.text),
+        "fixed-size, with title": (fixed, Chunk.with_context),
+        "fixed-size, with Claude's context": (fixed, lambda c: f"{contexts[c.id]}\n\n{c.text}"),
+        "by heading, with headings (for reference)": (
+            [c for d in docs for c in by_heading(d)],
+            Chunk.with_context,
+        ),
+    }
+    print(f"{'chunks':<44}{'R@1':>6}{'R@5':>6}{'MRR':>6}")
+    for name, (chunks, text) in variants.items():
+        results = run(None, MemoryIndex(chunks, text).retriever, questions)
+        print(
+            f"{name:<44}{recall_at(results, 1):>6.0%}{recall_at(results, 5):>6.0%}"
+            f"{mrr(results):>6.2f}"
+        )
+
+
+if __name__ == "__main__":
+    main()
+```
+
+```sh
+uv run compare_context.py
+```
+
+The three rows without Claude's context are measured; the third depends on the
+contexts you generated:
+
+```txt wrap=false
+chunks                                         R@1   R@5   MRR
+fixed-size, text only                          66%   93%  0.77
+fixed-size, with title                         70%   93%  0.80
+fixed-size, with Claude's context             <n>%  <n>%  <n>
+by heading, with headings (for reference)      81%   99%  0.88
+```
+
+<Callout type="note" title="Not run against the API">
+  `contextualize.py` was type-checked and run against a local mock of the Messages
+  API, so there's no measured number for Claude's context here. Run it yourself: it
+  costs well under a cent for this corpus.
+</Callout>
+
+Two things to look for when you run it. First, how much of the gap between "text
+only" and "by heading" Claude's context closes: the headings are free, so contexts
+have to beat them to be worth their cost on documents that have headings. Second,
+which kinds of question improve. Contexts should help most on the "context" kind,
+whose chunks don't name their subject.
+
+## Combining with hybrid search
+
+Anthropic's best result came from putting the context into the keyword index as well
+as the embeddings ("contextual BM25"), and reranking on top. In this project that's
+one decision: store the context in `search_text`, which is both embedded and
+keyword-indexed, and keep `content` as the chunk alone, which is what the model reads
+and what citations quote. The exercise does exactly that.
+
+<Callout type="in-the-field">
+  Before proposing contextual retrieval, check what the documents already give you
+  for free: headings, titles, section numbers, metadata from the source system. On a
+  well-structured help centre, the heading path gets most of the benefit at no cost.
+  On transcripts, scanned PDFs, and long contracts, generated context is often the
+  biggest single improvement available. Quote the one-time cost with the customer's
+  real document sizes.
+</Callout>
+
+<Callout type="interview-angle">
+  Explain the problem in one sentence (a chunk loses the context that made it
+  findable), the fix (a model writes a short situating context per chunk, indexed
+  with it for both embeddings and keywords), and the cost controls: prompt caching of
+  the document across its chunks, a small model, and batch processing. Quote
+  Anthropic's numbers, and say you'd compare it against free context such as headings
+  on the customer's own eval set.
+</Callout>
+
+<Exercise title="Contextualize a corpus and compare" minutes={40}>
+  Use the contexts in the live index, for both vector and keyword search.
+
+  1. Generate `contexts.jsonl` with `contextualize.py`.
+  2. Load the fixed-size chunks into Postgres with each chunk's context in
+     `search_text` and the chunk alone in `content`.
+  3. Measure vector and hybrid search on it, and compare with the chunks by heading.
+     Then restore the normal index.
+
+  <div slot="hint">
+    Start from `index_corpus.py`. The `search_tsv` column is generated from
+    `search_text`, so anything you put there is keyword-indexed automatically.
+  </div>
+
+  <div slot="solution">
+
+  ```python title="index_contextual.py"
+  """Exercise solution: index fixed-size chunks with Claude's contexts, for vector and keyword search.
+
+  Usage: uv run contextualize.py, then uv run --env-file .env index_contextual.py
+  Then measure with evaluate.py, and run index_corpus.py to go back to chunks by heading.
+  """
+
+  import json
+  from pathlib import Path
+
+  from chunking import fixed_size
+  from corpus import load_corpus
+  from embeddings import embed_documents
+  from store import connect, create_schema
+
+
+  def main() -> None:
+      lines = Path("contexts.jsonl").read_text("utf-8").splitlines()
+      contexts = {row["chunk"]: row["context"] for row in map(json.loads, lines)}
+      chunks = [c for doc in load_corpus() for c in fixed_size(doc)]
+      # The context goes into search_text, so it's embedded and keyword-indexed (contextual
+      # BM25 in Anthropic's terms). The model still reads only the chunk's own content.
+      search_texts = [f"{contexts[c.id]}\n\n{c.text}" for c in chunks]
+      vectors = embed_documents(search_texts)
+
+      with connect() as conn:
+          create_schema(conn)
+          with conn.transaction(), conn.cursor() as cur:
+              cur.execute("DELETE FROM chunks")
+              cur.executemany(
+                  "INSERT INTO chunks (id, doc, title, headings, content, search_text,"
+                  " audience, embedding) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+                  [
+                      (c.id, c.doc, c.title, [], c.text, text, c.audience, v)
+                      for c, text, v in zip(chunks, search_texts, vectors, strict=True)
+                  ],
+              )
+      print(f"indexed {len(chunks)} contextualized chunks")
+
+
+  if __name__ == "__main__":
+      main()
+  ```
+
+  ```sh
+  uv run contextualize.py
+  uv run --env-file .env index_contextual.py
+  uv run --env-file .env evaluate.py search:vector_search hybrid:hybrid_search
+  uv run --env-file .env index_corpus.py
+  ```
+
+  Expect output of this shape, with your own numbers:
+
+  ```txt wrap=false
+  indexed 46 contextualized chunks
+  retriever                      R@1   R@3   R@5   MRR    ms   R@1 by kind:
+  search:vector_search          <n>%  <n>%  <n>%  <n>     <ms>  ...
+  hybrid:hybrid_search          <n>%  <n>%  <n>%  <n>     <ms>  ...
+  indexed 90 chunks from 18 documents
+  ```
+
+  Compare against the chunks by heading (81% and 87% at rank 1 for vector and
+  hybrid). If contexts beat fixed-size chunks with titles but not headed chunks,
+  that's the expected result on a structured help centre, and the argument for
+  using contextual retrieval where documents have no structure.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- A chunk loses the context that made it findable. Contextual retrieval has a model
+  write a short situating context per chunk and indexes it with the chunk.
+- In Anthropic's tests it cut retrieval failures by 35% with embeddings, 49% with
+  contextual keyword search, and 67% with reranking added.
+- Cache the document across its chunks, use a small model, and batch large jobs.
+  Prefixes under the model's minimum (512 tokens on Haiku 5.5) don't cache.
+- Put the context in what's searched, not in what the model reads or cites.
+- Compare it with free context first: on documents with good headings, the heading
+  path may already get most of the gain.
+</KeyTakeaways>

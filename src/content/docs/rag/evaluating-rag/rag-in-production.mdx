@@ -1,0 +1,387 @@
+---
+title: RAG in production
+description: Keep RAG working after launch. Incremental index updates, permissions enforced in retrieval, monitoring and feedback loops, and the cost per question at scale.
+type: lesson
+status: complete
+level: advanced
+estimatedTime: 50
+prerequisites:
+  - rag/evaluating-rag/answer-quality
+  - foundations/apis-and-integration/webhooks
+objectives:
+  - Keep the index fresh as documents change, without re-embedding everything
+  - Enforce document permissions in retrieval, and test that they hold
+  - Monitor quality with logs, signals, and user feedback
+  - Estimate cost and plan for scale
+tags: [rag, production, access-control, monitoring]
+lastUpdated: 2026-12-26
+lastVerified: 2026-12-26
+sources:
+  - label: pgvector README
+    url: https://github.com/pgvector/pgvector
+  - label: PostgreSQL row security policies
+    url: https://www.postgresql.org/docs/current/ddl-rowsecurity.html
+  - label: Pricing (Claude docs)
+    url: https://platform.claude.com/docs/en/about-claude/pricing
+  - label: Prompt caching (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/prompt-caching
+sidebar:
+  order: 3
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz, Term } from '~/components/mdx';
+
+A RAG demo is a snapshot: documents indexed once, questions you chose, nobody else
+logged in. Production is different. Documents change daily, some people may see
+documents others may not, questions drift away from your eval set, and every answer
+costs money. This lesson covers the four things that keep a RAG system working after
+launch, using the help-centre project.
+
+## Indexing pipelines and updates
+
+`index_corpus.py` rebuilds the whole index. That's fine for 90 chunks and wasteful
+for a million, where re-embedding everything after one edit takes hours. `reindex.py`
+compares what's stored with what the documents say now, and embeds only the
+difference:
+
+```python title="reindex.py"
+"""Bring the index up to date with the documents, embedding only the chunks that changed.
+
+Usage: uv run --env-file .env reindex.py   (run it on a schedule, or when a document changes)
+"""
+
+from chunking import by_heading
+from corpus import load_corpus
+from embeddings import embed_documents
+from store import connect, create_schema
+
+UPSERT = """
+INSERT INTO chunks (id, doc, title, headings, content, search_text, audience, embedding)
+VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+ON CONFLICT (id) DO UPDATE SET
+    doc = EXCLUDED.doc, title = EXCLUDED.title, headings = EXCLUDED.headings,
+    content = EXCLUDED.content, search_text = EXCLUDED.search_text,
+    audience = EXCLUDED.audience, embedding = EXCLUDED.embedding
+"""
+
+
+def main() -> None:
+    chunks = {c.id: c for doc in load_corpus() for c in by_heading(doc)}
+    with connect() as conn:
+        create_schema(conn)
+        stored = {
+            chunk_id: (search_text, audience)
+            for chunk_id, search_text, audience in conn.execute(
+                "SELECT id, search_text, audience FROM chunks"
+            )
+        }
+        # A chunk needs work if it's new, its text changed, or who may see it changed.
+        changed = [c for c in chunks.values() if stored.get(c.id) != (c.with_context(), c.audience)]
+        removed = sorted(stored.keys() - chunks.keys())
+        vectors = embed_documents([c.with_context() for c in changed]) if changed else []
+
+        with conn.transaction(), conn.cursor() as cur:
+            if changed:
+                cur.executemany(
+                    UPSERT,
+                    [
+                        (
+                            c.id,
+                            c.doc,
+                            c.title,
+                            list(c.headings),
+                            c.text,
+                            c.with_context(),
+                            c.audience,
+                            v,
+                        )
+                        for c, v in zip(changed, vectors, strict=True)
+                    ],
+                )
+            if removed:
+                cur.execute("DELETE FROM chunks WHERE id = ANY(%s)", (removed,))
+    unchanged = len(chunks) - len(changed)
+    print(f"{len(changed)} embedded, {len(removed)} removed, {unchanged} unchanged")
+
+
+if __name__ == "__main__":
+    main()
+```
+
+- A chunk needs work if it's new, its embedded text changed, or its audience changed.
+  The last one matters: a document moved from public to staff-only must update even
+  though its text didn't.
+- Chunks that no longer exist are deleted, or the index keeps answering from
+  documents that were removed.
+- Upserts and deletes run in one transaction, so searches never see a half-updated
+  document.
+
+Measured on the help centre: a run with no changes, then an edit to one sentence in
+the kettle guide's descaling section, then the recall notice deleted, then both put
+back:
+
+```txt
+0 embedded, 0 removed, 90 unchanged
+1 embedded, 0 removed, 89 unchanged
+0 embedded, 3 removed, 87 unchanged
+4 embedded, 0 removed, 86 unchanged
+```
+
+Chunk IDs here are positions within a document (`kettles:2`), so adding a section
+near the top shifts every later chunk's ID and re-embeds them. That's acceptable for
+short documents. For long ones, give sections stable IDs (from the CMS, or a hash of
+the heading path) so an insertion only touches its own chunk. Remember that
+[contextual retrieval](/rag/better-retrieval/contextual-retrieval/) makes every
+chunk depend on the whole document.
+
+How the updates are triggered depends on the source:
+
+| Source | Trigger |
+| --- | --- |
+| A CMS or help-centre platform with [webhooks](/foundations/apis-and-integration/webhooks/) | Re-index the document on each "published" or "deleted" event, with a nightly full comparison to catch missed events |
+| A file share or document store with change feeds | Poll the changes since the last cursor |
+| Anything else | A scheduled `reindex.py`-style comparison, as often as freshness requires |
+
+Store the embedding model's name and the chunker version with the index. A change to
+either is a full rebuild, best done into a new table and switched over once the
+retrieval eval passes on it.
+
+## Permissions and access control
+
+The rule from [pgvector](/rag/retrieval-basics/vector-databases-with-pgvector/)
+holds at every scale: filter in the query, never after it. In production, three more
+things matter:
+
+- **The caller's access comes from authentication.** The service decides which
+  audiences a request may search from the signed-in user's session or token, never
+  from a request parameter, and never from anything the model says.
+- **Permissions come from the source system.** Real documents have per-document access
+  lists: SharePoint groups, Drive sharing, Confluence spaces. Store the allowed groups
+  on each chunk (a `text[]` column) and filter with the overlap operator,
+  `allowed_groups && %(user_groups)s`. Sync permission changes like content changes:
+  `reindex.py` already re-processes a chunk when its audience changes.
+- **Test that it holds.** Postgres [row-level security](https://www.postgresql.org/docs/current/ddl-rowsecurity.html)
+  can enforce the filter in the database itself, as a second line of defence. Either
+  way, test it on every change:
+
+```python title="check_permissions.py"
+"""Fail if any retriever returns a staff-only chunk to a public search. Run it in CI.
+
+Usage: uv run --env-file .env check_permissions.py
+"""
+
+import sys
+
+from evaluate import load_questions
+from hybrid import hybrid_search
+from keyword_search import keyword_search
+from rerank import reranked_search
+from search import vector_search
+from store import connect
+
+RETRIEVERS = [vector_search, keyword_search, hybrid_search, reranked_search]
+
+
+def main() -> int:
+    # Questions about staff topics are the ones most likely to pull staff chunks.
+    queries = [q["question"] for q in load_questions()] + [
+        "refund approval limits",
+        "how do I escalate a complaint internally",
+        "staff discount",
+    ]
+    with connect() as conn:
+        staff = {row[0] for row in conn.execute("SELECT id FROM chunks WHERE audience <> 'public'")}
+        leaks = [
+            (retriever.__name__, query, hit.id)
+            for retriever in RETRIEVERS
+            for query in queries
+            for hit in retriever(conn, query, k=20, audiences=("public",))
+            if hit.id in staff
+        ]
+    for name, query, chunk_id in leaks:
+        print(f"LEAK {name}: {query!r} returned {chunk_id}")
+    print(f"{len(queries)} queries x {len(RETRIEVERS)} retrievers: {len(leaks)} leaks")
+    return 1 if leaks else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+```
+
+```sh
+uv run --env-file .env check_permissions.py
+```
+
+Measured:
+
+```txt
+70 queries x 4 retrievers: 0 leaks
+```
+
+It runs every labeled question, plus queries aimed at the staff documents, through
+every retriever with public access, and exits with an error if any staff chunk comes
+back. Run it in CI next to the retrieval eval. A leak of internal refund limits to
+customers is the kind of failure that ends a project.
+
+<Callout type="warning" title="The answer can leak what retrieval returned">
+  Anything retrieved goes into the prompt, and anything in the prompt can appear in
+  the answer. Permission filtering must happen before generation. A system prompt
+  telling the model not to reveal staff documents is not access control.
+</Callout>
+
+## Monitoring and feedback
+
+Log enough of each request to reconstruct what happened, as one structured record:
+
+```json
+{
+  "request_id": "<id>",
+  "time": "2026-12-26T10:15:02Z",
+  "user_audiences": ["public"],
+  "query": "<as typed>",
+  "search_query": "<after rewriting, if any>",
+  "retrieved": [{"id": "kettles:2", "score": 0.81}, {"id": "kettles:1", "score": 0.79}],
+  "model": "claude-opus-5-6",
+  "prompt_version": "<version or fingerprint>",
+  "cited": ["kettles:2"],
+  "stop_reason": "end_turn",
+  "latency_ms": {"retrieval": 12, "rerank": 290, "answer": 2100},
+  "usage": {"input_tokens": 1040, "output_tokens": 210},
+  "feedback": null
+}
+```
+
+Queries are customer text and can contain personal data: set a retention period,
+restrict who can read the logs, and redact before anything leaves the customer's
+environment.
+
+From those records, watch a few signals daily:
+
+| Signal | What a rise usually means |
+| --- | --- |
+| Answers that say "I don't know" | Questions about topics the documents don't cover, or a retrieval regression |
+| Answers with no citations | The model answering from general knowledge |
+| Low top retrieval scores | New kinds of question; compare with your eval set's distribution |
+| Thumbs down, or "talk to a person" | Anything; read them |
+| Latency or tokens per answer | A rewriter, reranker, or prompt change that cost more than expected |
+
+Then close the loop: each week, read a sample of thumbs-down answers and "don't know"
+answers, label the ones that should have worked with their evidence sentence, and add
+them to `questions.jsonl`. The eval set should come to look like production traffic,
+and every fixed failure should stay fixed. Content gaps go to the team that owns the
+documents, as the q05 exercise in [Retrieval metrics](/rag/evaluating-rag/retrieval-metrics/)
+showed.
+
+## Cost and scaling
+
+Price one question end to end. For the help-centre pipeline, with a local embedding
+model and reranker and Claude Opus 5.6 answering from five short passages:
+
+| Stage | Cost per question |
+| --- | --- |
+| Embed the query, hybrid search, rerank | Compute only: milliseconds, plus about 300 ms of CPU for the reranker |
+| Answer: about 1,000 input tokens at $4 per million | $0.004 |
+| Answer: about 300 output tokens at $20 per million, thinking included | $0.006 |
+| **Total** | **about $0.01** |
+
+At 20,000 questions a day that's about $200 a day, or $6,000 a month. The levers, in
+order:
+
+1. **Measure before cutting.** Check `usage` on real traffic; long conversations,
+   thinking, and verbose answers move the numbers more than anything here.
+2. **Send fewer, better passages.** With R@3 equal to R@5, as it nearly is after
+   reranking, three passages cut input tokens.
+3. **Cache the stable prefix.** A long system prompt and tool definitions can be
+   cached; the passages change per question and can't. Prefixes under the model's
+   minimum (512 tokens on Opus 5.6, Sonnet 5.6, and Haiku 5.5) don't cache.
+4. **Try a smaller model on the answer eval.** Claude Sonnet 5.6 costs half as much
+   per token. Switch only if [Answer quality](/rag/evaluating-rag/answer-quality/)
+   grades hold.
+
+Scaling the retrieval side is mostly about memory: HNSW search is fast while the
+index fits in RAM, so watch index size as the corpus grows, consider `halfvec` to
+halve it, and move the search load to a read replica before it competes with the
+application's writes.
+
+<Callout type="in-the-field">
+  Agree the operating model before launch, not after the first incident: who owns
+  the documents, who owns the index pipeline, who reads the weekly failure sample,
+  and who may change prompts and models. Write it into the handoff plan. A RAG system
+  with no owner for its content degrades quietly as the documents drift.
+</Callout>
+
+<Callout type="interview-angle">
+  Asked what changes between a RAG demo and production, cover four things: incremental
+  indexing with deletes and permission changes, access control enforced in the
+  retrieval query and tested in CI, structured logs with quality signals and a
+  feedback loop into the eval set, and cost per question with the levers to reduce it.
+</Callout>
+
+<Exercise title="Plan RAG operations for a customer" minutes={45}>
+  A homeware retailer is launching a support assistant over its help centre:
+
+  - 12,000 articles in a CMS that can send webhooks, about 200 edited a day.
+  - Three audiences: customers, store staff, and trade partners. Some articles are
+    restricted to one group.
+  - About 20,000 questions a day expected, answered by Claude Opus 5.6.
+  - Launch in six weeks; the support team will own it afterwards.
+
+  Write a one-page operations plan covering indexing, permissions, monitoring and
+  feedback, cost, and ownership. Include the monthly answer cost.
+
+  <div slot="hint">
+    Use the per-question cost table above. For permissions, ask where group membership
+    comes from and how a change reaches the index. For ownership, name roles, not
+    tools.
+  </div>
+
+  <div slot="solution">
+
+  **Indexing.** Chunk by heading with the heading path, using CMS section IDs as
+  chunk IDs. On each publish or delete webhook, re-index that article within minutes;
+  a nightly job compares the CMS with the index and fixes anything a lost webhook
+  missed. Store the embedding model and chunker version with the index; changes to
+  either are a full rebuild into a new table, switched over only after the retrieval
+  eval passes.
+
+  **Permissions.** Each chunk stores its article's allowed audiences, from the CMS.
+  The service maps the signed-in user (customer account, staff single sign-on, or
+  trade portal login) to audiences and filters in SQL. Audience changes in the CMS
+  trigger the same webhook re-index. `check_permissions.py`, extended to all three
+  audiences, runs in CI and nightly against production; any leak pages the on-call
+  engineer.
+
+  **Monitoring and feedback.** One structured log record per question, kept 30 days,
+  with personal data redacted. A daily dashboard of "don't know" rate, uncited answers,
+  low retrieval scores, thumbs down, latency, and tokens. Weekly, the support team
+  reviews 50 thumbs-down and "don't know" answers: retrieval misses become new labeled
+  questions, content gaps go to the content team, and the eval set grows towards
+  real traffic.
+
+  **Cost.** About $0.01 per question: 20,000 × $0.01 × 30 is about $6,000 a month for
+  answers, before reductions. Measure real usage in the first week, then test three
+  passages instead of five and Sonnet 5.6 against the answer eval, each a separate
+  change.
+
+  **Ownership.** Content team: documents and the gaps the reviews find. Support team:
+  the weekly review and the eval set. Engineering: the pipeline, the permission tests,
+  and prompt and model changes, each gated by the retrieval and answer evals. A named
+  owner for each is part of the handoff.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Re-index incrementally: embed only new and changed chunks, delete removed ones,
+  and treat a permission change as a change. Rebuild fully, into a new table, when
+  the model or chunker changes.
+- Enforce access in the retrieval query, with the caller's access taken from
+  authentication, and test it in CI with a check that fails on any leak.
+- Log each request as one structured record, watch a few quality signals, and feed
+  reviewed failures back into the eval set.
+- Price a question end to end. Here it's about $0.01 on Opus 5.6; fewer passages,
+  caching, and a smaller model are levers, each checked against the evals.
+- Agree who owns the documents, the pipeline, and the review before launch.
+</KeyTakeaways>

@@ -1,0 +1,33 @@
+questions:
+  - prompt: A backend has one order endpoint that takes an action of get, cancel, or refund. How should the agent's tools look?
+    options:
+      - One order tool with an action string, mirroring the endpoint
+      - One tool per task, such as orders_get, orders_cancel, and refunds_issue
+      - A single generic call_api tool that takes a URL
+      - No tools; put the order data in the system prompt
+    answer: 1
+    explanation: Tools per task are easier for the model to choose and describe, and separating reads from writes lets you allow one and gate the other.
+  - prompt: Which error message best helps an agent recover?
+    options:
+      - 'Error 400'
+      - 'Invalid request'
+      - The full stack trace, so the model can debug it
+      - "SO-104233 has shipped, so it can't be cancelled. Offer a return instead."
+    answer: 3
+    explanation: A helpful error says what went wrong and what to do next. Stack traces leak internals and the model may repeat them to the customer.
+  - prompt: The refunds_issue description says refunds over £150 go to a team lead. Where must that rule also live?
+    options:
+      - In the tool's code, so it holds whatever the model does
+      - Only in the system prompt
+      - Nowhere else; the description is enough
+      - In a comment in the tool schema
+    answer: 0
+    explanation: Descriptions guide the model, but prompts can be ignored or overridden. Limits that matter are enforced in code.
+  - prompt: A tool linter reports 0 warnings on your new tool set. What does that tell you?
+    options:
+      - The agent will use the tools correctly
+      - You can skip the tool eval
+      - The common definition problems are gone; only running the agent on real tasks shows whether the tools work
+      - The tools are safe to expose to customers
+    answer: 2
+    explanation: Linters are heuristics. The tool eval, counting completed tasks, errors, and wrong-tool calls, is the real measurement.

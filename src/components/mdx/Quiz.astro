@@ -1,0 +1,23 @@
+---
+/**
+ * Lesson quiz. Questions live in src/content/quizzes/<lesson-id>.yaml (validated by Zod),
+ * so <Quiz /> needs no props on the lesson page. A missing quiz file fails the build.
+ */
+import { getEntry } from 'astro:content';
+
+import QuizIsland from '~/components/islands/Quiz';
+
+interface Props {
+  /** Defaults to the current page's ID. */
+  id?: string;
+  title?: string;
+}
+
+const { id = Astro.locals.starlightRoute.id, title } = Astro.props;
+const quiz = await getEntry('quizzes', id);
+if (!quiz) {
+  throw new Error(`<Quiz> on "${id}": add src/content/quizzes/${id}.yaml.`);
+}
+---
+
+<QuizIsland client:idle quizId={id} questions={quiz.data.questions} title={title} />

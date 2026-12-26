@@ -1,0 +1,33 @@
+questions:
+  - prompt: Where should the rule "refunds over £150 need a team lead" live?
+    options:
+      - In the system prompt, so the model knows it
+      - In the tool description only
+      - In a tested function that the approval callback calls, and in the prompt so the model can explain it
+      - In the reviewer's head
+    answer: 2
+    explanation: Code gives the same answer every time and can be tested at the boundaries. The prompt lets the model set expectations with the customer.
+  - prompt: A refund needs a team lead, who isn't online. What should the agent do?
+    options:
+      - Queue it with a ticket, deny the call with a message saying what to tell the customer, and carry on
+      - Wait in the conversation until the team lead approves
+      - Approve it, since the customer is waiting
+      - Retry the call every minute
+    answer: 0
+    explanation: Blocking the conversation on someone who isn't there helps nobody. A queue with a ticket keeps the decision with the right person.
+  - prompt: You list refunds_issue in allowed_tools and also gate it in can_use_tool. What happens?
+    options:
+      - can_use_tool runs first and decides
+      - The SDK raises an error at startup
+      - Both run, and either can deny
+      - The call is approved by the allow rule before the callback runs; the SDK warns that the callback is shadowed
+    answer: 3
+    explanation: Allow rules come before can_use_tool. Leave gated tools out of allowed_tools.
+  - prompt: Reviewers approve 98% of refunds, with a median decision time of 2 seconds. What does it suggest?
+    options:
+      - The agent is nearly perfect
+      - Reviewers may not be reading; send them fewer routine cases, show better context, and sample fast approvals
+      - Remove the approval step entirely
+      - Ask reviewers to type y instead of the amount, to save time
+    answer: 1
+    explanation: Decisions faster than anyone can read, with almost no refusals, are signs of rubber-stamping. Fix the volume and the design, and check a sample.

@@ -1,0 +1,33 @@
+questions:
+  - prompt: Every code change makes your Docker build reinstall all dependencies. What's the usual fix?
+    options:
+      - Use a bigger base image
+      - Copy the lockfile and install dependencies before copying the rest of the code
+      - Add --no-cache to the build
+      - Install dependencies at container start instead
+    answer: 1
+    explanation: Docker reuses a layer until an input changes. If dependencies install from the lockfile alone, code changes only invalidate the layers after COPY . .
+  - prompt: Your API in Compose must not start until Postgres can accept connections. What should you use?
+    options:
+      - depends_on with the plain service name
+      - A sleep 10 at the start of the API command
+      - depends_on with condition service_healthy, and a healthcheck on the database
+      - links between the two services
+    answer: 2
+    explanation: A plain depends_on only waits for the container to start. With a healthcheck and service_healthy, Compose waits until the check passes.
+  - prompt: A teammate passes an API token with --build-arg so a RUN step can use it. What's wrong?
+    options:
+      - Nothing, build arguments are discarded after the build
+      - The token is recorded in the image history, where anyone who can pull the image can read it
+      - Build arguments can't contain special characters
+      - It only works with docker compose
+    answer: 1
+    explanation: docker history shows build arguments used by RUN steps. Use a secret mount, which exposes the value to one step without storing it in a layer.
+  - prompt: Why use the exec form, CMD ["uvicorn", "app:app"], instead of CMD uvicorn app:app?
+    options:
+      - It makes the image smaller
+      - It runs the process directly, so it receives SIGTERM and can shut down cleanly
+      - It's required for multi-stage builds
+      - The shell form doesn't support arguments
+    answer: 1
+    explanation: The shell form runs the command as a child of /bin/sh, which doesn't forward the stop signal. The container is killed after the grace period instead of shutting down cleanly.

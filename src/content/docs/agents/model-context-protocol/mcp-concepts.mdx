@@ -1,0 +1,276 @@
+---
+title: MCP concepts
+description: What the Model Context Protocol standardizes, how hosts, clients, and servers fit together, what tools, resources, and prompts are for, and when building a server is worth it.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 35
+prerequisites:
+  - agents/agent-fundamentals/tool-design
+objectives:
+  - Explain what MCP standardizes
+  - Describe servers, clients, tools, resources, and prompts
+  - Know when to build an MCP server
+tags: [agents, mcp]
+lastUpdated: 2026-12-26
+lastVerified: 2026-12-26
+sources:
+  - label: MCP specification, latest (modelcontextprotocol.io)
+    url: https://modelcontextprotocol.io/specification/latest
+  - label: MCP specification changelog (modelcontextprotocol.io)
+    url: https://modelcontextprotocol.io/specification/latest/changelog
+  - label: Transports (MCP specification)
+    url: https://modelcontextprotocol.io/specification/latest/basic/transports
+  - label: MCP Python SDK (GitHub)
+    url: https://github.com/modelcontextprotocol/python-sdk
+  - label: MCP TypeScript SDK (GitHub)
+    url: https://github.com/modelcontextprotocol/typescript-sdk
+sidebar:
+  order: 1
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz, Term } from '~/components/mdx';
+
+Every agent in this track so far had its tools defined in its own code. That's fine for
+one agent. It stops being fine when a customer has five AI applications, Claude Code,
+an internal chat assistant, and two agents, that all need their ticketing system: five
+copies of the same integration, each with its own bugs. The
+<Term id="mcp">Model Context Protocol</Term> (MCP) is the standard that lets you write
+the integration once, as a server, and connect it to any application that speaks the
+protocol.
+
+## The integration problem MCP solves
+
+Without a standard, every application integrates every system itself: N applications
+times M systems. MCP turns that into N plus M. Each system gets one MCP server, each
+application gets an MCP client, and any client can use any server.
+
+What MCP standardizes:
+
+- **How capabilities are described**: a tool's name, description, and input schema; a
+  resource's URI; a prompt's arguments.
+- **How they're called**: JSON-RPC messages for listing and calling them.
+- **How messages travel**: over standard input and output for a local server, or HTTP
+  for a remote one.
+- **How remote servers are secured**: an OAuth 2.1 profile for authorization, covered in
+  [Connecting MCP clients](/agents/model-context-protocol/connecting-mcp-clients/).
+
+What it doesn't standardize: what your tools do, how good their descriptions are, or
+whether they're safe to expose. The design rules from [Tool design](/agents/agent-fundamentals/tool-design/)
+apply unchanged.
+
+## Hosts, clients, and servers
+
+- **The host** is the application the person uses: Claude Code, a desktop assistant, or
+  your own agent built on the Agent SDK.
+- **A client** lives inside the host and holds one connection to one server. A host
+  with three servers has three clients.
+- **A server** exposes capabilities from one system: the ticketing system, a database,
+  a file share. It can run on the user's machine or as a remote service.
+
+The host decides what reaches the model. A server offers tools; the host chooses which
+ones the model sees and which calls need approval. That's where the permission rules
+from [Guardrails and permissions](/agents/claude-agent-sdk/guardrails-and-permissions/)
+apply.
+
+## Tools, resources, and prompts
+
+A server can offer three kinds of capability, which differ in who decides to use them:
+
+| Capability | Controlled by | What it is | Example |
+| --- | --- | --- | --- |
+| Tools | The model | Functions the model can call, with an input schema | `tickets_search`, `stock_check` |
+| Resources | The application | Data identified by a URI, which the host can read and add to the context | `policy://returns`, `ticket://T-1042` |
+| Prompts | The user | Templates the user chooses, such as a slash command | `summarize_ticket` |
+
+Clients can offer features to servers too. The one in current use is **elicitation**:
+a server asks the user for input mid-task, through the host, such as a missing
+account ID. The latest specification, 2026-07-28, deprecates sampling (a server
+asking the host's model for a completion) and roots (the host telling a server which
+folders it may use).
+
+The smallest useful server has one of each. It uses the Python SDK, `mcp` 2.4.1, which
+is in [fde-agents.zip](/downloads/fde-agents.zip) (in a new project, `uv add mcp`):
+
+```python title="mcp-concepts/hello_server.py"
+"""The smallest useful MCP server: one tool, one resource, one prompt.
+
+Run it to see what a client sees: python hello_server.py
+"""
+
+import anyio
+from mcp import Client
+from mcp.server import MCPServer
+from mcp.types import TextContent
+
+mcp = MCPServer("example-homeware")
+
+
+@mcp.tool()
+def stock_check(sku: str) -> str:
+    """How many of a product are in stock, by SKU (like KT-200)."""
+    return f"{sku}: 14 in stock at the Leeds warehouse"
+
+
+@mcp.resource("policy://returns")
+def returns_policy() -> str:
+    """The returns policy customers see."""
+    return "Most items can be returned within 30 days of delivery."
+
+
+@mcp.prompt()
+def summarize_ticket(ticket_text: str) -> str:
+    """Summarize a support ticket for a handover."""
+    return f"Summarize this ticket in three bullet points:\n\n{ticket_text}"
+
+
+async def main() -> None:
+    async with Client(mcp) as client:  # an in-memory connection: no process, no network
+        tools = await client.list_tools()
+        resources = await client.list_resources()
+        prompts = await client.list_prompts()
+        print("tools:    ", [t.name for t in tools.tools])
+        print("resources:", [str(r.uri) for r in resources.resources])
+        print("prompts:  ", [p.name for p in prompts.prompts])
+        print("schema:   ", tools.tools[0].input_schema)
+        result = await client.call_tool("stock_check", {"sku": "KT-200"})
+        block = result.content[0]
+        print("result:   ", block.text if isinstance(block, TextContent) else block)
+
+
+if __name__ == "__main__":
+    anyio.run(main)
+```
+
+- **The function is the definition.** `@mcp.tool()` takes the name from the function,
+  the description from its docstring, and the input schema from its type hints.
+- **Resources have URIs.** `policy://returns` is any scheme you choose; templates like
+  `ticket://{ticket_id}` come in the next lesson.
+- **`Client(mcp)` connects in memory.** No process and no network: the quickest way to
+  see what a client will see, and to test a server.
+
+```sh
+cd mcp-concepts
+uv run hello_server.py
+```
+
+It printed:
+
+```txt
+tools:     ['stock_check']
+resources: ['policy://returns']
+prompts:   ['summarize_ticket']
+schema:    {'type': 'object', 'properties': {'sku': {'type': 'string'}}, 'required': ['sku']}
+result:    KT-200: 14 in stock at the Leeds warehouse
+```
+
+The schema line is worth reading every time you write a server. It's what the model
+gets, and here it shows a gap: `sku` has no description, so the model knows its type
+but not its format. The docstring's "like KT-200" helps, but a parameter description
+is better. The next lesson fixes that.
+
+## Transports
+
+| Transport | How it works | Use for |
+| --- | --- | --- |
+| stdio | The host starts the server as a subprocess and talks over standard input and output | Local servers: tools on the user's machine, development |
+| Streamable HTTP | The server is a web service; clients send requests over HTTP | Remote servers shared by many users, and anything a hosted application connects to |
+
+The older HTTP with server-sent events transport is deprecated; use Streamable HTTP for
+new servers. The 2026-07-28 revision also made the protocol stateless: there's no
+initialization handshake or session ID to keep, which makes remote servers easier to
+run behind a load balancer. The SDKs handle the details.
+
+## When to build an MCP server
+
+Build one when:
+
+- **Several hosts need the same system.** The customer's ticketing system used from
+  Claude Code, their support assistant, and an agent.
+- **Someone else's host should use your system.** A vendor shipping an MCP server lets
+  every customer's assistant use their product.
+- **The integration has its own owner.** The team that owns the system can own the
+  server, its permissions, and its tests.
+
+Don't, when one application needs a few tools. Defining them in that application, as in
+[The agent loop](/agents/agent-fundamentals/the-agent-loop/), is less code and one less
+process to run. Moving them into a server later is straightforward.
+
+## Measuring what you expose
+
+The client's view is the thing to check, because it's exactly what the model gets:
+
+- **List every tool, resource, and prompt** with a client, as `hello_server.py` does,
+  and review the names, descriptions, and schemas as the model would see them.
+- **Count the tools.** Every tool from every connected server is in the model's context
+  on every call. Five servers with 20 tools each is 100 definitions to choose from.
+- **Lint them** with the checks from [Tool design](/agents/agent-fundamentals/tool-design/):
+  parameter descriptions, enums, and whether writes say they can't be undone.
+
+<Callout type="in-the-field">
+  In discovery, ask which applications need each system, now and within a year. One
+  application and one system is a tool definition. Three applications sharing a CRM is
+  an MCP server, and probably one the customer's own team should own after you leave.
+</Callout>
+
+<Callout type="interview-angle">
+  Asked what MCP is, say it standardizes how AI applications connect to tools and data,
+  turning N times M integrations into N plus M. Name the parts, host, client, server,
+  and the three capabilities by who controls them: tools by the model, resources by the
+  application, prompts by the user. Mention stdio for local and Streamable HTTP for
+  remote.
+</Callout>
+
+<Exercise title="Map a customer system to MCP" minutes={25}>
+  CarryCo, a fictional delivery company, wants its customer service assistant, its
+  operations team's Claude Code setup, and a nightly reporting agent to use its
+  parcel-tracking system. The system can look up a parcel, list a customer's parcels,
+  reschedule a delivery, and produce the daily exceptions report. It also has a
+  handbook of delivery policies.
+
+  1. Decide whether to build an MCP server, and why.
+  2. Map each capability to a tool, a resource, or a prompt, and name it.
+  3. Choose the transport, and say who can call the write tool.
+
+  <div slot="hint">
+    Sort by who decides to use each one: the model during a conversation, the
+    application to add context, or the user choosing a template.
+  </div>
+
+  <div slot="solution">
+
+  **Build a server**: three hosts need the same system, and CarryCo's tracking team can
+  own it.
+
+  | Capability | Kind | Name |
+  | --- | --- | --- |
+  | Look up a parcel | Tool, read-only | `parcels_get` |
+  | List a customer's parcels | Tool, read-only, scoped to the signed-in customer | `parcels_list_for_customer` |
+  | Reschedule a delivery | Tool that writes; can't be undone once the van leaves | `deliveries_reschedule` |
+  | The delivery policies handbook | Resource | `policy://delivery` |
+  | Each parcel's record | Resource template | `parcel://{tracking_number}` |
+  | The daily exceptions report | Prompt, for the operations team | `exceptions_report` |
+
+  **Transport**: Streamable HTTP, because the assistant and the nightly agent run on
+  servers, not on someone's laptop, and all three hosts share one deployment. Remote
+  means authorization, covered in the next two lessons: each host gets a token scoped
+  to what it needs. The reporting agent only reads, so its token shouldn't allow
+  `deliveries_reschedule` at all. The customer service assistant can call it, behind an
+  approval step for reschedules the customer hasn't confirmed.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- MCP standardizes how AI applications connect to tools and data, so one server works
+  with any host.
+- The host runs one client per server and decides what reaches the model.
+- Tools are model-controlled, resources application-controlled, prompts
+  user-controlled. Elicitation lets a server ask the user for input.
+- Use stdio for local servers and Streamable HTTP for remote ones; the old SSE
+  transport is deprecated.
+- Build a server when several hosts need a system; define tools in the application when
+  only one does.
+</KeyTakeaways>

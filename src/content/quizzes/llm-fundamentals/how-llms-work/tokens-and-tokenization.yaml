@@ -1,0 +1,33 @@
+questions:
+  - prompt: You need the token count of a prompt for Claude Opus 5.6. What's the reliable way to get it?
+    options:
+      - Divide the character count by four
+      - Use OpenAI's tiktoken library
+      - Call the token counting endpoint with the same model and messages
+      - Count the words and add 10%
+    answer: 2
+    explanation: Tokenizers are model-specific. The token counting endpoint uses the real tokenizer for the model you name, and other vendors' tokenizers undercount Claude tokens.
+  - prompt: Which of these usually costs the most tokens per character?
+    options:
+      - An English email
+      - A JSON export with many records and repeated keys
+      - A paragraph from a novel
+      - An English news article
+    answer: 1
+    explanation: Symbols, quotes, and keys repeated on every record make structured data token-dense. English prose packs the most characters into each token.
+  - prompt: A request sends a 3,000-token prompt and gets a 500-token answer from Claude Opus 5.6, at $4 and $20 per million input and output tokens. What does it cost?
+    options:
+      - $0.014
+      - $0.022
+      - $0.070
+      - $0.220
+    answer: 1
+    explanation: 3,000 × $4 / 1M is $0.012 for input, and 500 × $20 / 1M is $0.010 for output, so $0.022 in total.
+  - prompt: Your app asks the model whether a product name is under 30 characters, and it's sometimes wrong. Why, and what should you do?
+    options:
+      - The model is too small; switch to a bigger one
+      - The model reads tokens, not characters, so check the length in code
+      - The prompt needs more examples
+      - Character limits only work in JSON mode
+    answer: 1
+    explanation: The model never sees individual characters. Exact counts and limits belong in code.

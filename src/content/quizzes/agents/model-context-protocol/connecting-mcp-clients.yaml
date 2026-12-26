@@ -1,0 +1,33 @@
+questions:
+  - prompt: You want the Claude API's MCP connector to use a server running on your laptop at localhost:8000. Why won't it work?
+    options:
+      - The connector only supports stdio
+      - Anthropic's servers make the connection, so the server must be reachable publicly over HTTPS
+      - Localhost servers need a different beta header
+      - The connector supports only resources
+    answer: 1
+    explanation: The connector calls remote servers from Anthropic's infrastructure. Use a local client, or deploy the server behind HTTPS with authorization.
+  - prompt: An HTTP MCP server receives a request with no token. What should it return?
+    options:
+      - 200 with an empty tool list
+      - 403 with no body
+      - A redirect to a login page
+      - 401 with a WWW-Authenticate header pointing to its protected resource metadata
+    answer: 3
+    explanation: The metadata (RFC 9728) tells the client which authorization server to use, so it can get a token for this server.
+  - prompt: Your MCP server calls the customer's CRM. Which token should it use for the CRM?
+    options:
+      - Its own credentials for the CRM, never the token the MCP client sent
+      - The token the MCP client sent, passed through
+      - No token; the CRM trusts the MCP server's IP address
+      - The user's password
+    answer: 0
+    explanation: Token passthrough is forbidden by the MCP authorization rules. Tokens are bound to the server they were issued for.
+  - prompt: Why does claude_with_mcp.py list ALLOWED_TOOLS explicitly instead of exposing every tool marked read_only_hint?
+    options:
+      - read_only_hint isn't part of MCP
+      - Hints make requests slower
+      - A server update could add or mislabel a tool; an explicit list means nothing new reaches Claude until someone adds it
+      - The Messages API rejects MCP tool definitions
+    answer: 2
+    explanation: Annotations are hints from the server. The client decides what the model can call.

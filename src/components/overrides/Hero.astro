@@ -1,0 +1,73 @@
+---
+/**
+ * Hero for pages with `hero` frontmatter (the landing page and the 404). Starlight's
+ * version centers everything and reserves a column for an image; this one is a single,
+ * left-aligned column on the site's type scale. Reads the same frontmatter fields.
+ *
+ * An action with `attrs: { 'data-fp-continue': '' }` turns into "Continue: <lesson>"
+ * once the reader has progress (see src/scripts/progress-dom.ts).
+ */
+import { LinkButton } from '@astrojs/starlight/components';
+
+const { data } = Astro.locals.starlightRoute.entry;
+const { title = data.title, tagline, actions = [] } = data.hero ?? {};
+---
+
+<div class="fp-hero">
+  <h1 id="_top" data-page-title set:html={title} />
+  {tagline && <p class="fp-hero__tagline" set:html={tagline} />}
+  {actions.length > 0 && (
+    <div class="fp-hero__actions">
+      {actions.map(({ attrs: { class: className, ...attrs } = {}, icon, link, text, variant }) => (
+        <LinkButton
+          href={link}
+          variant={variant}
+          icon={icon?.name}
+          class:list={[className]}
+          {...attrs}
+        >
+          <span data-fp-continue-label>{text}</span>
+          {icon?.html && <Fragment set:html={icon.html} />}
+        </LinkButton>
+      ))}
+    </div>
+  )}
+</div>
+
+<style>
+  .fp-hero {
+    display: grid;
+    gap: 1.25rem;
+    padding-block: clamp(2rem, 4vw + 1rem, 5rem) clamp(1.5rem, 2vw + 1rem, 3rem);
+  }
+  h1 {
+    max-width: 16ch;
+    margin: 0;
+    color: var(--fp-text-strong);
+    font-size: clamp(2.375rem, 4.5vw + 1rem, 4rem);
+    font-weight: 700;
+    line-height: 1.05;
+    letter-spacing: -0.035em;
+    text-wrap: balance;
+  }
+  .fp-hero__tagline {
+    max-width: 56ch;
+    margin: 0;
+    color: var(--fp-text-muted);
+    font-size: clamp(var(--fp-text-base), 0.6vw + 0.9rem, var(--fp-text-xl));
+    line-height: 1.6;
+    text-wrap: pretty;
+  }
+  .fp-hero__actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    margin-top: 0.5rem;
+  }
+  .fp-hero__actions :global(.sl-link-button) {
+    margin: 0;
+    padding: 0.75rem 1.125rem;
+    font-size: var(--fp-text-base);
+    line-height: 1.2;
+  }
+</style>

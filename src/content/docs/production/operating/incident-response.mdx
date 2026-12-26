@@ -1,0 +1,450 @@
+---
+title: Incident response
+description: Detect, triage, and learn from incidents in an AI service. Burn-rate alerts on an error budget, a synthetic quality probe for failures that return 200, a runbook, customer communication, and a blameless postmortem.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 50
+prerequisites:
+  - production/operating/observability-and-tracing
+  - production/operating/caching-and-fallbacks
+objectives:
+  - Detect incidents from metrics and user reports
+  - Triage and communicate during an incident
+  - Run a blameless postmortem
+tags: [production, incidents, slo, alerting, postmortems, runbooks]
+lastUpdated: 2026-12-26
+lastVerified: 2026-12-26
+sources:
+  - label: Alerting on SLOs (Google SRE workbook, chapter 5)
+    url: https://sre.google/workbook/alerting-on-slos/
+  - label: Incident response (Google SRE workbook)
+    url: https://sre.google/workbook/incident-response/
+  - label: Postmortem culture (Google SRE book)
+    url: https://sre.google/sre-book/postmortem-culture/
+  - label: Errors and request IDs (Claude docs)
+    url: https://platform.claude.com/docs/en/api/errors
+  - label: Claude status page
+    url: https://status.claude.com
+sidebar:
+  order: 4
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz, Term } from '~/components/mdx';
+
+An AI service fails in two ways. The loud way is errors: overloaded models, rate
+limits, timeouts. Dashboards see those. The quiet way is a worse answer delivered with
+a 200 status: a prompt change that drops a policy, a retrieval index that went stale,
+a model that refuses more often. No error-rate alert ever fires for those, and the
+first report comes from a customer. This lesson builds alerts for both, a runbook for
+the first hour, and a postmortem template that turns each incident into a test.
+
+## Detect from metrics
+
+### Availability: alert on the error budget
+
+Set a service level objective (SLO): 99.5% of requests succeed over 30 days. The other
+0.5% is the error budget. Alerting on "error rate above 1%" pages on every short blip
+and misses a slow leak. The Google SRE workbook's approach is to alert on how fast the
+budget is being spent, the **burn rate**, over two windows at once:
+
+| Page when | Burn rate | Long window | Short window | Budget used if it continues |
+| --- | --- | --- | --- | --- |
+| Fast burn | 14.4x | 1 hour | 5 minutes | 2% in an hour |
+| Slow burn | 6x | 6 hours | 30 minutes | 5% in 6 hours |
+
+The long window says the problem is big enough to matter; the short window says it's
+still happening, so the alert clears soon after the fix. A burn rate of 14.4x on a
+0.5% budget means 7.2% of requests failing.
+
+### Quality: a synthetic probe
+
+Errors can't see a worse answer, so run a probe: 20 fixed cases from the eval set,
+sent to production every 10 minutes and graded by code, like the regression suite in
+[Regression testing in CI](/evals/eval-operations/regression-testing-in-ci/). Page when
+its pass rate over the last three runs falls below 90%. The probe costs 20 requests
+every 10 minutes, a few thousand a day, and it's the only alert that catches a quiet
+failure before customers do.
+
+<Callout type="note" title="Simulated data">
+`simulate_metrics.py` writes six hours of simulated per-minute metrics, with a fixed
+seed: requests, errors, p95 latency, refusals, and probe results. No API calls. Three
+things happen: the model is overloaded from 02:10 to 02:40, a prompt change ships at
+04:00 that makes answers worse without any errors, and refusals spike from 05:00 to
+05:30.
+</Callout>
+
+```python title="incident-response/detect.py"
+"""Replay per-minute metrics and print the alerts that would have fired, and when.
+
+  uv run detect.py metrics.csv
+Availability uses error-budget burn rates over two windows (Google SRE workbook, ch. 5):
+page when the budget burns 14.4x too fast over 1 hour and 5 minutes, or 6x over 6 hours
+and 30 minutes. Quality uses the synthetic probe, because errors can't see a worse answer.
+"""
+
+import csv
+import sys
+
+SLO = 0.995  # 99.5% of requests succeed over 30 days
+BUDGET = 1 - SLO
+RULES = [(60, 5, 14.4), (360, 30, 6.0)]  # (long window, short window, burn rate), minutes
+SLOW_MS, SLOW_MINUTES = 6000, 5
+PROBE_TARGET, PROBE_RUNS = 0.90, 3  # pass rate over the last 3 probe runs (30 minutes)
+
+
+def total(rows: list[dict], column: str) -> int:
+    return sum(int(r[column]) for r in rows)
+
+
+def burn(rows: list[dict], minutes: int) -> float:
+    """How many times faster than the SLO allows the last `minutes` spent the error budget."""
+    window = rows[-minutes:]
+    return total(window, "errors") / max(1, total(window, "requests")) / BUDGET
+
+
+def availability(rows: list[dict]) -> str | None:
+    for long, short, rate in RULES:
+        if burn(rows, long) > rate and burn(rows, short) > rate:
+            return (
+                f"PAGE   availability: budget burning {burn(rows, long):.1f}x over {long} min "
+                f"and {burn(rows, short):.1f}x over {short} min (threshold {rate}x)"
+            )
+    return None
+
+
+def latency(rows: list[dict]) -> str | None:
+    recent = rows[-SLOW_MINUTES:]
+    if len(recent) == SLOW_MINUTES and all(int(r["p95_ms"]) > SLOW_MS for r in recent):
+        return f"WARN   latency: p95 over {SLOW_MS} ms for {SLOW_MINUTES} min"
+    return None
+
+
+def quality(rows: list[dict]) -> str | None:
+    probes = [r for r in rows if int(r["probe_total"])][-PROBE_RUNS:]
+    if len(probes) < PROBE_RUNS:
+        return None
+    rate = total(probes, "probe_pass") / total(probes, "probe_total")
+    if rate < PROBE_TARGET:
+        return f"PAGE   quality: probe passed {rate:.0%} over 30 min (target {PROBE_TARGET:.0%})"
+    return None
+
+
+CHECKS = [availability, latency, quality]
+
+
+def main() -> None:
+    with open(sys.argv[1], encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    firing: dict[str, bool] = {}
+    for i, row in enumerate(rows):
+        for check in CHECKS:
+            alert = check(rows[: i + 1])  # only what was known at that minute
+            if alert and not firing.get(check.__name__):
+                print(f"{row['time']}  {alert}")
+            elif not alert and firing.get(check.__name__):
+                print(f"{row['time']}  clear  {check.__name__}")
+            firing[check.__name__] = alert is not None
+
+    month = total(rows, "requests") / len(rows) * 60 * 24 * 30  # requests in 30 days
+    used = total(rows, "errors") / (month * BUDGET)
+    print(f"\nthese {len(rows)} minutes used {used:.0%} of the 30-day error budget")
+
+
+if __name__ == "__main__":
+    main()
+```
+
+```sh
+uv run simulate_metrics.py
+uv run detect.py metrics.csv
+```
+
+```txt wrap=false
+02:14  WARN   latency: p95 over 6000 ms for 5 min
+02:27  PAGE   availability: budget burning 14.7x over 60 min and 49.9x over 5 min (threshold 14.4x)
+02:40  clear  latency
+03:07  clear  availability
+04:10  PAGE   quality: probe passed 82% over 30 min (target 90%)
+
+these 360 minutes used 4% of the 30-day error budget
+```
+
+- **02:14, latency first.** Retries on overloaded errors slow answers down before
+  they fail, so the latency warning comes 13 minutes before the page. It's a warning,
+  not a page: slow is bad, but customers still get answers.
+- **02:27, the page.** Seventeen minutes after the overload started, the hour's
+  burn rate crossed 14.4x. That delay is the price of not paging on every blip. The
+  alert clears at 03:07, 27 minutes after the overload ended, as the 60-minute window
+  empties.
+- **04:10, the quiet failure.** The prompt change produced no errors at all. Only the
+  probe saw it, 10 minutes after the deploy.
+- **05:00, nothing.** The refusal spike didn't fire anything, because no check looks
+  at refusals. That's the exercise.
+
+### Detect from user reports
+
+Customer reports are the other detector, and for quality they're often the first.
+Make them easy to route: a thumbs-down that records the trace ID, a support macro
+that tags "assistant gave a wrong answer", and a rule that three such reports within
+an hour page whoever's on call. A report with a trace ID can be investigated in
+minutes; "the bot was wrong yesterday" can't.
+
+## Triage and mitigate
+
+The runbook is what the on-call engineer opens at 02:27. It's short, specific to this
+service, and orders the mitigations from least to most risky:
+
+```md title="incident-response/runbook.md"
+# Runbook: support assistant
+
+Owner: support-ai team. Review this runbook after every incident and at least once a quarter.
+
+## 1. First five minutes
+
+- Acknowledge the alert, so nobody else starts on it at the same time.
+- Open an incident channel and say who is leading. One person leads, and everyone else
+  reports to them.
+- Write down the start time and the alert that fired. Keep a timeline as you go, because
+  the postmortem is built from it.
+
+## 2. Find where it's failing
+
+| What you see in the logs | Usually means | First move |
+| --- | --- | --- |
+| 529 `overloaded_error`, 500 `api_error` | Trouble at the model provider | Check status.claude.com, then step 3 |
+| 429 `rate_limit_error` | Your traffic hit a limit | Find the caller: a feature, a tenant, a loop |
+| 400 `invalid_request_error` | Your request changed | Look for a deploy or flag change in the last 24 h |
+| 401 or 403 | A key expired, was revoked, or lost a permission | Check the secret store and key settings |
+| No errors, worse answers | A prompt, model, or data change | Compare probe failures with the last good version |
+| Timeouts, slow p95 | Retries piling up, or a slow tool | Look at the trace for a slow request |
+
+Then answer three questions:
+
+- Did anything ship in the last 24 hours, such as code, a prompt, a flag, or a retrieval index?
+- Is it every customer, or one tenant, feature, or region?
+- Where are the request IDs (`request-id` header) of a few failing calls? Support needs them.
+
+## 3. Mitigate, least risky step first
+
+1. Turn the newest flag off, or set its rollout percent to 0.
+2. Roll back the prompt version. Prompts are versioned, so this is a config change.
+3. Send traffic to the fallback model, and open the circuit breaker by hand.
+4. Turn on the holding reply for the affected feature, so customers get a clear message.
+5. Shed load: pause batch jobs and digests, and lower worker concurrency.
+6. Contact Anthropic support with the request IDs, the times (UTC), and the model.
+
+Fix the cause after customers are safe. Don't debug a prompt while it's still live at 100%.
+
+## 4. Quality incidents
+
+Quality incidents have no errors, and the first sign is the probe or customer feedback.
+
+- Roll back first, then investigate. Rolling back a prompt is cheap and you can undo it.
+- Take about 20 conversations from the incident window and compare them with the same
+  questions answered by the last good version.
+- Check what the model was given: the prompt version, the model ID, retrieved documents,
+  and tool results. A changed data source looks exactly like a worse prompt.
+
+## 5. Communicate
+
+- Post an internal update every 30 minutes, even when there's nothing new.
+- Customer-facing note: "Since 02:10 UTC, some answers from the support assistant have
+  failed or been slow. We've switched to a backup and are monitoring. Next update by 03:30 UTC."
+- In customer messages, say what customers see and what you're doing. Don't guess at
+  causes or blame a supplier; the postmortem settles the cause.
+
+## 6. Close
+
+- Watch the metrics for 30 minutes at normal levels before you call it resolved.
+- Schedule the postmortem within five working days, using `postmortem_template.md`.
+```
+
+The parts specific to AI services:
+
+- **The error type tells you whose problem it is.** A 529 `overloaded_error` is
+  capacity at the provider; check [status.claude.com](https://status.claude.com) and
+  rely on the fallbacks from
+  [Caching and fallbacks](/production/operating/caching-and-fallbacks/). A 429 is
+  usually your own traffic. A new 400 after a deploy is your request.
+- **Ask what changed in the last 24 hours, including things that aren't code:** a
+  prompt version, a flag, a model ID, a retrieval index. A changed data source looks
+  exactly like a worse prompt.
+- **Roll back before you debug.** Prompt versions and flags make rollback a config
+  change, from [Feature flags and rollouts](/production/shipping/feature-flags-and-rollouts/).
+  Debugging a prompt that's live at 100% means customers keep getting the bad answers
+  while you work.
+- **Keep request IDs.** Every API response has a `request-id` header, and error
+  bodies carry it as `request_id`. Support can't look into a failure without them, so
+  log them, as the usage logger in [Cost monitoring](/production/operating/cost-monitoring/) does.
+
+### Communicate
+
+One person leads the incident; everyone else reports to them. Post an internal update
+every 30 minutes, even when nothing has changed, because silence makes people start
+their own investigations. A customer-facing update says what customers see, what
+you've done, and when the next update comes, and nothing you aren't sure of:
+
+```txt
+Since 02:10 UTC, some answers from the support assistant have failed or been slow.
+We've switched to a backup and are monitoring. Next update by 03:30 UTC.
+```
+
+<Callout type="in-the-field" title="The customer's incident process comes first">
+In a customer deployment, their incident process owns the incident. Agree before
+launch who you page on their side, which channel you join, what severity a degraded
+assistant is, and who writes to their end users. Your runbook then becomes the
+technical appendix to theirs.
+</Callout>
+
+## Run a blameless postmortem
+
+A postmortem is written within a week, for any incident that paged or that customers
+noticed. Blameless means it describes what the system and the process allowed, not who
+made a mistake. "The engineer shipped a bad prompt" fixes nothing; "a prompt change
+could reach 100% of traffic without an eval run" points at the fix.
+
+```md title="incident-response/postmortem_template.md"
+# Postmortem: [title]
+
+Blameless: describe what the system and the process allowed, not who made a mistake.
+
+## Summary
+
+Two or three sentences covering what broke, for whom, for how long, and how it was fixed.
+
+## Impact
+
+- Customers and tenants affected:
+- Requests failed or degraded:
+- Duration (first impact to resolved):
+- Error budget used:
+- Cost of the incident, if it changed spend:
+
+## Timeline (UTC)
+
+| Time | What happened |
+| --- | --- |
+| | First impact |
+| | Alert fired (which one) |
+| | Acknowledged |
+| | Mitigated (what you did) |
+| | Resolved |
+
+The time from first impact to the alert is the detection gap. Give its own action item if
+the gap was longer than 10 minutes.
+
+## What the model saw
+
+- Model ID and platform:
+- Prompt version, before and after:
+- Retrieved data, tools, and their results, if they changed:
+- Example request IDs:
+
+## Cause and contributing factors
+
+The trigger, and the conditions that let it reach customers. Examples are a missing eval
+case, a flag without a kill switch, or an alert on errors only.
+
+## What went well, what didn't
+
+## Action items
+
+| Action | Owner | Due |
+| --- | --- | --- |
+| Add the failing cases to the eval regression set | | |
+| | | |
+
+Check that every action item has an owner and a due date, or it won't get done.
+```
+
+Two sections are specific to AI services:
+
+- **What the model saw**: the model ID, the prompt version before and after, the
+  retrieved data and tool results, and example request IDs. Without it, nobody can
+  reproduce the incident a week later.
+- **The eval action item.** Every quality incident ends with its failing cases in the
+  regression suite, so the same failure is caught in CI next time. That's how the eval
+  set grows from real failures.
+
+For the 04:00 prompt change, the timeline would show a 10-minute detection gap, from
+the deploy at 04:00 to the page at 04:10. The contributing factor isn't the prompt
+edit. It's that the change went to 100% at once, without a canary.
+
+<Callout type="interview-angle">
+  For "tell me about an incident you handled", use the postmortem structure: impact in
+  numbers, the timeline with the detection gap, how you mitigated before you fixed,
+  the contributing factors rather than a person, and the action items that changed
+  the system, such as a new alert, an eval case, or a rollout rule.
+</Callout>
+
+<Exercise title="Run a tabletop incident: the refusal spike" minutes={30}>
+A tabletop is a rehearsal: the team walks through a simulated incident with the real
+runbook. Use the simulated metrics.
+
+1. From 05:00 to 05:30, one customer's staff paste security logs into chats, and the
+   assistant declines many of them. Nothing alerts. Add a `refusals` check to
+   `detect.py` that warns when more than 2% of requests over 30 minutes were refusals
+   (the usual rate is 0.3%), and run it.
+2. Walk through the runbook for this alert. Which row of the triage table applies,
+   what's the first mitigation, and what goes in the customer update?
+
+  <div slot="hint">
+  Follow the pattern of `latency`: take the last 30 rows, divide the summed `refusals`
+  by the summed `requests`, and return a message when the rate is over 0.02. Add the
+  function to `CHECKS`.
+  </div>
+
+  <div slot="solution">
+
+  ```python title="detect.py (the new check)"
+  def refusals(rows: list[dict]) -> str | None:
+      recent = rows[-30:]
+      rate = total(recent, "refusals") / max(1, total(recent, "requests"))
+      if len(recent) == 30 and rate > 0.02:
+          return f"WARN   refusals: {rate:.1%} of requests over 30 min (usual 0.3%)"
+      return None
+  ```
+
+  With `CHECKS = [availability, latency, quality, refusals]`:
+
+  ```txt wrap=false
+  02:14  WARN   latency: p95 over 6000 ms for 5 min
+  02:27  PAGE   availability: budget burning 14.7x over 60 min and 49.9x over 5 min (threshold 14.4x)
+  02:40  clear  latency
+  03:07  clear  availability
+  04:10  PAGE   quality: probe passed 82% over 30 min (target 90%)
+  05:08  WARN   refusals: 2.1% of requests over 30 min (usual 0.3%)
+  05:49  clear  refusals
+
+  these 360 minutes used 4% of the 30-day error budget
+  ```
+
+  The warning fires at 05:08 and clears at 05:49. **Triage:** it's the "no errors,
+  worse answers" row, but nothing shipped, so the next question is "every customer, or
+  one tenant?" Group refusals by tenant in the traces, and one customer stands out.
+  **Mitigation:** none of the rollbacks apply. Read a few of the declined requests: if
+  they're legitimate work (staff asking for help with their own logs), that customer
+  needs a different flow, such as a dedicated tool or a system prompt for that use; if
+  they aren't, the refusals are working as intended. **Customer update:** this one
+  goes to the one customer's contact, not to everyone: what their staff saw, that
+  it's specific to pasted logs, and what you'll change. Add a few of the requests to
+  the eval set as refusal cases, labelled with the answer you want.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Alert on error-budget burn rate over a long and a short window, not on raw error
+  rates: big enough to matter, and still happening.
+- Errors can't see worse answers. A synthetic probe of fixed eval cases against
+  production catches quality failures, and user reports with trace IDs back it up.
+- In triage, ask what changed, including prompts, flags, models, and data, and roll
+  back before you debug.
+- One person leads, updates go out on a schedule, and customer messages say only
+  what you know.
+- Postmortems are blameless, record what the model saw, and end with eval cases and
+  system changes, each with an owner.
+</KeyTakeaways>

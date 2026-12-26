@@ -1,0 +1,33 @@
+questions:
+  - prompt: What is Milestone 1 mainly about?
+    options:
+      - Getting the best possible hit@5
+      - Adding reranking and contextual chunks
+      - Measuring, with an eval set of 50+ questions and a plain vector-search baseline
+      - Recording the demo
+    answer: 2
+    explanation: A baseline measured early is what makes later improvements visible. Being good comes in Milestone 2.
+  - prompt: The run declines 4 of your 6 unanswerable questions. What should you do first?
+    options:
+      - Write more unanswerable questions, because 4 of 6 has an interval of about 30% to 90% and can't tell you the real rate
+      - Lower the bar to 66%
+      - Tune the decline prompt until it gets 5 of 6
+      - Drop unanswerable questions from the eval set
+    answer: 0
+    explanation: With six questions the measurement is the problem. More questions first, then read the ones it answered.
+  - prompt: When can you trust your LLM judge's grades?
+    options:
+      - When it uses the most capable model
+      - When its explanations sound reasonable
+      - Never; grade everything by hand
+      - When it agrees with your own blind grades on at least 24 of 30 answers
+    answer: 3
+    explanation: Check the judge against a person on a sample before relying on it, and recheck on new answers after changing it.
+  - prompt: Citation precision is 83%. What does that mean?
+    options:
+      - 83% of answers have at least one citation
+      - About one in six cited passages doesn't answer the question
+      - 83% of questions retrieved the right document
+      - The judge passed 83% of answers
+    answer: 1
+    explanation: Citation precision is the share of cited passages that are among the documents that answer the question.

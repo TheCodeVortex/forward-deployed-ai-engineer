@@ -1,0 +1,33 @@
+questions:
+  - prompt: What shape should a behavioral story have?
+    options:
+      - Situation, what you did, the result, and what you learned, in about two minutes
+      - A list of your skills
+      - As long as possible, with every detail
+      - A story about the team, without your part in it
+    answer: 0
+    explanation: Put a number in the result where you can, and use real stories; polished made-up ones don't survive follow-ups.
+  - prompt: When should you read a question's strong-answer notes?
+    options:
+      - Before answering, to get it right
+      - Never
+      - After answering out loud, to check what you missed
+      - Only for technical questions
+    answer: 2
+    explanation: Answer first, then check. The notes are a summary; open the page for the details interviewers follow up on.
+  - prompt: How does the drill pick your next questions?
+    options:
+      - At random
+      - Stages you haven't practiced first, then your weakest average, at most three from one stage
+      - In the order of the wiki
+      - The questions you scored highest on
+    answer: 1
+    explanation: It keeps you on what you're worst at until the scores rise.
+  - prompt: Why practice customer skills as role-plays as well as questions?
+    options:
+      - Role-plays are faster
+      - Questions are too easy
+      - Interviewers only use role-plays
+      - Describing discovery isn't the same as doing it; role-plays test whether you can
+    answer: 3
+    explanation: Use the role-play script, or a friend, to practice the skill itself.

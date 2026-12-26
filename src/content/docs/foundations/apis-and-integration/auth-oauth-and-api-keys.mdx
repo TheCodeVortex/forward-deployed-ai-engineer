@@ -1,0 +1,400 @@
+---
+title: 'Auth: OAuth and API keys'
+description: Authenticate to customer systems with API keys, OAuth 2.0 flows, and service accounts, and store, refresh, and rotate credentials safely.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 45
+prerequisites:
+  - foundations/apis-and-integration/http-and-rest
+objectives:
+  - Choose between API keys, OAuth flows, and service accounts
+  - Explain the OAuth authorization code flow with PKCE
+  - Get and cache tokens with the client credentials flow
+  - Refresh tokens automatically and store credentials safely
+tags: [foundations, auth, oauth, security, integration]
+lastUpdated: 2026-12-25
+lastVerified: 2026-12-25
+sources:
+  - label: OAuth 2.0 (RFC 6749)
+    url: https://www.rfc-editor.org/rfc/rfc6749
+  - label: PKCE (RFC 7636)
+    url: https://www.rfc-editor.org/rfc/rfc7636
+  - label: OAuth 2.0 Security Best Current Practice (RFC 9700)
+    url: https://www.rfc-editor.org/rfc/rfc9700
+  - label: HTTPX authentication
+    url: https://www.python-httpx.org/advanced/authentication/
+sidebar:
+  order: 3
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz } from '~/components/mdx';
+
+Every integration starts with the same question: how does your code prove who it is?
+Get it wrong and you'll lose days to `401`s, or worse, ship something that works with
+far more access than it should have. This lesson covers the three ways you'll
+authenticate to customer systems, and how to keep the credentials safe.
+
+## Three kinds of credentials
+
+| | API key | OAuth: on behalf of a user | OAuth or service account: as an app |
+| --- | --- | --- | --- |
+| **Acts as** | The account that created the key | A specific user, with their permissions | Your application itself |
+| **How you get it** | Copy it from a settings page | The user signs in and approves access | Client ID and secret, or a key file, from an admin |
+| **Lifetime** | Until someone revokes it | Short-lived access token, plus a refresh token | Short-lived token, requested as needed |
+| **Use for** | Simple server-to-server calls, internal tools | Apps where each user connects their own account | Background jobs and syncs that aren't tied to one person |
+| **Example** | The Claude API, many internal APIs | "Connect your Google Drive" | A nightly CRM sync, Google Cloud service accounts |
+
+Rules of thumb:
+
+- **Prefer the narrowest credential that works.** A read-only token for one project is
+  better than an admin key, even if the admin key is quicker to get.
+- **Ask whose identity the action should carry.** If an AI assistant files a ticket
+  for a user, the audit log should say which user. That points to OAuth on behalf of
+  the user, not one shared key.
+- **Never use a person's credentials for a production system.** When that person
+  leaves the company, the integration breaks, and their password or token sits in
+  your config the whole time.
+
+## API keys
+
+An API key is a long random string sent in a header. It's simple, which is its
+strength and its weakness: anyone who has the key **is** you until it's revoked.
+
+```python
+import os
+
+import httpx
+
+client = httpx.Client(
+    base_url="https://helpdesk.example.com/api",
+    headers={"Authorization": f"Bearer {os.environ['HELPDESK_API_KEY']}"},
+    timeout=10.0,
+)
+```
+
+Load keys from the environment or a secret manager, never from code. Check which
+header the API expects: `Authorization: Bearer …`, `x-api-key: …`, or something of
+its own. The [Claude API setup lesson](/claude-api/api-essentials/setup-and-authentication/)
+uses the same pattern.
+
+## OAuth 2.0: the authorization code flow with PKCE
+
+OAuth lets a user give your app limited access to their account without giving you
+their password. The **authorization code flow** is the one you'll use for "connect
+your account" features. **PKCE** (Proof Key for Code Exchange, pronounced "pixie")
+protects it from intercepted codes, and current best practice
+([RFC 9700](https://www.rfc-editor.org/rfc/rfc9700)) says to use it for every client.
+
+```mermaid
+sequenceDiagram
+    participant U as User's browser
+    participant A as Your app
+    participant S as Auth server
+    participant R as API
+    A->>A: Create code_verifier, state
+    A->>U: Redirect to /authorize with code_challenge, state, scope
+    U->>S: User signs in and approves
+    S->>U: Redirect to your callback with code, state
+    U->>A: GET /callback?code=...&state=...
+    A->>A: Check state matches
+    A->>S: POST /token with code + code_verifier
+    S->>A: access_token, refresh_token, expires_in
+    A->>R: GET /tickets with Bearer access_token
+```
+
+The two pieces of PKCE are a random **verifier**, which your app keeps secret, and a
+**challenge** derived from it, which goes in the browser redirect:
+
+```python title="pkce.py"
+import base64
+import hashlib
+import secrets
+from urllib.parse import urlencode
+
+
+def make_pkce() -> tuple[str, str]:
+    """Return (code_verifier, code_challenge) for the S256 method."""
+    verifier = secrets.token_urlsafe(64)  # 86 characters, within the 43-128 allowed
+    digest = hashlib.sha256(verifier.encode()).digest()
+    challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
+    return verifier, challenge
+
+
+verifier, challenge = make_pkce()
+state = secrets.token_urlsafe(32)  # ties the callback to this sign-in attempt
+
+authorize_url = "https://auth.example.com/oauth/authorize?" + urlencode(
+    {
+        "response_type": "code",
+        "client_id": "support-bot",
+        "redirect_uri": "https://bot.example.com/oauth/callback",
+        "scope": "tickets:read tickets:write",
+        "state": state,
+        "code_challenge": challenge,
+        "code_challenge_method": "S256",
+    }
+)
+print(authorize_url)
+```
+
+Store `verifier` and `state` in the user's session. When the browser comes back to
+your callback:
+
+1. **Check that `state` matches** what you stored. If it doesn't, reject the request:
+   it may be a forged callback.
+2. **Exchange the code** at the token endpoint, sending the `code_verifier`. The auth
+   server hashes it and checks it against the challenge from step one. An attacker who
+   intercepted the code doesn't have the verifier, so the code is useless to them.
+
+```python
+token_response = httpx.post(
+    "https://auth.example.com/oauth/token",
+    data={
+        "grant_type": "authorization_code",
+        "code": code,  # from the callback's query string
+        "redirect_uri": "https://bot.example.com/oauth/callback",
+        "client_id": "support-bot",
+        "code_verifier": verifier,  # from the session
+    },
+    timeout=10.0,
+)
+token_response.raise_for_status()
+tokens = token_response.json()  # access_token, refresh_token, expires_in, scope
+```
+
+<Callout type="tip" title="Ask for the smallest scopes">
+  Scopes decide what the token can do. Request only what the feature needs, such as
+  `tickets:read` and not `admin`. Customers' security teams review requested scopes,
+  and a short, justified list gets approved much faster.
+</Callout>
+
+## Client credentials: server to server
+
+For background jobs, there's no user to sign in. Your app authenticates as itself
+with a **client ID and secret**, using the client credentials flow. Tokens are
+short-lived, so cache one and get a new one shortly before it expires:
+
+```python title="client_credentials.py"
+import time
+from dataclasses import dataclass
+
+import httpx
+
+
+@dataclass
+class CachedToken:
+    value: str
+    expires_at: float
+
+
+class ClientCredentials:
+    def __init__(self, token_url: str, client_id: str, client_secret: str, scope: str) -> None:
+        self.token_url = token_url
+        self.client_id = client_id
+        self.client_secret = client_secret
+        self.scope = scope
+        self._token: CachedToken | None = None
+
+    def token(self, http: httpx.Client) -> str:
+        # Refresh 60 seconds early, so a token never expires mid-request.
+        if self._token is None or time.time() > self._token.expires_at - 60:
+            response = http.post(
+                self.token_url,
+                data={"grant_type": "client_credentials", "scope": self.scope},
+                auth=(self.client_id, self.client_secret),  # HTTP Basic, as most servers expect
+            )
+            response.raise_for_status()
+            body = response.json()
+            self._token = CachedToken(body["access_token"], time.time() + body["expires_in"])
+        return self._token.value
+```
+
+Requesting a new token for every API call is a common mistake. It doubles your
+traffic, and many token endpoints have strict rate limits.
+
+## Refreshing tokens
+
+Access tokens from the authorization code flow expire, often within an hour. The
+**refresh token** gets a new one without asking the user again:
+
+```python
+response = httpx.post(
+    "https://auth.example.com/oauth/token",
+    data={
+        "grant_type": "refresh_token",
+        "refresh_token": stored_refresh_token,
+        "client_id": "support-bot",
+    },
+    timeout=10.0,
+)
+```
+
+Three things to get right:
+
+- **Save the new refresh token if one comes back.** Many servers **rotate** refresh
+  tokens: each refresh returns a new one and invalidates the old. If you keep using
+  the old one, the next refresh fails.
+- **Handle `invalid_grant`.** It means the refresh token was revoked or expired, for
+  example because the user disconnected your app or changed their password. Stop
+  retrying, mark the connection as broken, and ask the user to reconnect.
+- **Refresh in one place.** If ten workers notice an expired token at once and all
+  refresh with the same rotating refresh token, nine of them fail. Put refreshing
+  behind a lock, or in a single service.
+
+## Storing and rotating credentials
+
+| Credential | Store it in | Never |
+| ---------- | ----------- | ----- |
+| API keys, client secrets | A secret manager, or environment variables loaded from one | In code, in Git, in tickets, in chat |
+| Users' refresh tokens | Your database, **encrypted** with a key from a secret manager | In logs, in browser storage |
+| Access tokens | Memory, or a short-lived cache | Written to disk in plain text |
+
+Plan for rotation from the start: read credentials at startup or per request from the
+secret store, so changing one doesn't need a code deploy. When a key leaks, the steps
+are: revoke it, issue a new one, check the provider's logs for misuse, and find out how
+it leaked. [Secrets and configuration](/foundations/data-and-infrastructure/secrets-and-configuration/)
+covers secret managers.
+
+<Callout type="in-the-field">
+  Getting credentials is often the longest step of an integration. Large companies
+  route OAuth app approvals and service accounts through security review, which can
+  take weeks. Ask for access on day one, with a written list of scopes and why each is
+  needed, and work against a sandbox or recorded responses while you wait.
+</Callout>
+
+<Exercise title="An httpx client that refreshes its own token" minutes={35}>
+  Write an `httpx.Auth` class, `RefreshingAuth`, that:
+
+  - Adds `Authorization: Bearer <access_token>` to every request.
+  - Refreshes the token before sending if it expires within 60 seconds.
+  - If the API still answers `401`, refreshes once and retries the request.
+  - Saves a rotated refresh token when the server returns one.
+  - Raises `ReconnectRequired` if the refresh fails with `invalid_grant`.
+
+  Test it with an `httpx.MockTransport` that serves both the token endpoint and an API
+  endpoint, where the first access token is already expired.
+
+  <div slot="hint">
+    Subclass `httpx.Auth` and implement `auth_flow(self, request)` as a generator:
+    `response = yield request` sends the request and gives you the response, and you
+    can yield the request again after refreshing. Set `requires_response_body = True`
+    so you can read the token response.
+  </div>
+
+  <div slot="solution">
+
+  ```python title="refreshing_auth.py"
+  import time
+  from collections.abc import Generator
+
+  import httpx
+
+
+  class ReconnectRequired(Exception):
+      """The refresh token is no longer valid. The user has to connect again."""
+
+
+  class RefreshingAuth(httpx.Auth):
+      requires_response_body = True
+
+      def __init__(self, token_url: str, client_id: str, refresh_token: str) -> None:
+          self.token_url = token_url
+          self.client_id = client_id
+          self.refresh_token = refresh_token
+          self.access_token = ""
+          self.expires_at = 0.0
+
+      def _refresh_request(self) -> httpx.Request:
+          return httpx.Request(
+              "POST",
+              self.token_url,
+              data={
+                  "grant_type": "refresh_token",
+                  "refresh_token": self.refresh_token,
+                  "client_id": self.client_id,
+              },
+          )
+
+      def _store(self, response: httpx.Response) -> None:
+          if response.status_code == 400 and response.json().get("error") == "invalid_grant":
+              raise ReconnectRequired
+          response.raise_for_status()
+          body = response.json()
+          self.access_token = body["access_token"]
+          self.expires_at = time.time() + body["expires_in"]
+          self.refresh_token = body.get("refresh_token", self.refresh_token)  # rotation
+
+      def auth_flow(self, request: httpx.Request) -> Generator[httpx.Request, httpx.Response]:
+          if time.time() > self.expires_at - 60:
+              self._store((yield self._refresh_request()))
+          request.headers["Authorization"] = f"Bearer {self.access_token}"
+          response = yield request
+          if response.status_code == 401:  # revoked early, or the clocks disagree
+              self._store((yield self._refresh_request()))
+              request.headers["Authorization"] = f"Bearer {self.access_token}"
+              yield request
+
+
+  # A fake auth server and API to test against.
+  issued = {"count": 0}
+
+
+  def fake_server(request: httpx.Request) -> httpx.Response:
+      if request.url.path == "/oauth/token":
+          form = httpx.QueryParams(request.content.decode())  # the form-encoded body
+          if form["refresh_token"] == "revoked":  # noqa: S105 (a test value)
+              return httpx.Response(400, json={"error": "invalid_grant"})
+          issued["count"] += 1
+          n = issued["count"]
+          return httpx.Response(
+              200, json={"access_token": f"at-{n}", "expires_in": 3600, "refresh_token": f"rt-{n}"}
+          )
+      if request.headers.get("Authorization") == f"Bearer at-{issued['count']}":
+          return httpx.Response(200, json=[{"id": 1, "subject": "Login fails"}])
+      return httpx.Response(401)
+
+
+  if __name__ == "__main__":
+      transport = httpx.MockTransport(fake_server)
+      auth = RefreshingAuth("https://auth.example.com/oauth/token", "support-bot", "rt-0")
+      with httpx.Client(base_url="https://api.example.com", auth=auth, transport=transport) as api:
+          print(api.get("/tickets").json())  # refreshes first: no token yet
+          print(api.get("/tickets").json())  # reuses the cached token
+          print(f"tokens issued: {issued['count']}, refresh token now: {auth.refresh_token}")
+
+      revoked = RefreshingAuth("https://auth.example.com/oauth/token", "support-bot", "revoked")
+      try:
+          httpx.Client(auth=revoked, transport=transport).get("https://api.example.com/tickets")
+      except ReconnectRequired:
+          print("refresh token revoked: ask the user to reconnect")
+  ```
+
+  ```text
+  [{'id': 1, 'subject': 'Login fails'}]
+  [{'id': 1, 'subject': 'Login fails'}]
+  tokens issued: 1, refresh token now: rt-1
+  refresh token revoked: ask the user to reconnect
+  ```
+
+  Because the logic lives in an `httpx.Auth` class, the rest of the code just makes
+  requests and never thinks about tokens. In a real app, persist the rotated refresh
+  token to your encrypted store inside `_store`, before it's used again.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Pick the credential by whose identity the action should carry: API key, OAuth on
+  behalf of a user, or a service identity for your app.
+- Use the authorization code flow with PKCE and a checked `state` for user
+  connections, and request the smallest scopes that work.
+- Use client credentials for background jobs, and cache tokens until shortly before
+  they expire.
+- Save rotated refresh tokens, treat `invalid_grant` as "reconnect required", and
+  refresh in one place.
+- Keep secrets in a secret manager, encrypt stored refresh tokens, and plan for
+  rotation from day one.
+</KeyTakeaways>

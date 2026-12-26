@@ -1,0 +1,118 @@
+---
+/**
+ * A checklist whose ticks are saved in this browser (localStorage), per page.
+ * Native checkboxes; a small script restores and saves state. No React.
+ *
+ * <Checklist id="setup" items={['Install the SDK', 'Sign in with ant auth login']} />
+ */
+interface Props {
+  items: string[];
+  /** Unique per page when a page has more than one checklist. */
+  id?: string;
+  title?: string;
+}
+
+const { items, id = 'default', title } = Astro.props;
+const pageId = Astro.locals.starlightRoute?.id ?? Astro.url.pathname;
+const storageKey = `fde-path:checklist:v1:${pageId}:${id}`;
+const baseId = `cl-${crypto.randomUUID().slice(0, 8)}`;
+---
+
+<fp-checklist class="fp-checklist" data-key={storageKey}>
+  {title && (
+    <p class="fp-checklist__title" id={`${baseId}-title`}>
+      {title}
+    </p>
+  )}
+  <ul aria-labelledby={title ? `${baseId}-title` : undefined}>
+    {items.map((item, i) => (
+      <li>
+        <input type="checkbox" id={`${baseId}-${i}`} data-index={i} />
+        <label for={`${baseId}-${i}`}>{item}</label>
+      </li>
+    ))}
+  </ul>
+  <p class="fp-checklist__count" aria-live="polite">
+    <span data-done>0</span> of {items.length} done
+  </p>
+</fp-checklist>
+
+<style>
+  .fp-checklist {
+    display: block;
+    margin-block: 1.5rem;
+    padding: 1rem 1.125rem;
+    border: 1px solid var(--fp-border);
+    border-radius: var(--fp-radius);
+    background: var(--fp-surface);
+  }
+  .fp-checklist__title {
+    margin: 0 0 0.5rem;
+    color: var(--fp-text-strong);
+    font-weight: 600;
+  }
+  ul {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+  }
+  li {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.625rem;
+    padding-block: 0.25rem;
+  }
+  li + li {
+    margin-top: 0 !important;
+  }
+  input {
+    flex-shrink: 0;
+    width: 1.125rem;
+    height: 1.125rem;
+    margin-top: 0.3em;
+    accent-color: var(--fp-accent);
+    cursor: pointer;
+  }
+  label {
+    cursor: pointer;
+  }
+  input:checked + label {
+    color: var(--fp-text-muted);
+    text-decoration: line-through;
+    text-decoration-color: var(--fp-text-subtle);
+  }
+  .fp-checklist__count {
+    margin: 0.5rem 0 0;
+    color: var(--fp-text-subtle);
+    font-size: var(--fp-text-sm);
+  }
+</style>
+
+<script>
+  class FpChecklist extends HTMLElement {
+    connectedCallback(): void {
+      const key = this.dataset.key ?? '';
+      const boxes = [...this.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
+      const count = this.querySelector('[data-done]');
+      let saved: number[] = [];
+      try {
+        saved = JSON.parse(localStorage.getItem(key) ?? '[]') as number[];
+      } catch {
+        /* ignore unreadable state */
+      }
+      boxes.forEach((box, i) => (box.checked = saved.includes(i)));
+      const update = () => {
+        const done = boxes.flatMap((box, i) => (box.checked ? [i] : []));
+        if (count) count.textContent = String(done.length);
+        try {
+          localStorage.setItem(key, JSON.stringify(done));
+        } catch {
+          /* storage unavailable */
+        }
+      };
+      boxes.forEach((box) => box.addEventListener('change', update));
+      if (count) count.textContent = String(saved.length);
+    }
+  }
+  customElements.define('fp-checklist', FpChecklist);
+</script>

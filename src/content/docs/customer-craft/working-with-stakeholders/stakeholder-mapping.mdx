@@ -1,0 +1,491 @@
+---
+title: Stakeholder mapping
+description: Find who influences the project, what each person needs, and how to keep them involved. An influence-interest map in a file, a contact plan for each group, and flags for the sceptic you haven't met and the budget holder you've never spoken to.
+type: lesson
+status: complete
+level: beginner
+estimatedTime: 35
+prerequisites:
+  - customer-craft/discovery-and-scoping/running-discovery-calls
+objectives:
+  - Map stakeholders by influence and interest
+  - Find the sponsor, users, and blockers
+  - Plan communication for each group
+tags: [customer-craft, stakeholders, communication]
+lastUpdated: 2026-12-26
+sidebar:
+  order: 1
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz } from '~/components/mdx';
+
+Projects rarely fail because the model was wrong. They fail because someone who
+mattered found out late, didn't see what they needed, and said no, or just stopped
+helping. A stakeholder map is the list of everyone who can affect the project, what
+each of them wants, and when you'll next talk to them. It takes an hour to write and
+is worth keeping up for the life of the project.
+
+The code is in the `stakeholder-mapping` folder of
+[fde-customer-craft.zip](/downloads/fde-customer-craft.zip). It needs only the
+standard library.
+
+## Who matters
+
+Start wider than feels necessary. For an AI project inside a customer, the list
+usually includes:
+
+- **The sponsor**, who wants the outcome and spends political capital on it.
+- **The budget holder**, if it's not the sponsor. Often it isn't.
+- **The users**, and the people who manage them.
+- **Gatekeepers**: IT, security, compliance, legal, finance, procurement. Each can
+  stop the project and few will push it forward.
+- **The people affected without being users**: a complaints team whose work changes,
+  a staff representative who will be asked about it.
+- **Whoever owns it after you leave.**
+
+Ask each person you meet, "Who else should I talk to?" and "Who might have concerns
+about this?" The second question finds the people nobody mentions.
+
+## Influence and interest
+
+Score each person on two things, from 1 to 5: how much they can affect the project,
+and how much it affects them. The two scores put people into four groups, each with
+a different way to keep them involved:
+
+| | Low interest | High interest |
+| --- | --- | --- |
+| **High influence** | Keep satisfied: short updates, ask before it affects them | Manage closely: weekly 1:1 |
+| **Low influence** | Monitor: monthly note | Keep informed: regular updates, ask for their view |
+
+Keep the map in a file, with what each person wants and when you last spoke:
+
+```toml title="stakeholder-mapping/stakeholders.toml"
+# Stakeholders for the claims assistant. Influence and interest from 1 (low) to 5 (high).
+# stance: supporter, neutral, sceptic, or blocker. last_contact: leave out if never.
+project = "Claims assistant, home claims"
+
+[[person]]
+name = "Dana Reyes"
+role = "Claims director, sponsor"
+influence = 5
+interest = 5
+stance = "supporter"
+last_contact = 2027-02-19
+wants = "Reply times she can report to the board"
+
+[[person]]
+name = "Sam Okafor"
+role = "Team lead, home claims"
+influence = 3
+interest = 5
+stance = "supporter"
+last_contact = 2027-02-22
+wants = "Less time on routine emails; no extra admin"
+
+[[person]]
+name = "Lena"
+role = "IT, integrations"
+influence = 4
+interest = 2
+stance = "neutral"
+last_contact = 2027-02-10
+wants = "Nothing her team can't support"
+
+[[person]]
+name = "Tom"
+role = "Security"
+influence = 4
+interest = 2
+stance = "neutral"
+last_contact = 2027-01-28
+wants = "Read-only access, a data flow he's seen"
+
+[[person]]
+name = "Ines"
+role = "Compliance"
+influence = 4
+interest = 3
+stance = "neutral"
+last_contact = 2027-02-12
+wants = "A person checks every reply"
+
+[[person]]
+name = "Raj"
+role = "Finance partner"
+influence = 4
+interest = 1
+stance = "neutral"
+last_contact = 2026-12-15
+wants = "Costs that match the proposal"
+
+[[person]]
+name = "Maria"
+role = "Staff representative"
+influence = 3
+interest = 4
+stance = "sceptic"
+last_contact = 2026-12-02
+wants = "No job cuts, no monitoring of individuals"
+
+[[person]]
+name = "Priya"
+role = "Head of motor claims"
+influence = 4
+interest = 3
+stance = "supporter"
+last_contact = 2027-02-15
+wants = "To know whether it works for motor"
+
+[[person]]
+name = "Aisha"
+role = "Pilot handler"
+influence = 1
+interest = 4
+stance = "supporter"
+last_contact = 2027-02-19
+wants = "Drafts that keep getting better"
+
+[[person]]
+name = "Ben"
+role = "Pilot handler"
+influence = 1
+interest = 4
+stance = "sceptic"
+last_contact = 2027-02-19
+wants = "Payment dates he can trust"
+
+[[person]]
+name = "Owen"
+role = "Complaints team lead"
+influence = 2
+interest = 2
+stance = "neutral"
+wants = "Fewer complaints about slow replies"
+```
+
+```python title="stakeholder-mapping/stakeholders.py"
+"""Map stakeholders by influence and interest, set a contact plan, and flag gaps.
+
+  uv run stakeholders.py stakeholders.toml 2027-02-22
+The second argument is today's date. Scores of 4 or 5 count as high. The plan is a
+starting point: adjust it for people, not the other way round.
+"""
+
+import datetime as dt
+import sys
+import tomllib
+
+HIGH = 4
+PLAN = {  # quadrant: (days between contacts, how)
+    "manage closely": (7, "1:1 every week"),
+    "keep satisfied": (14, "short update every two weeks, ask before it affects them"),
+    "keep informed": (14, "update every two weeks, ask for their view"),
+    "monitor": (30, "monthly note"),
+}
+
+
+def quadrant(p: dict) -> str:
+    high_influence, high_interest = p["influence"] >= HIGH, p["interest"] >= HIGH
+    if high_influence and high_interest:
+        return "manage closely"
+    if high_influence:
+        return "keep satisfied"
+    if high_interest:
+        return "keep informed"
+    return "monitor"
+
+
+def main(path: str, today: dt.date) -> None:
+    with open(path, "rb") as f:
+        data = tomllib.load(f)
+    people = data["person"]
+    print(f"{data['project']}: {len(people)} people, as of {today}")
+    flags = []
+    for q, (days, how) in PLAN.items():
+        mine = [p for p in people if quadrant(p) == q]
+        if not mine:
+            continue
+        print(f"\n{q.upper()} ({how})")
+        for p in sorted(mine, key=lambda p: -p["influence"]):
+            print(f"  {p['name']:<12}{p['role']:<32}{p['stance']:<10}{p['wants']}")
+            name, last = p["name"], p.get("last_contact")
+            if last is None:
+                flags.append(f"{name}: never contacted")
+            elif (today - last).days > days:
+                flags.append(
+                    f"{name}: last contact {(today - last).days} days ago, plan says {days}"
+                )
+            if p["stance"] in ("sceptic", "blocker") and p["influence"] >= 3:
+                flags.append(
+                    f"{name}: {p['stance']}, influence {p['influence']}; ask what they need"
+                )
+    if not any(p["stance"] == "supporter" and "sponsor" in p["role"].lower() for p in people):
+        flags.append("no supporter marked as sponsor")
+    print("\nflags:" if flags else "\nno flags")
+    for line in flags:
+        print(f"  - {line}")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1], dt.date.fromisoformat(sys.argv[2]))
+```
+
+```sh
+uv run stakeholders.py stakeholders.toml 2027-02-22
+```
+
+```txt wrap=false
+Claims assistant, home claims: 11 people, as of 2027-02-22
+
+MANAGE CLOSELY (1:1 every week)
+  Dana Reyes  Claims director, sponsor        supporter Reply times she can report to the board
+
+KEEP SATISFIED (short update every two weeks, ask before it affects them)
+  Lena        IT, integrations                neutral   Nothing her team can't support
+  Tom         Security                        neutral   Read-only access, a data flow he's seen
+  Ines        Compliance                      neutral   A person checks every reply
+  Raj         Finance partner                 neutral   Costs that match the proposal
+  Priya       Head of motor claims            supporter To know whether it works for motor
+
+KEEP INFORMED (update every two weeks, ask for their view)
+  Sam Okafor  Team lead, home claims          supporter Less time on routine emails; no extra admin
+  Maria       Staff representative            sceptic   No job cuts, no monitoring of individuals
+  Aisha       Pilot handler                   supporter Drafts that keep getting better
+  Ben         Pilot handler                   sceptic   Payment dates he can trust
+
+MONITOR (monthly note)
+  Owen        Complaints team lead            neutral   Fewer complaints about slow replies
+
+flags:
+  - Tom: last contact 25 days ago, plan says 14
+  - Raj: last contact 69 days ago, plan says 14
+  - Maria: last contact 82 days ago, plan says 14
+  - Maria: sceptic, influence 3; ask what they need
+  - Owen: never contacted
+```
+
+Read the flags first. Tom's security review is in progress, and nobody has spoken to
+him in over three weeks. Raj last heard from you in mid-December, and the token
+cost per draft has gone up since. Owen's team handles complaints about
+slow replies, and nobody has told him a fix is coming.
+
+Then read the map as a starting point, not a rule. Sam scores 3 for influence, so the
+plan says an update every two weeks. In practice he's your champion and you talk most
+days. Adjust the plan to the people.
+
+## Sponsors, champions, and blockers
+
+Three roles matter more than the scores:
+
+- **The sponsor** makes decisions, clears blockers, and defends the project when
+  you're not in the room. They need short updates with decisions flagged early, and
+  no surprises. Dana hears about a slipping date from you before she hears it from
+  anyone else.
+- **Champions** are users who want it to work and tell their colleagues. Aisha and
+  Sam will do more for adoption than any training session. Give them early access,
+  credit, and a direct line to you.
+- **Blockers** are usually people who found out late. Security, compliance, and staff
+  representatives rarely oppose a project they were asked about early. A sceptic is
+  information: Ben's distrust of payment dates found a real bug.
+
+Maria is the flag that matters most here. She's a staff representative, sceptical,
+and hasn't been spoken to in nearly three months, while the pilot measured draft use
+per handler, which is exactly what she's worried about. Meet her this week. Show her
+how the per-person numbers are used, agree in writing that they aren't used to judge
+anyone, and ask what else she needs to hear.
+
+## Communication plans
+
+The plan says how often; you decide what. Each group needs something different:
+
+| Group | What they get | Format |
+| --- | --- | --- |
+| Sponsor | Progress against the plan, decisions needed, risks | Weekly 1:1, plus a one-paragraph email after |
+| Gatekeepers | Changes that affect their area, before they happen | Short email; a meeting when something changes |
+| Users and champions | What's changing for them, what you heard from them | Team meeting slot, a chat channel |
+| Everyone else | Where the project is, what's next | Monthly note |
+
+A weekly update to the sponsor can be four lines: what happened, what's next, what's
+at risk, and what you need from them. If the last line is empty three weeks in a
+row, you're probably not asking for enough.
+
+<Callout type="in-the-field" title="Ask who decides the budget">
+"Who signs off on the money?" is a fair question in the first meeting, and the answer
+is often not the person in front of you. A sponsor who has to ask their boss for
+budget needs your help to make that case. Offer to meet the budget holder with them,
+early, before the proposal.
+</Callout>
+
+<Callout type="interview-angle">
+  For "how do you manage stakeholders on a customer project?", say: map everyone who
+  can affect it by influence and interest, note what each wants, and set a contact
+  cadence for each group. Keep the sponsor free of surprises, give champions early
+  access, and meet sceptics and gatekeepers early, because blockers are usually people
+  who found out late.
+</Callout>
+
+<Exercise title="Map a project's stakeholders" minutes={30}>
+The motor claims PoC starts today. Write `stakeholders.toml` for it from these notes,
+run the map, and write what you'll do this week.
+
+```txt title="motor_people.txt"
+Notes before the motor claims PoC starts, Monday 4 January.
+
+Priya (head of motor claims) asked for the PoC and will ask for the budget. We last
+spoke on 18 December.
+
+Priya doesn't hold the budget. Grace, the chief operating officer, decides. Priya
+says Grace "likes numbers and hates surprises". We haven't met her.
+
+Marcus runs the motor handlers. He'll pick the three raters, and his handlers will
+use whatever comes next. He remembers last year's vendor demo and said so twice. We
+spoke on 18 December.
+
+Hugo in legal owns the injury reply template. He asked to be told if anything
+touches injury claims. We emailed him on 10 December.
+
+Lena (IT) will run the email export. She's helpful, but her team is stretched
+by the home claims rollout. We spoke on 21 December.
+
+Zoe manages the repair network. Hire car emails need her data on courtesy cars, and
+she doesn't know about the PoC yet.
+
+Dana (home claims director) is Priya's peer and is happy to share her results. We
+spoke on 19 December.
+```
+
+  <div slot="hint">
+
+  Grace and Zoe have no `last_contact`. Score Marcus's influence honestly: he picks
+  the raters, and his handlers decide whether anything that follows gets used.
+
+  ```sh
+  uv run stakeholders.py stakeholders_motor.toml 2027-01-04
+  ```
+
+  </div>
+
+  <div slot="solution">
+
+  ```toml title="stakeholders_motor.toml"
+  project = "Motor claims PoC"
+
+  [[person]]
+  name = "Grace"
+  role = "COO, holds the budget"
+  influence = 5
+  interest = 2
+  stance = "neutral"
+  wants = "Numbers, and no surprises"
+
+  [[person]]
+  name = "Priya"
+  role = "Head of motor claims, sponsor"
+  influence = 4
+  interest = 5
+  stance = "supporter"
+  last_contact = 2026-12-18
+  wants = "Evidence to ask Grace for budget"
+
+  [[person]]
+  name = "Marcus"
+  role = "Motor handlers' manager"
+  influence = 3
+  interest = 5
+  stance = "sceptic"
+  last_contact = 2026-12-18
+  wants = "Not another demo that fails"
+
+  [[person]]
+  name = "Hugo"
+  role = "Legal, injury template"
+  influence = 4
+  interest = 2
+  stance = "neutral"
+  last_contact = 2026-12-10
+  wants = "Nothing touches injury replies"
+
+  [[person]]
+  name = "Lena"
+  role = "IT, runs the export"
+  influence = 4
+  interest = 2
+  stance = "neutral"
+  last_contact = 2026-12-21
+  wants = "A small, clear request"
+
+  [[person]]
+  name = "Zoe"
+  role = "Repair network manager"
+  influence = 2
+  interest = 3
+  stance = "neutral"
+  wants = "Unknown; ask"
+
+  [[person]]
+  name = "Dana Reyes"
+  role = "Home claims director"
+  influence = 3
+  interest = 3
+  stance = "supporter"
+  last_contact = 2026-12-19
+  wants = "Her results reused well"
+  ```
+
+  ```txt wrap=false
+  Motor claims PoC: 7 people, as of 2027-01-04
+
+  MANAGE CLOSELY (1:1 every week)
+    Priya       Head of motor claims, sponsor   supporter Evidence to ask Grace for budget
+
+  KEEP SATISFIED (short update every two weeks, ask before it affects them)
+    Grace       COO, holds the budget           neutral   Numbers, and no surprises
+    Hugo        Legal, injury template          neutral   Nothing touches injury replies
+    Lena        IT, runs the export             neutral   A small, clear request
+
+  KEEP INFORMED (update every two weeks, ask for their view)
+    Marcus      Motor handlers' manager         sceptic   Not another demo that fails
+
+  MONITOR (monthly note)
+    Dana Reyes  Home claims director            supporter Her results reused well
+    Zoe         Repair network manager          neutral   Unknown; ask
+
+  flags:
+    - Priya: last contact 17 days ago, plan says 7
+    - Grace: never contacted
+    - Hugo: last contact 25 days ago, plan says 14
+    - Marcus: last contact 17 days ago, plan says 14
+    - Marcus: sceptic, influence 3; ask what they need
+    - Zoe: never contacted
+  ```
+
+  This week:
+
+  - **Priya, today.** Restart the weekly 1:1, and ask her to introduce you to Grace.
+  - **Grace, through Priya.** Fifteen minutes to agree what numbers she'll need to
+    approve a budget, so the PoC report answers them. "Likes numbers and hates
+    surprises" means she should know the PoC exists before she reads its results.
+  - **Marcus, this week.** He's a sceptic with real influence. Show him the plan:
+    random sample, his handlers rating, every result shown, failures included. Ask
+    him to pick the raters and the rating examples.
+  - **Hugo, a short email.** Injury emails are out of scope, and you'll tell him if
+    that changes.
+  - **Zoe, a call.** Hire car replies need her data; find out what she has and what
+    she wants before you rely on it.
+  - **Dana** stays on a monthly note, plus a thank-you when her results help.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- List everyone who can affect the project, including gatekeepers, the budget holder,
+  and people affected without being users. Ask each person who else to talk to.
+- Score influence and interest, and set a contact cadence for each group; then adjust
+  it for the people.
+- Keep the sponsor free of surprises, give champions early access, and meet sceptics
+  early: blockers are usually people who found out late.
+- Keep the map in a file with what each person wants and when you last spoke, and
+  check the flags every week.
+</KeyTakeaways>

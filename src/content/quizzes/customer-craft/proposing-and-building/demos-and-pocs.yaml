@@ -1,0 +1,33 @@
+questions:
+  - prompt: What makes a PoC different from a demo?
+    options:
+      - It has a nicer interface
+      - It answers a stated question on the customer's real data, sampled at random, and ends in a decision
+      - It always takes longer than a month
+      - It is built by the customer's own team
+    answer: 1
+    explanation: A demo shows what could be, often on hand-picked examples. A PoC tests a threshold on real data, and each answer leads to an agreed decision.
+  - prompt: You adjusted the prompt on the same 200 emails the handlers then rated. What's wrong with the result?
+    options:
+      - Nothing, as long as the prompt was frozen afterwards
+      - The intervals are too wide
+      - It measures how well the prompt fits those emails, not how well it works on new ones
+      - Handlers rate faster when they've seen the emails
+    answer: 2
+    explanation: Tune on a separate set of 20 to 30 emails and rate the rest. Otherwise the rating overstates how well the drafts will work in the pilot.
+  - prompt: 'Document requests: 74% usable, 95% CI 60% to 84%, target 70%. What do you report?'
+    options:
+      - It meets the target, because 74% is above 70%
+      - It fails, because the low end is below 70%
+      - Leave the type out of the report
+      - "Can't tell yet: the interval spans the target, and the report says how many more emails would settle it"
+    answer: 3
+    explanation: The verdict uses the interval, not the point estimate. "Can't tell" is an honest result, and the sponsor can decide whether to collect more or trial it in the pilot.
+  - prompt: The overall usable rate is 73%, above the 70% target. Why not just report that?
+    options:
+      - The average can hide a type that fails, such as complaints at 40%, which would then go into the pilot
+      - Sponsors don't understand percentages
+      - Overall rates are always lower than per-type rates
+      - The overall rate needs more decimal places
+    answer: 0
+    explanation: Report by segment. In the example, the 73% average would have sent complaints into the pilot; the per-type verdicts keep them with the handlers.

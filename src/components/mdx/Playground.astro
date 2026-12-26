@@ -1,0 +1,42 @@
+---
+/**
+ * Runnable TS/JS example. Shows the code as a normal code block (no JS needed to read
+ * it) with a "Run in playground" button that loads Sandpack on demand.
+ *
+ * Keep the code in a file under src/examples/ and import it raw (see its README):
+ *   import parseSse from '~/examples/<lesson>/parse-sse.ts?raw';
+ *   <Playground title="parse-sse.ts" code={parseSse} />
+ * <Playground files={{ '/index.ts': '…', '/util.ts': '…' }} />
+ */
+import { Code } from '@astrojs/starlight/components';
+import type { SandpackPredefinedTemplate } from '@codesandbox/sandpack-react';
+
+import PlaygroundIsland from '~/components/islands/Playground';
+
+interface Props {
+  /** Single-file shorthand; becomes /index.ts (or /index.js). */
+  code?: string;
+  files?: Record<string, string>;
+  template?: SandpackPredefinedTemplate;
+  title?: string;
+}
+
+const { code, files: fileProp, template = 'vanilla-ts', title } = Astro.props;
+const isTs = template.endsWith('-ts') || template === 'vite-react-ts';
+const files = fileProp ?? { [isTs ? '/index.ts' : '/index.js']: code ?? '' };
+const entries = Object.entries(files);
+const lang = isTs ? 'ts' : 'js';
+---
+
+<div class="fp-runner not-content">
+  <div data-static-code>
+    {entries.map(([path, source]) => (
+      <Code
+        code={source.trim()}
+        lang={lang}
+        title={entries.length > 1 ? path.slice(1) : (title ?? path.slice(1))}
+      />
+    ))}
+  </div>
+  <PlaygroundIsland client:idle files={files} template={template} />
+</div>

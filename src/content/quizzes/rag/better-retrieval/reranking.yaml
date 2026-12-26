@@ -1,0 +1,33 @@
+questions:
+  - prompt: Why can't a cross-encoder replace vector search as the first stage of retrieval?
+    options:
+      - It reads the query and each passage together, so nothing can be precomputed and scoring every chunk per query is far too slow
+      - It only works on short passages
+      - It can't handle more than one language
+      - It needs a GPU to run at all
+    answer: 0
+    explanation: Embeddings of chunks are computed once; a cross-encoder must run once per query-passage pair. That's affordable for 30 candidates, not for a whole corpus.
+  - prompt: Adding a reranker raised R@1 from 87% to 91% and left R@5 at 99%. What does that tell you?
+    options:
+      - Retrieval now finds more answers
+      - The reranker improved the order within the candidates, since the answers were already in the top five
+      - The reranker should replace hybrid search
+      - R@5 is broken
+    answer: 1
+    explanation: Reranking can only reorder what the first stage found. It helps precision at the top, not recall.
+  - prompt: A reranker improved 6 questions and made 4 worse on a 67-question set. What should you do before shipping it?
+    options:
+      - Ship it, since 6 is more than 4
+      - Drop it, since it made some questions worse
+      - Look at which kinds of question it hurt, add more questions of those kinds, and weigh any real gain against the added latency
+      - Retrain the reranker on the 67 questions
+    answer: 2
+    explanation: A 6-to-4 split is well within chance on this many questions. More targeted questions show whether the gain is real.
+  - prompt: Your LLM reranker returns candidate numbers [3, 3, 41, 0] for 20 candidates. What should the code do?
+    options:
+      - Return those four candidates as they are
+      - Raise an error and return nothing
+      - Drop the duplicate and the out-of-range number, then append the candidates it didn't mention in their original order
+      - Ask the model again until it returns all 20
+    answer: 2
+    explanation: Model output must be validated. Keeping valid, unique numbers and filling up from the first-stage order means a bad answer can never drop results.

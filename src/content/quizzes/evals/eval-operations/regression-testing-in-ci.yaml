@@ -1,0 +1,33 @@
+questions:
+  - prompt: A pull request raises the pass rate from 86.7% to 89.3%, fixing 3 cases and breaking 2, including a safety case in one of three trials. What should the gate do?
+    options:
+      - Merge, since the pass rate went up
+      - Block, because a critical case that passed every trial on main now fails one
+      - Merge, since McNemar's p is 1.00
+      - Rerun until the safety case passes
+    answer: 1
+    explanation: Critical cases must pass every trial. The overall rise is consistent with chance, and it doesn't outweigh a safety regression.
+  - prompt: A critical case already fails on main. Why list it without blocking pull requests?
+    options:
+      - Known failures don't matter
+      - The gate can't detect them
+      - Blocking every pull request on one unfixed bug teaches people to ignore the gate; fix it separately
+      - Critical cases should never block
+    answer: 2
+    explanation: The gate blocks regressions, cases that passed on main and fail now. Known failures are reported so they get fixed.
+  - prompt: Why does the eval workflow fail on pull requests from forks?
+    options:
+      - GitHub doesn't give repository secrets to workflows triggered by fork pull requests, which is the safe behaviour
+      - Forks can't run Python
+      - The cache is per fork
+      - The paths filter excludes forks
+    answer: 0
+    explanation: Switching to pull_request_target to get the key would run untrusted code with it. Run fork changes after review instead.
+  - prompt: Which change keeps eval runs cheapest without losing coverage?
+    options:
+      - Drop the critical cases
+      - Run one trial per case for everything
+      - Run evals only on main after merging
+      - Path filters, cancelling superseded runs, and caching replies keyed on model, prompt, and message
+    answer: 3
+    explanation: These cut repeated and unnecessary runs while every relevant change still gets a full run.

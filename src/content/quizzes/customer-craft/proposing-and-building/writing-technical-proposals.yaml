@@ -1,0 +1,33 @@
+questions:
+  - prompt: What must the summary of a proposal do?
+    options:
+      - Describe the technical architecture
+      - List every option considered
+      - Work on its own, with the problem, proposal, cost, expected result, and the decision you need
+      - Introduce the team
+    answer: 2
+    explanation: Most readers stop after the summary. If it doesn't ask for a decision, the proposal becomes something people agree with and nobody acts on.
+  - prompt: A year of model usage costs $1,500, and support and hosting $32,400. What does that mean for choosing between Opus and a cheaper model?
+    options:
+      - Choose on quality, because the model is a small part of the cost, and test the cheaper one on the eval set
+      - Always pick the cheapest model
+      - Always pick the most expensive model
+      - Leave model costs out of the proposal
+    answer: 0
+    explanation: Switching models saves about $750 a year here. The decision should follow measured quality, and the proposal can say you'll test it.
+  - prompt: Why show the worst case in the cost table?
+    options:
+      - Finance requires exactly three columns
+      - To make the project look risky
+      - To make the expected case look better
+      - It shows the numbers are honest, so finance can trust the expected case
+    answer: 3
+    explanation: A single confident number is either padded or wrong. A worst case that still pays back, or doesn't, is information the sponsor needs.
+  - prompt: How should the proposal describe the time saved?
+    options:
+      - As the number of staff who can be let go
+      - As hours freed for other work, stated plainly, because a plan read as cutting staff loses the users
+      - It shouldn't mention time saved
+      - As a percentage only
+    answer: 1
+    explanation: The users decide whether a pilot works. Saying the savings are freed time, if that's the plan, keeps them on side.

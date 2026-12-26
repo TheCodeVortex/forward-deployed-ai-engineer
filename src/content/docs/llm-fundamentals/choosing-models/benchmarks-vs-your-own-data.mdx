@@ -1,0 +1,350 @@
+---
+title: Benchmarks vs your own data
+description: Why public benchmarks rarely settle model choice, and how to compare models on the customer's own tasks.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 50
+prerequisites:
+  - llm-fundamentals/choosing-models/cost-and-latency-trade-offs
+objectives:
+  - Explain what public benchmarks do and don't measure
+  - Build a small comparison set from real tasks
+  - Run a fair bake-off on quality, cost, and latency
+  - Tell a real difference between models from noise
+tags: [llm-fundamentals, models, evals]
+lastUpdated: 2026-12-25
+lastVerified: 2026-12-25
+sources:
+  - label: Choosing a model
+    url: https://platform.claude.com/docs/en/about-claude/models/choosing-a-model
+  - label: Define success criteria and build evaluations
+    url: https://platform.claude.com/docs/en/test-and-evaluate/develop-tests
+  - label: Structured outputs
+    url: https://platform.claude.com/docs/en/build-with-claude/structured-outputs
+sidebar:
+  order: 3
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz, Term } from '~/components/mdx';
+
+Every model launch comes with a table of benchmark scores, and customers often arrive
+having read one: "Model X scored higher, so let's use that." Benchmarks are useful,
+but they answer a different question from the one the customer has. This lesson
+explains the gap, and shows how to answer the customer's real question, "which
+model works best on *our* work?", in an afternoon.
+
+## What benchmarks measure
+
+A benchmark is a fixed set of tasks with a scoring method: graduate-level science
+questions, real GitHub issues to fix, multi-step tool-use tasks, and so on. Scores
+let you compare models on identical work, and they're good for two things:
+
+- **Shortlisting.** A model that scores far behind on coding benchmarks is unlikely
+  to be the best coding assistant.
+- **Tracking trends.** Benchmarks show how fast capabilities improve, and in which
+  areas.
+
+## Why they rarely settle the choice
+
+- **Different tasks.** The customer's work is triaging their tickets, reading their
+  contracts, or querying their database. No public benchmark contains it.
+- **Contamination.** Benchmark questions leak onto the web and into training data,
+  so a high score can reflect memorization rather than ability.
+- **Saturation.** When top models all score near the ceiling, the remaining
+  differences are within noise.
+- **Different settings.** Reported scores depend on the prompt, the effort level,
+  the tools, and the harness around the model. Yours will differ.
+- **Averages hide failure modes.** A model can score higher overall and still fail
+  more often on the one category the customer cares about.
+- **Quality isn't the only axis.** A benchmark doesn't tell you the cost per task or
+  the latency at the 90th percentile on your inputs.
+
+## A comparison set from real data
+
+The answer is a small evaluation set built from the customer's own work. It's the
+seed of the <Term id="eval-set" /> you'll grow in [Track 7](/evals/).
+
+- **Start from real inputs.** Pull 30 to 100 real examples: tickets, documents,
+  questions. Real inputs have the typos, odd formats, and ambiguity that invented
+  ones lack.
+- **Cover the mix.** Include the common cases in roughly their real proportions,
+  plus the hard and high-stakes cases the customer worries about.
+- **Label the expected answer** with someone who knows the domain. If two experts
+  disagree on an example, fix the instructions or drop the example; the model can't
+  match an answer people can't agree on.
+- **Prefer answers code can check.** Categories, extracted fields, and yes/no
+  decisions can be scored exactly. Open-ended text needs a <Term id="rubric" />
+  and a grader, which Track 7 covers.
+- **Handle data properly.** Real inputs often contain <Term id="pii" />. Agree with
+  the customer where the set lives, who can see it, and whether to redact it first.
+
+## Running a fair bake-off
+
+The same set, the same instructions, the same scoring, for every model:
+
+```python title="bakeoff.py"
+"""Run every task on every candidate model, and record correctness, latency, and cost."""
+
+import asyncio
+import json
+import time
+from pathlib import Path
+from statistics import mean, quantiles
+from typing import Literal
+
+import anthropic
+from cost_model import request_cost
+from pydantic import BaseModel, ValidationError
+
+CANDIDATES = ["claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"]
+EFFORT = "low"  # the same setting for every model; tune per model later
+CONCURRENCY = 5
+
+SYSTEM = """You triage support tickets for a project-management SaaS product.
+category: billing (charges, invoices, refunds, plans), bug (something is broken),
+how_to (questions about using the product), account (login, users, permissions).
+If a ticket mentions a charge or refund, the category is billing.
+priority: high if the customer can't work at all, otherwise normal."""
+
+
+class Triage(BaseModel):
+    category: Literal["billing", "bug", "how_to", "account"]
+    priority: Literal["high", "normal"]
+
+
+client = anthropic.AsyncAnthropic()
+limit = asyncio.Semaphore(CONCURRENCY)
+
+
+async def run(model: str, task: dict) -> dict:
+    async with limit:
+        start = time.perf_counter()
+        try:
+            response = await client.messages.parse(
+                model=model,
+                max_tokens=4_000,
+                system=SYSTEM,
+                output_config={"effort": EFFORT},
+                output_format=Triage,
+                messages=[{"role": "user", "content": task["ticket"]}],
+            )
+        except ValidationError:  # rare: the output didn't match the schema
+            seconds = time.perf_counter() - start
+            return {
+                "model": model,
+                "id": task["id"],
+                "correct": False,
+                "seconds": round(seconds, 2),
+                "cost": None,
+                "error": "schema",
+            }
+        seconds = time.perf_counter() - start
+    answer = response.parsed_output if response.stop_reason == "end_turn" else None
+    usage = response.usage
+    return {
+        "model": model,
+        "id": task["id"],
+        "correct": answer is not None
+        and answer.category == task["category"]
+        and answer.priority == task["priority"],
+        "seconds": round(seconds, 2),
+        "cost": request_cost(
+            model, input_tokens=usage.input_tokens, output_tokens=usage.output_tokens
+        ),
+    }
+
+
+async def main() -> None:
+    tasks = [
+        json.loads(line)
+        for line in Path("tasks.jsonl").read_text(encoding="utf-8").splitlines()
+        if line
+    ]
+    results = await asyncio.gather(*(run(m, t) for m in CANDIDATES for t in tasks))
+    Path("results.jsonl").write_text(
+        "".join(json.dumps(r) + "\n" for r in results), encoding="utf-8"
+    )
+
+    print(f"{'model':<20}{'accuracy':>10}{'mean s':>8}{'p90 s':>7}{'$ per 1k':>10}")
+    for model in CANDIDATES:
+        rows = [r for r in results if r["model"] == model]
+        secs = [r["seconds"] for r in rows]
+        p90 = quantiles(secs, n=10)[-1] if len(secs) > 1 else secs[0]
+        accuracy = mean(r["correct"] for r in rows)
+        costs = [r["cost"] for r in rows if r["cost"] is not None]
+        cost = f"{mean(costs) * 1000:.2f}" if costs else "-"
+        print(f"{model:<20}{accuracy:>10.0%}{mean(secs):>8.1f}{p90:>7.1f}{cost:>10}")
+
+
+asyncio.run(main())
+```
+
+Each line of `tasks.jsonl` holds one ticket and its labeled answer:
+
+```json title="tasks.jsonl"
+{"id": "t01", "ticket": "I was charged twice for March. Please refund one of them.", "category": "billing", "priority": "normal"}
+{"id": "t02", "ticket": "The board view is blank for everyone on our team since this morning. We can't work.", "category": "bug", "priority": "high"}
+{"id": "t03", "ticket": "How do I move a task to another project?", "category": "how_to", "priority": "normal"}
+{"id": "t04", "ticket": "None of us can log in. SSO says 'invalid audience'. Whole company is blocked.", "category": "account", "priority": "high"}
+{"id": "t05", "ticket": "Export to CSV drops the due-date column, and I was billed for the Pro plan I cancelled.", "category": "billing", "priority": "normal"}
+{"id": "t06", "ticket": "Can I give a contractor access to one project only?", "category": "account", "priority": "normal"}
+```
+
+```sh
+uv add anthropic pydantic
+uv run bakeoff.py
+```
+
+The script imports `request_cost` from `cost_model.py` in
+[Cost and latency trade-offs](/llm-fundamentals/choosing-models/cost-and-latency-trade-offs/);
+put a copy next to it. It reports accuracy, mean and 90th-percentile latency, and
+cost per 1,000 tickets for each model, and saves every result to `results.jsonl` for
+the comparison in the exercise.
+
+The candidates answer the question customers ask most: can a cheaper model do this
+job? Claude Sonnet 5.6 costs half as much as Claude Opus 5.6, and Claude Haiku 5.5
+costs 1/40th as much. Only a bake-off on your own tasks tells you whether the savings
+cost you quality. Run the same bake-off when a new model version comes out, before
+you switch. Things to keep fair:
+
+- **Same instructions for every model.** A prompt tuned on one model favors it. If
+  you tune, tune for each candidate, and say so in the results.
+- **Compare settings, not just models.** The same effort level doesn't mean the same
+  amount of thinking on different models. Try each candidate at two levels, such as
+  `low` and `medium`; the cheapest setting that meets the quality bar wins.
+- **Run more than once.** Outputs vary between runs. Three runs per task show which
+  tasks are unstable.
+- **Grade blind** when people judge open-ended outputs: hide which model wrote what.
+- **Look at the failures, not just the score.** Read every task a model got wrong. A
+  model that fails on rare, cheap cases may beat one that fails on high-stakes ones,
+  even at a slightly lower accuracy.
+
+<Callout type="in-the-field">
+  Run the bake-off with the customer, not for them. Ask their experts to label the
+  examples, and review the failures together. A recommendation they helped measure
+  is one they trust, and the labeled set stays with the project as its first
+  regression test.
+</Callout>
+
+<Callout type="interview-angle">
+  Asked "how would you choose between two models?", describe the bake-off: real
+  inputs with expert labels, the same instructions, repeated runs, accuracy plus cost
+  and p90 latency, and a look at where each model fails. Mentioning that a small set
+  can't detect a small difference shows you understand evaluation, not just model
+  names.
+</Callout>
+
+<Exercise title="Compare two models on 30 real tasks" minutes={60}>
+  Build a set of 30 real tasks from a domain you know, with labeled answers that code
+  can check. Run `bakeoff.py` on it with two candidate models and three runs per
+  task. Then write a script that compares the two models task by task:
+
+  1. Count the tasks both got right, both got wrong, and each got right alone. With
+     repeated runs, count a task as right only if every run was right.
+  2. Test whether the difference could be noise. On tasks where exactly one model was
+     right, each model "wins" some; if the models were equally good, the wins would
+     split about evenly.
+
+  <div slot="hint">
+    For three runs per task, change the task list to
+    `tasks * 3` in `asyncio.gather`. For step 2, a sign test asks: if each discordant
+    task were a fair coin flip, how likely is a split at least this uneven? With
+    `math.comb`, the two-sided probability is twice the sum of `comb(n, k) / 2**n`
+    for `k` from 0 to the smaller count.
+  </div>
+
+  <div slot="solution">
+
+  ```python title="compare.py"
+  """Compare two models task by task, and test whether the difference is more than noise."""
+
+  import json
+  import sys
+  from math import comb
+  from pathlib import Path
+
+
+  def sign_test(wins: int, losses: int) -> float:
+      """Two-sided exact sign test: how likely is a split this uneven if both are equal?"""
+      n = wins + losses
+      if n == 0:
+          return 1.0
+      tail = sum(comb(n, k) for k in range(min(wins, losses) + 1)) / 2**n
+      return min(1.0, 2 * tail)
+
+
+  def main(a: str, b: str, path: Path) -> None:
+      rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
+      correct: dict[str, dict[str, list[bool]]] = {a: {}, b: {}}
+      for row in rows:
+          if row["model"] in correct:
+              correct[row["model"]].setdefault(row["id"], []).append(row["correct"])
+
+      only_a, only_b, both, neither = [], [], 0, 0
+      for task_id in sorted(correct[a].keys() & correct[b].keys()):
+          right_a = all(correct[a][task_id])  # with repeated runs, "right" means every run
+          right_b = all(correct[b][task_id])
+          if right_a and right_b:
+              both += 1
+          elif right_a:
+              only_a.append(task_id)
+          elif right_b:
+              only_b.append(task_id)
+          else:
+              neither += 1
+
+      print(f"both right: {both}, both wrong: {neither}")
+      print(f"only {a}: {len(only_a)} {only_a}")
+      print(f"only {b}: {len(only_b)} {only_b}")
+      p = sign_test(len(only_a), len(only_b))
+      verdict = "likely a real difference" if p < 0.05 else "could be noise"
+      print(f"sign test p = {p:.3f}: {verdict}")
+
+
+  if __name__ == "__main__":
+      main(sys.argv[1], sys.argv[2], Path(sys.argv[3] if len(sys.argv) > 3 else "results.jsonl"))
+  ```
+
+  ```sh
+  uv run compare.py claude-opus-5-6 claude-sonnet-5-6
+  ```
+
+  The output looks like this, here for a set where one model won 8 of the 9 tasks the
+  two disagreed on:
+
+  ```text
+  both right: 20, both wrong: 1
+  only A: 8 ['t20', 't21', 't22', 't23', 't24', 't25', 't26', 't27']
+  only B: 1 ['t28']
+  sign test p = 0.039: likely a real difference
+  ```
+
+  Only the tasks where the models disagree carry information about which is better.
+  The 20 tasks both got right tell you the set is mostly easy, not which model wins.
+  With 30 tasks, a split of 5 to 3 gives p of about 0.7: entirely consistent with two
+  equally good models. To detect a small difference, you need more tasks, or harder
+  ones where the models disagree more often.
+
+  If the difference is noise, choose on the other axes: cost per task, p90 latency,
+  and which failures you can live with. Then read the tasks in each "only" list.
+  They often reveal an instruction that one model follows and the other doesn't,
+  and fixing it can make the cheaper model good enough.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Benchmarks are good for shortlisting and tracking trends, not for choosing a model
+  for a specific customer's work.
+- Contamination, saturation, different settings, and averages that hide failure
+  modes all weaken what a score tells you.
+- Build a comparison set from 30 to 100 real, expert-labeled inputs, preferring
+  answers code can check.
+- Keep bake-offs fair: the same instructions and scoring, settings compared as well
+  as models, repeated runs, blind grading, and a careful read of failures.
+- Only tasks where models disagree tell you which is better. Small sets can't detect
+  small differences, so check whether a gap could be noise.
+</KeyTakeaways>

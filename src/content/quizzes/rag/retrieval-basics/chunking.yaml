@@ -1,0 +1,33 @@
+questions:
+  - prompt: A help-centre section reads "The guarantee lasts five years from delivery" under the heading "Stainless steel > Guarantee". Chunked by heading without the headings, it rarely comes first for "What guarantee do stainless steel pans have?" What fixes it most cheaply?
+    options:
+      - Put the chunk's heading path in front of the text you embed
+      - Make chunks larger
+      - Switch to a larger embedding model
+      - Add overlap between chunks
+    answer: 0
+    explanation: The text alone doesn't say what the guarantee is for, and the headings do. Embedding the heading path took R@1 from 64% to 81% on the same chunks in this lesson's report.
+  - prompt: What does overlap protect against in fixed-size chunking?
+    options:
+      - Duplicate documents in the corpus
+      - Chunks longer than the embedding model's limit
+      - A sentence that's cut at a chunk boundary and so appears whole in neither chunk
+      - Stale embeddings after an edit
+    answer: 2
+    explanation: Without overlap, 10% of the evidence sentences were cut in two and R@5 was 84%. With 20 words of overlap, none were and R@5 rose to 93%.
+  - prompt: Your chunks average 700 tokens and your embedding model accepts 512. What happens?
+    options:
+      - The API returns an error
+      - The text past the limit is ignored, so the end of each chunk can't be found by search
+      - The model automatically splits the chunk into two vectors
+      - Nothing, because limits apply only to queries
+    answer: 1
+    explanation: Embedding models truncate input past their limit, usually silently. Keep every chunk under the limit, or a sentence at the end of a long chunk is invisible to search.
+  - prompt: Two chunking strategies score R@1 of 81% and 79% on 67 questions. What should you conclude?
+    options:
+      - The first is better and should ship
+      - The second is better because it's simpler
+      - The difference is about one question, which is likely noise; compare on more questions or prefer the simpler option
+      - R@1 is the wrong metric for chunking
+    answer: 2
+    explanation: One question is 1.5 points on 67 questions. Small gaps need a larger set or a paired comparison before they mean anything.

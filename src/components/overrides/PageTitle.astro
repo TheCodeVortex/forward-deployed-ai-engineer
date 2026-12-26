@@ -1,0 +1,228 @@
+---
+/**
+ * Page header. For lessons, case studies, and capstones it adds breadcrumbs, the level
+ * badge, reading and estimated time, status, prerequisites, and learning objectives.
+ * Other pages get just the title. Also enforces per-type frontmatter rules at build time.
+ */
+import { Clock, Hourglass } from 'lucide-react';
+
+import {
+  assertPageFrontmatter,
+  getCurriculum,
+  hrefFor,
+  LEARNABLE_TYPES,
+  locate,
+  trackTitle,
+} from '~/lib/curriculum';
+import { readingTime } from '~/lib/reading-time';
+
+const route = Astro.locals.starlightRoute;
+const { entry } = route;
+const { data } = entry;
+
+await assertPageFrontmatter(entry);
+
+const isLearnable = LEARNABLE_TYPES.has(data.type);
+const { track, module } = await locate(entry.id);
+const { entries } = await getCurriculum();
+const prerequisites = data.prerequisites.map((id) => ({
+  href: hrefFor(id),
+  title: entries.get(id)?.data.title ?? id,
+}));
+const minutes = readingTime(entry.body);
+
+const levels = { beginner: 1, intermediate: 2, advanced: 3 } as const;
+const levelLabel = data.level ? data.level[0]!.toUpperCase() + data.level.slice(1) : undefined;
+const levelDots = data.level ? levels[data.level] : 0;
+const trackLabel = track ? trackTitle(track) : undefined;
+---
+
+{(isLearnable || data.type === 'module') && track && (
+  <nav class="fp-crumbs" aria-label="Breadcrumb">
+    <ol>
+      <li>{track.href ? <a href={track.href}>{trackLabel}</a> : <span>{trackLabel}</span>}</li>
+      {module && (
+        <li>
+          {module.href ? <a href={module.href}>{module.label}</a> : <span>{module.label}</span>}
+        </li>
+      )}
+    </ol>
+  </nav>
+)}
+
+<h1 id="_top">{data.title}</h1>
+
+{isLearnable && (
+  <div class="fp-lesson-meta">
+    {data.status === 'stub' && <span class="fp-pill fp-pill--soon">Coming soon</span>}
+    {data.status === 'draft' && <span class="fp-pill fp-pill--draft">Draft</span>}
+    {levelLabel && (
+      <span class="fp-level" aria-label={`Level: ${levelLabel}`}>
+        <span class="fp-level__dots" aria-hidden="true">
+          {[1, 2, 3].map((n) => (
+            <span class:list={['fp-level__dot', { 'is-on': n <= levelDots }]} />
+          ))}
+        </span>
+        {levelLabel}
+      </span>
+    )}
+    {data.status !== 'stub' && (
+      <span class="fp-meta-item">
+        <Clock size={15} aria-hidden="true" /> {minutes} min read
+      </span>
+    )}
+    {data.estimatedTime && (
+      <span class="fp-meta-item">
+        <Hourglass size={15} aria-hidden="true" />{' '}
+        {data.estimatedTime >= 120
+          ? `~${Math.round(data.estimatedTime / 60)} hours of project work`
+          : `~${data.estimatedTime} min with exercises`}
+      </span>
+    )}
+  </div>
+)}
+
+{isLearnable && prerequisites.length > 0 && (
+  <p class="fp-prereqs">
+    <span class="fp-prereqs__label">Before this:</span>{' '}
+    {prerequisites.map((p, i) => (
+      <>
+        {i > 0 && ', '}
+        <a href={p.href}>{p.title}</a>
+      </>
+    ))}
+  </p>
+)}
+
+{isLearnable && data.objectives && (
+  <section class="fp-objectives" aria-label="Learning objectives">
+    <p class="fp-objectives__title">
+      {data.status === 'stub' ? 'This lesson will cover' : "You'll learn to"}
+    </p>
+    <ul>
+      {data.objectives.map((o) => (
+        <li>{o}</li>
+      ))}
+    </ul>
+  </section>
+)}
+
+{isLearnable && data.status === 'stub' && (
+  <p class="fp-stub-note">
+    This lesson isn't written yet. The outline below shows what it will cover.
+  </p>
+)}
+
+<style>
+  h1 {
+    margin-top: 0.5rem;
+    font-size: var(--sl-text-h1);
+    line-height: 1.1;
+    font-weight: 700;
+    letter-spacing: -0.025em;
+    color: var(--fp-text-strong);
+    text-wrap: balance;
+  }
+
+  .fp-crumbs ol {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem 0.5rem;
+    margin: 1rem 0 0;
+    padding: 0;
+    list-style: none;
+    font-size: var(--fp-text-sm);
+    color: var(--fp-text-muted);
+  }
+  .fp-crumbs li + li::before {
+    content: '/';
+    margin-inline-end: 0.5rem;
+    color: var(--fp-text-subtle);
+  }
+  .fp-crumbs a {
+    color: var(--fp-text-muted);
+    text-decoration: none;
+  }
+  .fp-crumbs a:hover {
+    color: var(--fp-accent);
+  }
+
+  .fp-lesson-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 1.25rem;
+    margin-top: 1rem;
+    color: var(--fp-text-muted);
+    font-size: var(--fp-text-sm);
+  }
+  .fp-meta-item,
+  .fp-level {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+  }
+  .fp-level {
+    color: var(--fp-text-strong);
+    font-weight: 500;
+  }
+  .fp-level__dots {
+    display: inline-flex;
+    gap: 3px;
+  }
+  .fp-level__dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    border: 1.5px solid var(--fp-accent);
+  }
+  .fp-level__dot.is-on {
+    background: var(--fp-accent);
+  }
+  .fp-prereqs {
+    margin: 0.875rem 0 0;
+    font-size: var(--fp-text-sm);
+    color: var(--fp-text-muted);
+  }
+  .fp-prereqs__label {
+    color: var(--fp-text-strong);
+    font-weight: 600;
+  }
+  .fp-prereqs a {
+    color: var(--fp-accent);
+    text-underline-offset: 0.2em;
+  }
+
+  .fp-objectives {
+    margin-top: 1.5rem;
+    padding: 1rem 1.25rem;
+    border: 1px solid var(--fp-border);
+    border-radius: var(--fp-radius);
+    background: var(--fp-surface);
+  }
+  .fp-objectives__title {
+    margin: 0;
+    color: var(--fp-text-strong);
+    font-weight: 600;
+    font-size: var(--fp-text-sm);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+  .fp-objectives ul {
+    margin: 0.5rem 0 0;
+    padding-inline-start: 1.25rem;
+    color: var(--fp-text);
+  }
+  .fp-objectives li + li {
+    margin-top: 0.25rem;
+  }
+  .fp-objectives li::marker {
+    color: var(--fp-accent);
+  }
+
+  .fp-stub-note {
+    margin: 1rem 0 0;
+    color: var(--fp-text-muted);
+    font-size: var(--fp-text-sm);
+  }
+</style>

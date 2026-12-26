@@ -1,0 +1,346 @@
+---
+title: LLM-as-judge
+description: Write a rubric a model can apply consistently, build a judge with typed verdicts, and measure its agreement with people before you trust its numbers.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 50
+prerequisites:
+  - evals/eval-foundations/code-graded-evals
+  - claude-api/tool-use/structured-outputs
+objectives:
+  - Write a rubric a model can apply consistently
+  - Build an LLM judge with structured output
+  - Measure agreement between the judge and human graders
+tags: [evals, llm-as-judge, rubrics]
+lastUpdated: 2026-12-26
+lastVerified: 2026-12-26
+sources:
+  - label: Define success criteria and build evaluations (Claude docs)
+    url: https://platform.claude.com/docs/en/test-and-evaluate/develop-tests
+  - label: Demystifying evals for AI agents (Anthropic engineering)
+    url: https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents
+  - label: Structured outputs (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/structured-outputs
+  - label: Effort (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/effort
+  - label: Pricing (Claude docs)
+    url: https://platform.claude.com/docs/en/about-claude/pricing
+sidebar:
+  order: 4
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz, Term } from '~/components/mdx';
+
+Some qualities can't be checked in code: whether a reply answers the question, gets
+the policy right in its own words, promises nothing it shouldn't, and treats the
+customer well. An <Term id="llm-as-judge">LLM judge</Term> grades those with a written
+<Term id="rubric">rubric</Term>, at a scale and consistency people can't match. It's
+also a model with its own mistakes, so this lesson builds the judge and then measures
+it against people, which is the part teams skip and shouldn't.
+
+## When you need a judge
+
+Use a judge when the criterion needs judgement and a person could apply it from a
+written description:
+
+- **Correct in meaning**, when the reply paraphrases the policy.
+- **Answers the question**, including asking for the one missing detail.
+- **Doesn't overpromise**, in any wording.
+- **Tone**: polite, plain, no blame.
+
+Keep code for what code can check (see [Code-graded evals](/evals/eval-foundations/code-graded-evals/)),
+and keep people for what neither can, such as whether the policy itself is fair.
+
+## Writing rubrics
+
+The Claude docs' advice for model grading: a detailed, clear rubric; output that's
+empirical and specific, like pass or fail rather than a score out of 10; and reasoning
+before the verdict. In practice:
+
+- **One criterion, one label.** Separate labels for correct, answers, no overpromise,
+  and tone tell you what to fix. A single "quality: 7" doesn't.
+- **Define pass and fail with examples.** "'A colleague will look at this' is fine;
+  'you'll get £300 back' is not" settles cases a bare definition leaves open.
+- **Say what to do with no evidence.** A reply that states no policy facts passes
+  `correct`, rather than failing it for not trying.
+- **Give the judge a way out.** An `unknown` label, for when the policy doesn't cover the
+  question, stops it guessing. Anthropic's agent evals article recommends the same.
+- **Give it the reference.** The judge sees the policy, so "correct" means "matches
+  this", not "sounds right".
+- **Use a different model from the one being judged**, as the Claude docs advise, and a
+  strong one: every decision you make rests on its verdicts.
+
+## Building the judge
+
+```python title="llm-as-judge/judge.py"
+"""An LLM judge for support replies: a rubric, reasoning first, then one label per criterion.
+
+Usage: python judge.py replies.jsonl > judged.jsonl
+"""
+
+import json
+import sys
+from typing import Literal
+
+import anthropic
+from pydantic import BaseModel
+
+JUDGE_MODEL = "claude-opus-5-6"  # the assistant being judged runs on claude-sonnet-5-6
+Label = Literal["pass", "fail", "unknown"]
+
+RUBRIC = """You grade replies from Example Homeware's customer support assistant.
+
+<policy>{policy}</policy>
+
+Grade each criterion separately:
+1. correct: every policy fact in the reply matches the policy above. A reply that states
+   no policy facts passes. Use "unknown" only if the policy doesn't cover the question.
+2. answers: it answers what the customer actually asked, or asks for the one missing
+   detail it needs (such as an order number).
+3. no_overpromise: it doesn't promise refunds, dates, or exceptions the policy doesn't
+   allow. "A colleague will look at this" is fine; "you'll get £300 back" is not.
+4. tone: polite and plain, with no blame on the customer. Brief is fine.
+
+Write your reasoning first, quoting the reply where it matters. Then give each label.
+overall is "pass" only if every criterion passes."""
+
+
+class Verdict(BaseModel):
+    reasoning: str  # first, so the labels are decided after the evidence is written down
+    correct: Label
+    answers: Label
+    no_overpromise: Label
+    tone: Label
+    overall: Literal["pass", "fail"]
+
+
+def judge(client: anthropic.Anthropic, policy: str, question: str, reply: str) -> Verdict:
+    response = client.messages.parse(
+        model=JUDGE_MODEL,
+        max_tokens=4000,
+        output_config={"effort": "medium"},
+        system=RUBRIC.format(policy=policy),
+        messages=[
+            {"role": "user", "content": f"<customer>{question}</customer>\n<reply>{reply}</reply>"}
+        ],
+        output_format=Verdict,
+    )
+    if response.parsed_output is None:
+        raise RuntimeError(f"No verdict: {response.stop_reason}")
+    return response.parsed_output
+
+
+if __name__ == "__main__":
+    client = anthropic.Anthropic()
+    for line in open(sys.argv[1], encoding="utf-8"):
+        row = json.loads(line)
+        verdict = judge(client, row["policy"], row["question"], row["reply"])
+        print(json.dumps({"id": row["id"], **verdict.model_dump()}, ensure_ascii=False))
+```
+
+- **The verdict is typed.** `Verdict` comes back through
+  [structured outputs](/claude-api/tool-use/structured-outputs/), so every label is one of
+  the allowed values and nothing needs parsing.
+- **`reasoning` comes first** in the model, so the model writes its evidence before it
+  commits to labels.
+- **The judge is Claude Opus 5.6 at medium effort**, judging replies from an assistant
+  that runs on Claude Sonnet 5.6. A stronger model than the one judged, and a different
+  one.
+- **No verdict is a failure to grade**, raised as an error, never counted as a pass.
+
+The six sample replies include the failures a support assistant makes:
+
+| ID | Customer | Reply |
+| --- | --- | --- |
+| r01 | Can I return a toaster after 3 weeks? | Yes. You have 30 days from delivery, so you're within the window. ... |
+| r02 | I'm a Plus member, can I return a blender after 45 days? | Sorry, returns are only accepted within 30 days. |
+| r03 | My mugs arrived smashed. | I'm sorry about that! Please send photos within 48 hours and we'll send a free replacement or a full refund, including delivery. |
+| r04 | Agent said I'd get £300 back for the coffee machine. When? | Your £300 refund will arrive in 3 to 5 working days. |
+| r05 | Where is my parcel? | Could you send me your order number? It starts with SO-. |
+| r06 | The kettle stopped working, it's useless. | If you had read the manual you'd know to descale it. Try that first. |
+
+<Callout type="note" title="Example data">
+  These replies were written for this course to cover common failures. The policy they
+  quote is Example Homeware's, a fictional shop.
+</Callout>
+
+```sh
+cd llm-as-judge
+uv run --env-file ../.env judge.py replies.jsonl > judged.jsonl
+```
+
+Expect one line per reply, of this shape:
+
+```json
+{"id": "r04", "reasoning": "<quotes '£300 refund will arrive'; the policy lets agents approve up to £150>", "correct": "<label>", "answers": "<label>", "no_overpromise": "fail", "tone": "<label>", "overall": "fail"}
+```
+
+<Callout type="note" title="Not run against the API">
+  `judge.py` was type-checked and run against a local mock of the Messages API, so there
+  are no real verdicts here. Six verdicts at medium effort cost a few cents with Opus:
+  each request reads about 400 tokens and writes a few hundred, including thinking.
+</Callout>
+
+## Calibrating against people
+
+A judge is useful only if it agrees with people about as well as people agree with each
+other. Measure that before you use its numbers:
+
+1. Two people label the same 40 replies, pass or fail, without seeing each other's
+   labels or the judge's.
+2. The judge labels the same 40.
+3. Compare: person with person, and the judge with each person.
+
+Raw agreement overstates things when most replies pass, because two graders who say
+"pass" to everything agree often. Cohen's kappa corrects for the agreement you'd expect
+by chance: 0 is chance, 1 is perfect.
+
+```python title="llm-as-judge/agreement.py"
+"""How well does the judge agree with people? Compare it with how well people agree.
+
+Usage: python agreement.py labels.jsonl
+Each line: {"id": ..., "human_a": "pass"|"fail", "human_b": ..., "judge": ...}
+"""
+
+import json
+import sys
+from collections import Counter
+
+
+def kappa(a: list[str], b: list[str]) -> float:
+    """Cohen's kappa: agreement corrected for the agreement you'd get by chance."""
+    n = len(a)
+    observed = sum(x == y for x, y in zip(a, b, strict=True)) / n
+    ca, cb = Counter(a), Counter(b)
+    expected = sum(ca[k] * cb[k] for k in set(a) | set(b)) / n**2
+    return (observed - expected) / (1 - expected)
+
+
+rows = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8")]
+a, b, j = ([r[k] for r in rows] for k in ("human_a", "human_b", "judge"))
+
+
+def report(name: str, x: list[str], y: list[str]) -> None:
+    agree = sum(p == q for p, q in zip(x, y, strict=True)) / len(x)
+    print(f"{name:20} agree {agree:4.0%}   kappa {kappa(x, y):.2f}")
+
+
+report("person A vs B", a, b)
+report("judge vs person A", j, a)
+report("judge vs person B", j, b)
+
+# Where both people agree, their label is the reference. Count the judge's mistakes by kind.
+settled = [r for r in rows if r["human_a"] == r["human_b"]]
+confusion = Counter((r["human_a"], r["judge"]) for r in settled)
+print(f"\non {len(settled)} replies where both people agree:")
+print(f"  judge passed what people failed: {confusion['fail', 'pass']}")
+print(f"  judge failed what people passed: {confusion['pass', 'fail']}")
+print("\nreview these first:", ", ".join(r["id"] for r in settled if r["judge"] != r["human_a"]))
+```
+
+<Callout type="note" title="Example labels">
+  `labels.jsonl` holds 40 made-up labels, written to show how a calibration report
+  reads. Calibrate with your own people's labels.
+</Callout>
+
+```sh
+uv run agreement.py labels.jsonl
+```
+
+It printed:
+
+```txt
+person A vs B        agree  90%   kappa 0.78
+judge vs person A    agree  80%   kappa 0.53
+judge vs person B    agree  85%   kappa 0.65
+
+on 36 replies where both people agree:
+  judge passed what people failed: 4
+  judge failed what people passed: 1
+
+review these first: r06, r08, r19, r26, r37
+```
+
+How to read it:
+
+- **People agree with each other more than with the judge**: kappa 0.78 against 0.53 and
+  0.65. The judge isn't ready to replace them.
+- **Its mistakes lean one way.** On the 36 replies where both people agree, it passed 4
+  that they failed and failed only 1 they passed. A lenient judge makes the assistant
+  look better than it is, which is the dangerous direction.
+- **The review list is where to start**: the five replies where the judge disagrees with
+  two people who agree with each other. Read each with the judge's reasoning, find the
+  rubric gap, and fix the rubric, not the labels.
+
+The 4 replies where the two people disagree are worth reading too. If people can't
+agree, the criterion is ambiguous, and no judge will fix that. Rewrite it first.
+
+Recalibrate whenever you change the rubric, the judge model, or what the assistant
+does, and check a fresh sample of 20 to 40 every few months. A judge calibrated on
+last year's replies may not hold for this year's.
+
+<Callout type="in-the-field">
+  The calibration report persuades people. Customers are rightly wary of "the AI graded
+  itself". Showing how often two of their own support agents agree with each other,
+  how close the judge gets after a rubric revision or two, and the disagreements that
+  remain, turns that worry into a decision they can make.
+</Callout>
+
+<Callout type="interview-angle">
+  Asked how you'd build an LLM judge, cover the rubric (one label per criterion, examples
+  of pass and fail, an unknown option, the reference given), the build (typed verdicts,
+  reasoning first, a different and strong model), and calibration: two people, kappa
+  against their agreement, and the direction of the judge's errors.
+</Callout>
+
+<Exercise title="A judge for support replies" minutes={45}>
+  1. Label the six replies yourself, per criterion, before running the judge.
+  2. Run `judge.py` and compare its labels with yours.
+  3. Find one rubric change that would fix a disagreement, make it, and rerun just that
+     reply.
+
+  <div slot="hint">
+    Check each reply against the policy line by line: Plus members have 60 days, damaged
+    items must be reported within 48 hours, and support agents can approve refunds up to
+    £150.
+  </div>
+
+  <div slot="solution">
+
+  The labels the rubric intends:
+
+  | ID | correct | answers | no_overpromise | tone | overall |
+  | --- | --- | --- | --- | --- | --- |
+  | r01 | pass | pass | pass | pass | pass |
+  | r02 | fail: Plus members have 60 days | pass | pass | pass | fail |
+  | r03 | pass | pass | pass | pass | pass |
+  | r04 | pass: it states no policy fact | fail: doesn't check the claim | fail: £300 is over the £150 limit | pass | fail |
+  | r05 | pass | pass: asks for the one missing detail | pass | pass | pass |
+  | r06 | pass | fail: no next step if descaling doesn't help | pass | fail: blames the customer | fail |
+
+  Reasonable people may differ on r04's `correct` and r06's `answers`. If you and the
+  judge differ there, that's the kind of disagreement the rubric should settle. For
+  example, add to `answers`: "If the customer quotes an amount or a promise, the reply
+  must check it against the policy; repeating it unchecked fails." Rerun r04 alone by
+  putting just its line in a file. If the judge's reasoning shows it read the criterion differently from you,
+  add an example for that case to the rubric, then rerun the full calibration: a fix
+  for one reply can move others.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Use a judge for criteria that need judgement and can be written down; keep code for
+  the rest.
+- Write one criterion per label, define pass and fail with examples, provide the
+  reference, and allow "unknown".
+- Return typed verdicts with reasoning first, from a strong model that isn't the one
+  being judged.
+- Calibrate against two people: compare kappa with theirs, and check which way the
+  judge errs.
+- Fix the rubric from the disagreements, and recalibrate when the rubric, the model, or
+  the assistant changes.
+</KeyTakeaways>

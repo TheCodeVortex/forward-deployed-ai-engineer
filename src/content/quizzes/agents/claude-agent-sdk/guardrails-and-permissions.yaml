@@ -1,0 +1,33 @@
+questions:
+  - prompt: A path guard checks raw.startswith("workspace/"). Which input gets past it?
+    options:
+      - workspace/../../etc/passwd
+      - notes/todo.md
+      - .env
+      - None; startswith is enough
+    answer: 0
+    explanation: String checks miss ../ tricks, symlinks, absolute paths, and Windows backslashes. Resolve the path first, then check it's inside the workspace.
+  - prompt: In dontAsk mode, an agent's Bash call is denied. Why is removing Bash from tools safer than denying its calls?
+    options:
+      - Denials cost more tokens
+      - A denied call tells the model it may try another way, while a tool that doesn't exist leaves nothing to work around
+      - dontAsk mode ignores disallowed_tools
+      - Hooks can't see Bash calls
+    answer: 1
+    explanation: The SDK's denial message in dontAsk mode invites the model to use other tools. Removing the tool removes the option.
+  - prompt: What runs first when the agent requests a tool call?
+    options:
+      - allowed_tools
+      - The permission mode
+      - The can_use_tool callback
+      - PreToolUse hooks
+    answer: 3
+    explanation: The order is hooks, deny rules, ask rules, permission mode, allow rules, then can_use_tool. A hook deny holds whatever the rules after it say.
+  - prompt: The secure deployment guide recommends keeping API credentials out of the agent's container. How?
+    options:
+      - Mount ~/.aws read-only
+      - Put the key in the Dockerfile
+      - Route requests through a proxy outside the container that adds the credentials
+      - Pass the key as a command-line argument
+    answer: 2
+    explanation: An agent that's been tricked can't leak a credential it never had. The container's only network route is the proxy.

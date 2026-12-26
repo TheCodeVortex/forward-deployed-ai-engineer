@@ -1,0 +1,33 @@
+questions:
+  - prompt: A prompt says "Keep the summary short." Outputs range from 8 to 120 words. What's the best fix?
+    options:
+      - Add "VERY IMPORTANT" before the instruction
+      - State a number with the reason, such as "at most 40 words, because the queue view cuts off the rest", and check the length in code
+      - Lower the effort level so the model writes less
+      - Repeat the instruction at the start and end of the prompt
+    answer: 1
+    explanation: '"Short" is a guess the model makes differently each time. A number with a reason is unambiguous, and a check in code catches the replies that still go over.'
+  - prompt: Why give the reason behind a rule instead of just the rule?
+    options:
+      - It makes the prompt longer, which improves quality
+      - Models ignore rules without reasons
+      - The model can apply the reason to cases the rule doesn't mention
+      - Reasons are required by the API for system prompts
+    answer: 2
+    explanation: A rule covers the cases you thought of. A reason, such as "the next agent would search for a number you invent", lets the model handle related cases, like a partial order number, sensibly.
+  - prompt: Your old prompt says "CRITICAL - you MUST ALWAYS use the search tool." On Claude Opus 5.6, the model now searches even for greetings. What should you change?
+    options:
+      - Rewrite it in normal language with when and why, such as "Use the search tool when the answer depends on current order data"
+      - Add another CRITICAL rule saying not to search for greetings
+      - Force the tool choice so the model can't skip it
+      - Nothing; this is expected behavior
+    answer: 0
+    explanation: Current models read the system prompt closely, and emphatic language makes them apply a rule too broadly. State when the rule applies, and why, once. Forcing the tool choice also returns a 400 on current models.
+  - prompt: You rewrite a prompt and the pass rate on 8 cases goes from 5 to 6. What can you conclude?
+    options:
+      - The new prompt is 12.5 percentage points better
+      - The new prompt is better, because it passed more cases
+      - Very little; on 8 cases, a difference of one could be noise, so read the failures and grow the set
+      - The old prompt should be kept, since the change is small
+    answer: 2
+    explanation: With one discordant case, the sign test can't tell the prompts apart. Small sets are useful for spotting failures, such as a wrong format, and for reading what goes wrong, not for measuring small improvements.

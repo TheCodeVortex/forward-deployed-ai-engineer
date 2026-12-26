@@ -1,0 +1,99 @@
+---
+/**
+ * "Where am I" box for a lesson: the module (or the track, for tracks without modules),
+ * the reader's progress in it, and its lessons with checks. Shown in the right rail on
+ * wide screens and in the lesson footer below that.
+ */
+import LessonList from './LessonList.astro';
+import Meter from './Meter.astro';
+import ProgressBar from './ProgressBar.astro';
+import { LEARNABLE_TYPES, locate } from '~/lib/curriculum';
+
+interface Props {
+  class?: string;
+}
+
+const { entry } = Astro.locals.starlightRoute;
+const { track, module } = LEARNABLE_TYPES.has(entry.data.type) ? await locate(entry.id) : {};
+const scope = module ?? (track && track.modules.length === 0 ? track : undefined);
+const label = module?.label ?? track?.label;
+const href = module ? module.entryHref : track?.entryHref;
+---
+
+{scope && label && (
+  <Meter
+    as="section"
+    class:list={['fp-module-progress', Astro.props.class]}
+    lessons={scope.lessons}
+    total={scope.total}
+    available={scope.available}
+    aria-label={`Progress in ${label}`}
+  >
+    <p class="fp-module-progress__eyebrow">{module ? 'Module' : 'Track'}</p>
+    <p class="fp-module-progress__title">{href ? <a href={href}>{label}</a> : label}</p>
+    <ProgressBar label={`${label} progress`} total={scope.total} size="sm" />
+    <p class="fp-module-progress__count">
+      <span data-fp-count>0</span> of {scope.total} lessons complete
+    </p>
+    <LessonList lessons={scope.lessons} total={scope.total} compact />
+  </Meter>
+)}
+
+<style>
+  .fp-module-progress {
+    display: grid;
+    gap: 0.5rem;
+    padding: 1rem;
+    border: 1px solid var(--fp-border);
+    border-radius: var(--fp-radius);
+    background: var(--fp-surface);
+  }
+  .fp-module-progress p {
+    margin: 0;
+  }
+  .fp-module-progress__eyebrow {
+    color: var(--fp-text-subtle);
+    font-size: var(--fp-text-xs);
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+  .fp-module-progress__title {
+    color: var(--fp-text-strong);
+    font-size: var(--fp-text-sm);
+    font-weight: 650;
+  }
+  .fp-module-progress__title a {
+    color: inherit;
+    text-decoration: none;
+  }
+  .fp-module-progress__title a:hover {
+    color: var(--fp-accent);
+  }
+  .fp-module-progress__count {
+    color: var(--fp-text-muted);
+    font-size: var(--fp-text-xs);
+    font-variant-numeric: tabular-nums;
+  }
+  .fp-module-progress :global(.fp-lessons) {
+    margin-top: 0.25rem;
+    padding-top: 0.5rem;
+    border-top: 1px solid var(--fp-border);
+  }
+  .fp-module-progress :global(.fp-lessons__item) {
+    font-size: var(--fp-text-xs);
+    min-height: 1.625rem;
+    gap: 0.5rem;
+  }
+  .fp-module-progress :global(.fp-lessons__item a[aria-current='page']) {
+    color: var(--fp-accent);
+    font-weight: 600;
+  }
+  .fp-module-progress :global(.fp-check) {
+    width: 0.875rem;
+    height: 0.875rem;
+  }
+  .fp-module-progress :global(.fp-pill) {
+    display: none;
+  }
+</style>

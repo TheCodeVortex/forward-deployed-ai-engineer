@@ -1,0 +1,33 @@
+questions:
+  - prompt: Four AI applications each need the same three internal systems. How does MCP change the number of integrations?
+    options:
+      - From 12 to 1
+      - From 12 to 7, since each system gets one server and each application one client implementation
+      - From 7 to 12
+      - It doesn't change; MCP only adds a protocol
+    answer: 1
+    explanation: MCP turns N times M integrations into N plus M. Three servers and four clients replace twelve point-to-point integrations.
+  - prompt: Which capability is chosen by the user, for example as a slash command?
+    options:
+      - Prompts
+      - Tools
+      - Resources
+      - Elicitation
+    answer: 0
+    explanation: Tools are model-controlled, resources application-controlled, and prompts user-controlled templates.
+  - prompt: A hosted assistant on your servers needs a ticketing integration that two other applications will share. Which transport fits?
+    options:
+      - stdio, started as a subprocess of each application
+      - HTTP with server-sent events
+      - Streamable HTTP, as one remote service
+      - No transport; paste the data into the prompt
+    answer: 2
+    explanation: Streamable HTTP suits remote servers shared by many clients. The older SSE transport is deprecated, and stdio is for local servers.
+  - prompt: One internal agent needs two tools, and no other application will use them. What's the better design?
+    options:
+      - An MCP server, since MCP is the standard
+      - A remote MCP server with OAuth
+      - Three MCP servers, one per tool
+      - Define the tools in the agent's own code, and move them to a server if other hosts need them later
+    answer: 3
+    explanation: A server adds a process and a protocol. It pays off when several hosts share an integration.

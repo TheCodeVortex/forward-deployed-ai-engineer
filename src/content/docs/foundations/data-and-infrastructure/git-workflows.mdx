@@ -1,0 +1,465 @@
+---
+title: Git workflows
+description: Work in customer repositories with confidence, using branches, pull requests, rebasing, conflict resolution, clean history, and recovery from common mistakes.
+type: lesson
+status: complete
+level: beginner
+estimatedTime: 50
+objectives:
+  - Use a branch and pull request workflow that fits the customer's rules
+  - Rebase, squash, and resolve conflicts
+  - Write commit messages and pull requests reviewers can use
+  - Recover from common Git mistakes, including a committed secret
+tags: [foundations, git, collaboration]
+lastUpdated: 2026-12-25
+lastVerified: 2026-12-25
+sources:
+  - label: Git documentation
+    url: https://git-scm.com/docs
+  - label: Pro Git (free book)
+    url: https://git-scm.com/book/en/v2
+  - label: GitHub CLI manual
+    url: https://cli.github.com/manual/
+  - label: git filter-repo
+    url: https://github.com/newren/git-filter-repo
+sidebar:
+  order: 3
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz, Steps } from '~/components/mdx';
+
+As an FDE you'll commit to repositories you don't own: the customer's monorepo, a
+partner's integration code, a shared prototype. Their reviewers judge your work
+partly by how it arrives. A focused pull request with a clear history gets merged.
+A 3,000-line branch full of `wip` commits waits for weeks.
+
+Everything here works with any recent Git. The examples ran on Git 2.49.
+
+## Set up Git once
+
+A few settings make everything below smoother:
+
+```sh
+git config --global user.name "Your Name"
+git config --global user.email "you@example.com"
+git config --global push.autoSetupRemote true   # first push creates the remote branch
+git config --global rebase.autoStash true       # rebase even with uncommitted changes
+git config --global merge.conflictStyle zdiff3  # show the original text in conflicts
+git config --global rerere.enabled true         # remember how you resolved conflicts
+git config --global core.editor "code --wait"   # or vim, nano, ...
+```
+
+<Callout type="tip">
+  Use a separate email per customer if their policy requires it. `git config
+  user.email` without `--global`, run inside their repository, overrides the global
+  value for that repository only.
+</Callout>
+
+## Branches, commits, and pull requests
+
+The workflow nearly every team uses:
+
+<Steps>
+
+1. Update your copy of the main branch, then create a branch for one change:
+
+   ```sh
+   git switch main
+   git pull
+   git switch --create fix/dedupe-webhooks
+   ```
+
+2. Commit in small, logical steps. Stage only what belongs together:
+
+   ```sh
+   git add --patch          # choose hunks one by one
+   git commit
+   ```
+
+3. Push the branch and open a pull request:
+
+   ```sh
+   git push
+   gh pr create --draft --fill
+   ```
+
+4. Address review comments with new commits, keep the branch up to date with
+   `main` (next section), and mark the PR ready when CI passes.
+
+</Steps>
+
+A pull request description should answer what a reviewer needs in order to approve:
+
+```md
+## What
+Deduplicate helpdesk webhooks by event ID before triage runs.
+
+## Why
+The helpdesk retries deliveries that take more than 10 seconds, so slow triage
+runs were processing the same ticket twice (about 3% of tickets last week).
+
+## How I tested it
+- New unit tests for duplicate and out-of-order deliveries
+- Replayed 500 recorded webhooks from staging: 0 duplicates processed
+
+## Risk
+Low. Events without an ID are processed as before, and logged.
+```
+
+Keep pull requests small, ideally under 400 changed lines. Review quality drops
+sharply above that, and so does the chance it gets reviewed this week. Split big
+work into a chain of PRs that each make sense alone.
+
+<Callout type="in-the-field">
+  Before your first commit to a customer repository, read `CONTRIBUTING.md`, the
+  CI configuration, and `CODEOWNERS`, and look at a few recently merged PRs. Copy
+  their branch names, commit style, and PR template. Ask whether they require
+  signed commits, a ticket number in every PR, or a security review for new
+  dependencies. Following their process is how you earn the access you need later.
+</Callout>
+
+## Commit messages people can use
+
+Six months from now, someone will run `git log` or `git blame` on your code to
+find out why it's written that way. Give them the answer:
+
+```text
+Route refund tickets to finance
+
+Refund requests were landing in the general support queue, where they
+waited two days on average before someone forwarded them. Finance
+asked for them directly.
+
+Refs: SUP-1423
+```
+
+- The **subject line** says what the commit does, in the imperative ("Route",
+  not "Routed" or "Routing"), in about 50 characters, with no trailing period.
+- The **body**, after a blank line, explains why. The diff already shows what.
+- Each commit should be one logical change that builds and passes tests.
+
+If the repository uses [Conventional Commits](https://www.conventionalcommits.org/)
+(`fix: route refund tickets to finance`), follow it. Tools may generate changelogs
+from those prefixes.
+
+## Rebasing and resolving conflicts
+
+While you work, `main` moves on. To bring your branch up to date, **rebase** it:
+Git replays your commits on top of the latest `main`, as if you had started from
+there.
+
+```sh
+git fetch origin
+git rebase origin/main
+```
+
+| | Rebase | Merge `main` into your branch |
+| --- | --- | --- |
+| History | Linear: your commits on top of `main` | Adds a merge commit each time you update |
+| Commit IDs | Rewritten, so you must force-push | Unchanged |
+| Best for | Your own branch, before and during review | Shared branches other people have pulled |
+
+Never rebase a branch someone else is also committing to. After a rebase, push
+with `--force-with-lease`, which refuses to overwrite the remote branch if someone
+pushed to it since you last fetched:
+
+```sh
+git push --force-with-lease
+```
+
+When your commit and `main` change the same lines, the rebase stops with a
+conflict:
+
+```text
+Auto-merging config.py
+CONFLICT (content): Merge conflict in config.py
+error: could not apply 24a9d69... Ask for shorter, friendlier answers
+```
+
+Git writes both versions into the file. With `zdiff3` you also see the original
+text, which makes the intent of each side clear:
+
+```text title="config.py"
+<<<<<<< HEAD
+SYSTEM_PROMPT = "You are a support assistant for Acme Cloud."
+||||||| parent of 24a9d69 (Ask for shorter, friendlier answers)
+SYSTEM_PROMPT = "You are a support assistant."
+=======
+SYSTEM_PROMPT = "You are a friendly support assistant. Keep answers short."
+>>>>>>> 24a9d69 (Ask for shorter, friendlier answers)
+MAX_TOKENS = 1024
+```
+
+During a rebase, `HEAD` is the branch you're rebasing onto (`main`, which added
+the product name), and the bottom section is your commit (which changed the
+tone). Here the right resolution keeps both changes:
+
+```python title="config.py"
+SYSTEM_PROMPT = "You are a friendly support assistant for Acme Cloud. Keep answers short."
+MAX_TOKENS = 1024
+```
+
+Then mark it resolved, continue, and run the tests before you push:
+
+```sh
+git add config.py
+git rebase --continue
+```
+
+`git rebase --abort` returns everything to how it was before the rebase started,
+if you'd rather stop and think.
+
+<Callout type="warning">
+  Resolving a conflict is a code change. Don't just pick one side to make the
+  markers go away: understand what both changes were for, combine them, and run
+  the tests. Most bugs introduced during rebases come from a hasty resolution.
+</Callout>
+
+## Cleaning up history before review
+
+Your branch's history while you work is for you. The history you submit is for
+reviewers. **Interactive rebase** lets you rewrite your own commits before anyone
+depends on them:
+
+```sh
+git rebase --interactive main
+```
+
+Git opens a to-do list in your editor, one line per commit, oldest first. Change
+the word at the start of each line, save, and close:
+
+| Command | Effect |
+| ------- | ------ |
+| `pick` | Keep the commit as it is |
+| `reword` | Keep the changes, edit the message |
+| `fixup` | Fold into the commit above, and discard this message |
+| `squash` | Fold into the commit above, and combine the messages |
+| `drop` | Remove the commit |
+
+You can also reorder lines to reorder commits. When you know a commit is a fix to
+an earlier one, record that as you go and let Git place it for you:
+
+```sh
+git commit --fixup <commit>          # creates "fixup! <subject of commit>"
+git rebase --interactive --autosquash main
+```
+
+## Undoing mistakes safely
+
+| Situation | Command |
+| --------- | ------- |
+| Discard uncommitted changes to a file | `git restore <file>` |
+| Unstage a file, keeping the changes | `git restore --staged <file>` |
+| Fix the last commit's message or add a forgotten file | `git commit --amend` |
+| Undo the last commit, keeping its changes staged | `git reset --soft HEAD~1` |
+| Undo a commit that's already pushed to a shared branch | `git revert <commit>` (adds a new commit that reverses it) |
+| Put work aside to switch branches | `git stash`, later `git stash pop` |
+| Get back something you "lost" | `git reflog` |
+
+`git reset --hard`, `git rebase`, and `git commit --amend` all look destructive,
+but by default Git keeps every commit you've had checked out for at least 30 days. The
+**reflog** lists where `HEAD` has been, so you can go back:
+
+```text
+$ git reset --hard HEAD~1
+HEAD is now at 7173bd2 Add assistant config
+$ git reflog -3
+7173bd2 HEAD@{0}: reset: moving to HEAD~1
+24a9d69 HEAD@{1}: commit: Ask for shorter, friendlier answers
+7173bd2 HEAD@{2}: checkout: moving from main to feature/tone
+$ git reset --hard HEAD@{1}
+HEAD is now at 24a9d69 Ask for shorter, friendlier answers
+```
+
+In PowerShell, quote it as `'HEAD@{1}'`, because braces mean something there. If
+a rebase went wrong, `git reset --hard ORIG_HEAD` returns to where the branch was
+before it. The one thing the reflog can't recover is uncommitted work, so commit
+or stash before anything risky.
+
+### If you commit a secret
+
+<Steps>
+
+1. **Rotate the credential first.** Revoke the key and issue a new one. Once it
+   has been pushed, assume someone has it: bots scan public repositories within
+   minutes, and even private repositories are cloned to many laptops and CI
+   runners.
+2. Remove it from the code, load it from the environment instead, and add the file
+   that held it to `.gitignore`.
+3. If it never left your machine, rewrite your local commits (`git commit --amend`
+   or an interactive rebase) before you push.
+4. If it was pushed, tell the repository owner. Removing it from history means
+   rewriting every commit since, with a tool such as `git filter-repo`, and
+   everyone re-cloning. That's their decision, and it doesn't replace step 1.
+
+</Steps>
+
+Prevention is cheaper: keep `.env` in `.gitignore` from the first commit, run a
+secret scanner such as gitleaks in a pre-commit hook, and turn on push protection
+if the host offers it. [Secrets and configuration](/foundations/data-and-infrastructure/secrets-and-configuration/)
+covers where secrets should live instead.
+
+<Exercise title="Clean up a messy branch" minutes={25}>
+  This script creates a repository with a feature branch whose history needs work
+  before review. It uses fixed dates, so your commit IDs match the ones below.
+
+  ```sh title="make-messy-branch.sh"
+  #!/usr/bin/env sh
+  # Creates ./messy-repo: a main branch, and a feature branch with messy history.
+  set -e
+  rm -rf messy-repo
+  mkdir messy-repo
+  cd messy-repo
+  git init --quiet --initial-branch=main
+  git config user.name "Practice User"
+  git config user.email "practice@example.com"
+  git config core.autocrlf false
+
+  # Fixed dates, so everyone gets the same commit hashes.
+  export GIT_AUTHOR_DATE="2026-12-01T09:00:00Z" GIT_COMMITTER_DATE="2026-12-01T09:00:00Z"
+
+  routes() {
+    printf 'ROUTES = {%s}\n\n\ndef route(category: str) -> str:\n%b    return ROUTES.get(category, "support")\n' "$1" "$2" > triage.py
+  }
+  commit() { git add --all && git commit --quiet --message "$1"; }
+
+  routes '"billing": "finance", "bug": "engineering"' ''
+  commit "Add ticket routing"
+
+  git switch --quiet --create feature/refund-routing
+  routes '"billing": "finance", "bug": "engineering", "refnud": "finance"' ''
+  commit "wip"
+  routes '"billing": "finance", "bug": "engineering", "refund": "finance"' ''
+  commit "fix typo"
+  printf 'from triage import route\n\n\ndef test_refunds_go_to_finance():\n    assert route("refund") == "finance"\n' > test_triage.py
+  commit "tests"
+  printf '\n\ndef test_unknown_category_goes_to_default_queue():\n    assert route("other") == "support"\n' >> test_triage.py
+  commit "oops forgot a test"
+  routes '"billing": "finance", "bug": "engineering", "refund": "finance"' '    print(category)\n'
+  commit "debugging"
+  routes '"billing": "finance", "bug": "engineering", "refund": "finance"' ''
+  commit "remove print"
+
+  # Meanwhile, a teammate changes the same line on main.
+  git switch --quiet main
+  routes '"billing": "finance", "bug": "engineering", "outage": "on-call"' ''
+  commit "Route outage tickets to on-call"
+  git switch --quiet feature/refund-routing
+  echo "Created messy-repo on branch feature/refund-routing"
+  ```
+
+  Run it with `sh make-messy-branch.sh` (on Windows, in Git Bash), then
+  `cd messy-repo` and look at the history with `git log --oneline --graph --all`:
+
+  ```text
+  * b80d21c remove print
+  * b6015c0 debugging
+  * 8250a77 oops forgot a test
+  * 78141eb tests
+  * 1f6e7f8 fix typo
+  * cb8b3ed wip
+  | * e46d308 Route outage tickets to on-call
+  |/
+  * 1d85663 Add ticket routing
+  ```
+
+  Turn the branch into exactly two commits on top of the current `main`:
+  "Route refund tickets to finance", with a body that says why, and "Add tests for
+  ticket routing". Then check that the tests pass with `uvx pytest`.
+
+  <div slot="hint">
+    Do it in two steps. First clean up the history where it is, with
+    `git rebase --interactive $(git merge-base main HEAD)`, so you only rewrite and
+    don't move anything yet. Then `git rebase main`, and resolve the one conflict.
+    The "debugging" and "remove print" commits cancel each other out.
+  </div>
+
+  <div slot="solution">
+
+  **Step 1: clean up in place.** Rebasing onto the commit where the branch started
+  rewrites the history without moving it, so there can be no conflicts yet:
+
+  ```sh
+  git rebase --interactive $(git merge-base main HEAD)
+  ```
+
+  Edit the to-do list to:
+
+  ```text
+  reword cb8b3ed wip
+  fixup 1f6e7f8 fix typo
+  reword 78141eb tests
+  fixup 8250a77 oops forgot a test
+  drop b6015c0 debugging
+  drop b80d21c remove print
+  ```
+
+  Git opens your editor twice, once for each `reword`. Write:
+
+  ```text
+  Route refund tickets to finance
+
+  Refund requests were landing in the general support queue.
+  ```
+
+  and then `Add tests for ticket routing`. The branch now has two commits. From
+  here, your commit IDs differ from the ones shown, because rewriting a commit
+  records the current time.
+
+  **Step 2: move onto `main`.**
+
+  ```sh
+  git rebase main
+  ```
+
+  ```text
+  Auto-merging triage.py
+  CONFLICT (content): Merge conflict in triage.py
+  error: could not apply f12c52d... Route refund tickets to finance
+  ```
+
+  Both sides added a route to the same line. Keep both:
+
+  ```python title="triage.py"
+  ROUTES = {"billing": "finance", "bug": "engineering", "outage": "on-call", "refund": "finance"}
+
+
+  def route(category: str) -> str:
+      return ROUTES.get(category, "support")
+  ```
+
+  ```sh
+  git add triage.py
+  git rebase --continue
+  uvx pytest -q
+  git log --oneline --graph
+  ```
+
+  ```text
+  2 passed in 0.03s
+  * 41e41d5 Add tests for ticket routing
+  * ea1e6f3 Route refund tickets to finance
+  * e46d308 Route outage tickets to on-call
+  * 1d85663 Add ticket routing
+  ```
+
+  Cleaning up before moving the branch is a good habit. If you squash and rebase in
+  one step, Git replays the messy commits one by one onto `main`, and you resolve
+  the same conflict several times: once for "wip", again for "fix typo".
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Work on short-lived branches, open small pull requests, and describe what
+  changed, why, how you tested it, and the risk.
+- Follow the customer's conventions for branches, commits, reviews, and signing.
+- Rebase your own branch onto `main` and push with `--force-with-lease`. Never
+  rebase a branch other people are committing to.
+- Resolve conflicts by understanding both sides, then run the tests.
+- Use interactive rebase to submit clean history, and the reflog to recover from
+  almost anything.
+- If a secret is committed, rotate it first. Rewriting history comes second.
+</KeyTakeaways>

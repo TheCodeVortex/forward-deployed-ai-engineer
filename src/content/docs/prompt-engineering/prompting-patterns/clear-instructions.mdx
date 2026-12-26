@@ -1,0 +1,523 @@
+---
+title: Clear instructions
+description: Write prompts that say exactly what you want (context, task, constraints, and format), remove the ambiguities that make output inconsistent, and measure whether the rewrite helped.
+type: lesson
+status: complete
+level: beginner
+estimatedTime: 40
+prerequisites:
+  - claude-api/api-essentials/system-prompts
+objectives:
+  - Write prompts with explicit context, task, constraints, and format
+  - Remove ambiguity that causes inconsistent output
+  - Explain why to give reasons with instructions
+  - Compare two prompts on labeled cases, scored in code
+tags: [prompt-engineering, prompting, evals]
+lastUpdated: 2026-12-25
+lastVerified: 2026-12-25
+sources:
+  - label: Prompting best practices (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices
+  - label: Prompting Claude Opus 5.6 (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-6
+  - label: Prompt engineering overview (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/overview
+sidebar:
+  order: 1
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz, Term } from '~/components/mdx';
+
+Most prompt problems are communication problems. The model does what the prompt says,
+and a vague prompt says less than you think: it leaves the audience, the length, the
+format, and the edge cases for the model to guess. Each guess is reasonable, and they
+differ from run to run, which is what "inconsistent output" usually means.
+
+This track pairs every pattern with a measurement, because a prompt change you
+haven't measured is a guess too. This lesson builds the tool for that: a script that
+runs two prompts on the same labeled cases and scores each answer in code. The
+scripts in this track are in Python; the prompts work the same from any SDK.
+
+## The new-colleague test
+
+Before you send a prompt, imagine handing it to a capable colleague who started this
+morning and knows nothing about the project. Would they know who the output is for,
+what a good result looks like, and what to do with an odd case? If they'd have
+questions, the model has them too, and it answers them by guessing.
+
+Anthropic's guidance describes the model the same way: brilliant, and new to your
+norms and workflows. The more precisely you explain what you want, the better the
+result. Current Claude models follow instructions closely, so being specific pays off
+more than it did with older models. If you want more than the task strictly requires,
+ask for it.
+
+## Context, task, constraints, format
+
+A clear prompt covers four things. The structure of the whole system prompt is in
+[System prompts](/claude-api/api-essentials/system-prompts/); here the focus is on
+each instruction.
+
+- **Context:** who reads the output, where it appears, and why it matters. "Agents
+  read this in a queue view that cuts off after 40 words" explains a dozen decisions
+  you'd otherwise have to spell out.
+- **Task:** one clear verb and its object. "Write the handoff note for this ticket",
+  not "look at this ticket".
+- **Constraints:** limits and rules, each stated so it can be checked: a word count,
+  a list of allowed values, what to do when information is missing.
+- **Format:** the exact shape of the answer, shown rather than described. A template
+  line such as `[category] What happened. Next: action` beats a paragraph about it.
+
+Here are two prompts for the same job: a one-line handoff note that the next support
+agent reads in their queue.
+
+```txt title="Vague"
+You are a helpful support assistant.
+
+Summarize this ticket:
+<the ticket>
+```
+
+The clear version is the `CLEAR` variant in the script below. It says who reads the
+note and where, limits it to 40 words and says why, covers the order number in both
+directions (copy it if there is one, don't invent one if there isn't), and shows the
+format as a template. It also settles the one ambiguous case in the data: a broken
+item that was also overcharged is `damaged`.
+
+## Measure the difference
+
+`compare_prompts.py` runs prompt variants on the same labeled cases, scores every
+answer with a function you write, and reports the pass rate of each variant. It then
+compares the variants case by case, with the sign test from
+[Benchmarks vs. your own data](/llm-fundamentals/choosing-models/benchmarks-vs-your-own-data/),
+to tell a real difference from noise. Later lessons in this track reuse it.
+
+```python title="compare_prompts.py"
+"""Run prompt variants on the same labeled cases, score every answer in code, and compare.
+
+Import it from your own script:
+
+    from compare_prompts import Variant, compare
+"""
+
+import asyncio
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from math import comb
+from statistics import mean
+from typing import Any, Literal
+
+import anthropic
+
+MODEL = "claude-opus-5-6"
+Effort = Literal["low", "medium", "high", "xhigh", "max"]
+Case = dict[str, Any]  # one labeled case; it needs an "id"
+# A scorer returns None when the answer is acceptable, or the reason it isn't.
+Scorer = Callable[[Case, str], str | None]
+
+
+@dataclass
+class Variant:
+    name: str
+    system: str
+    user: Callable[[Case], str]  # builds the user message for one case
+    effort: Effort | None = None  # overrides compare()'s effort for this variant
+
+
+@dataclass
+class Outcome:
+    variant: str
+    case_id: str
+    problem: str | None
+    output_tokens: int
+    seconds: float
+    text: str
+
+
+def sign_test(wins: int, losses: int) -> float:
+    """Two-sided exact sign test: how likely is a split this uneven if the variants are equal?"""
+    n = wins + losses
+    if n == 0:
+        return 1.0
+    tail = sum(comb(n, k) for k in range(min(wins, losses) + 1)) / 2**n
+    return min(1.0, 2 * tail)
+
+
+async def _run(
+    client: anthropic.AsyncAnthropic,
+    limit: asyncio.Semaphore,
+    variant: Variant,
+    case: Case,
+    score: Scorer,
+    model: str,
+    effort: Effort,
+    max_tokens: int,
+) -> Outcome:
+    async with limit:
+        start = time.perf_counter()
+        response = await client.messages.create(
+            model=model,
+            max_tokens=max_tokens,
+            system=variant.system,
+            output_config={"effort": variant.effort or effort},
+            messages=[{"role": "user", "content": variant.user(case)}],
+        )
+        seconds = time.perf_counter() - start
+    text = "".join(block.text for block in response.content if block.type == "text")
+    if response.stop_reason == "end_turn":
+        problem = score(case, text)
+    else:
+        problem = f"stop_reason {response.stop_reason}"
+    return Outcome(variant.name, case["id"], problem, response.usage.output_tokens, seconds, text)
+
+
+async def _compare(
+    variants: list[Variant],
+    cases: list[Case],
+    score: Scorer,
+    model: str,
+    effort: Effort,
+    runs: int,
+    max_tokens: int,
+    concurrency: int,
+) -> list[Outcome]:
+    client = anthropic.AsyncAnthropic()
+    limit = asyncio.Semaphore(concurrency)
+    jobs = [
+        _run(client, limit, v, c, score, model, effort, max_tokens)
+        for v in variants
+        for c in cases
+        for _ in range(runs)
+    ]
+    return await asyncio.gather(*jobs)
+
+
+def report(variants: list[Variant], outcomes: list[Outcome]) -> None:
+    print(f"{'variant':<30}{'pass rate':>10}{'out tokens':>12}{'mean s':>8}")
+    for v in variants:
+        rows = [o for o in outcomes if o.variant == v.name]
+        rate = mean(o.problem is None for o in rows)
+        tokens = mean(o.output_tokens for o in rows)
+        print(f"{v.name:<30}{rate:>10.0%}{tokens:>12.0f}{mean(o.seconds for o in rows):>8.1f}")
+
+    # With repeated runs, a case counts as passed only if every run passed.
+    passed: dict[tuple[str, str], bool] = {}
+    for o in outcomes:
+        key = (o.variant, o.case_id)
+        passed[key] = passed.get(key, True) and o.problem is None
+    case_ids = sorted({o.case_id for o in outcomes})
+    base = variants[0].name
+    for v in variants[1:]:
+        wins = sum(passed[v.name, c] and not passed[base, c] for c in case_ids)
+        losses = sum(passed[base, c] and not passed[v.name, c] for c in case_ids)
+        p = sign_test(wins, losses)
+        verdict = "likely a real difference" if p < 0.05 else "could be noise"
+        print(f"\n{v.name} vs {base}: better on {wins}, worse on {losses}, p = {p:.2f} ({verdict})")
+
+    for v in variants:
+        failures: dict[str, str] = {}  # the first problem seen for each failed case
+        for o in outcomes:
+            if o.variant == v.name and o.problem:
+                failures.setdefault(o.case_id, o.problem)
+        for case_id, problem in list(failures.items())[:3]:
+            print(f"  {v.name} failed {case_id}: {problem}")
+        if len(failures) > 3:
+            print(f"  ... and {len(failures) - 3} more cases")
+
+
+def compare(
+    variants: list[Variant],
+    cases: list[Case],
+    score: Scorer,
+    *,
+    model: str = MODEL,
+    effort: Effort = "low",
+    runs: int = 1,
+    max_tokens: int = 4000,
+    concurrency: int = 5,
+) -> list[Outcome]:
+    """Run every variant on every case, print a comparison, and return all outcomes."""
+    outcomes = asyncio.run(
+        _compare(variants, cases, score, model, effort, runs, max_tokens, concurrency)
+    )
+    report(variants, outcomes)
+    return outcomes
+```
+
+The handoff-note comparison defines the two variants and a scorer that checks
+everything the clear prompt asks for:
+
+```python title="handoff_notes.py"
+"""Compare a vague and a clear prompt for ticket handoff notes, scored by checks in code.
+
+Usage: python handoff_notes.py   (reads tickets.jsonl; needs compare_prompts.py next to it)
+"""
+
+import json
+import re
+from pathlib import Path
+
+from compare_prompts import Case, Variant, compare
+
+CATEGORIES = {"billing", "damaged", "delivery", "account", "other"}
+MAX_WORDS = 40
+
+VAGUE = Variant(
+    name="vague",
+    system="You are a helpful support assistant.",
+    user=lambda case: f"Summarize this ticket:\n\n{case['ticket']}",
+)
+
+CLEAR = Variant(
+    name="clear",
+    system=f"""You write handoff notes for the support team of an online homeware shop.
+
+Context: when an agent ends a shift, open tickets move to the next agent. The queue
+view shows one line per ticket, cut off after {MAX_WORDS} words, and agents decide
+what to pick up from that line alone.
+
+Task: write the handoff note for the ticket you're given.
+
+Constraints:
+- At most {MAX_WORDS} words, because the queue view cuts off the rest.
+- Include the order number exactly as written, if the ticket has one. If it has
+  none, don't mention an order number: the next agent would search for it.
+- State facts from the ticket only. Agents act on the note, so a guess becomes a
+  mistake.
+
+Format: one line, exactly like this:
+[category] What the customer reports. Next: the action the next agent should take.
+
+category is one of: billing, damaged, delivery, account, other. Use damaged for
+anything that arrived broken, even if the ticket also mentions a charge.""",
+    user=lambda case: f"<ticket>\n{case['ticket']}\n</ticket>",
+)
+
+NOTE = re.compile(r"^\[(\w+)\] (.+) Next: (.+)$")
+
+
+def score(case: Case, text: str) -> str | None:
+    note = text.strip()
+    match = NOTE.match(note)
+    if not match:
+        return "not in the '[category] ... Next: ...' format"
+    if match.group(1) not in CATEGORIES:
+        return f"unknown category {match.group(1)!r}"
+    if match.group(1) != case["category"]:
+        return f"category {match.group(1)}, expected {case['category']}"
+    if len(note.split()) > MAX_WORDS:
+        return f"{len(note.split())} words"
+    orders = re.findall(r"SO-\d{6}", note)
+    if case["order"] and case["order"] not in orders:
+        return "order number missing"
+    if not case["order"] and orders:
+        return "order number invented"
+    return None
+
+
+def main() -> None:
+    lines = Path("tickets.jsonl").read_text(encoding="utf-8").splitlines()
+    cases = [json.loads(line) for line in lines if line]
+    compare([VAGUE, CLEAR], cases, score, effort="low", runs=3)
+
+
+if __name__ == "__main__":
+    main()
+```
+
+Each line of `tickets.jsonl` holds a ticket and what a correct note must contain:
+
+```json title="tickets.jsonl"
+{"id": "h01", "ticket": "Hi, I was charged twice for order SO-104233 on 3 December. Can you refund one of the charges? Thanks, Priya", "category": "billing", "order": "SO-104233"}
+{"id": "h02", "ticket": "The lamp I ordered (SO-104871) arrived with a cracked base. I'd like a replacement, not a refund.", "category": "damaged", "order": "SO-104871"}
+{"id": "h03", "ticket": "Tracking has said 'out for delivery' for four days now. Order SO-105002. Where is it??", "category": "delivery", "order": "SO-105002"}
+{"id": "h04", "ticket": "I can't log in. The reset email never arrives, I've checked spam. My account email is the same one I'm writing from.", "category": "account", "order": null}
+{"id": "h05", "ticket": "Do you ship to Norway, and if so how long does it usually take?", "category": "other", "order": null}
+{"id": "h06", "ticket": "Order SO-105310: the parcel arrived but the box was crushed and two of the six glasses are broken. Also I was charged for express shipping and it took a week.", "category": "damaged", "order": "SO-105310"}
+{"id": "h07", "ticket": "Please delete my account and all my data. I don't want any more emails.", "category": "account", "order": null}
+{"id": "h08", "ticket": "Where's my refund? You said 5 to 7 days and it's been three weeks. SO-103998.", "category": "billing", "order": "SO-103998"}
+```
+
+```sh
+uv add anthropic
+uv run handoff_notes.py
+```
+
+Expect a report of this shape:
+
+```txt
+variant                        pass rate  out tokens  mean s
+vague                                <%>         <n>     <s>
+clear                                <%>         <n>     <s>
+
+clear vs vague: better on <n>, worse on <n>, p = <p> (...)
+  vague failed h01: not in the '[category] ... Next: ...' format
+  ...
+```
+
+Expect the vague prompt to fail most cases on format alone: nothing told it the
+format, so it can't match one. That's the point, and also the limit of this
+comparison: a scorer can only check what you wrote down. Look at the failures of the
+clear prompt too. Each one is either a gap in the prompt (an ambiguity you didn't
+settle) or a gap in the labels (a case where the right answer is debatable). Fix the
+first in the prompt and the second in the data.
+
+<Callout type="note">
+  Eight tickets is enough to see a format failure, not to detect a small
+  improvement. For decisions that matter, grow the set to 30 or more real cases.
+  [Evals](/evals/) covers building them.
+</Callout>
+
+## Giving reasons, not just rules
+
+A rule tells the model what to do in the cases you thought of. A reason lets it
+handle the ones you didn't. Compare:
+
+```txt
+Never mention an order number unless the ticket contains one.
+```
+
+```txt
+If the ticket has no order number, don't mention one: the next agent would search
+for it.
+```
+
+From the second, the model can work out that a partial number ("my order ending
+4233") shouldn't be completed into a full one, which the first never mentions.
+Anthropic's guidance gives the same advice: explain why a behavior matters, and the
+model generalizes from the explanation.
+
+Reasons also replace emphasis. Prompts written for older models are full of
+"CRITICAL", "MUST", and "NEVER" in capitals. Current models read the system prompt
+closely, and shouting makes them apply a rule too broadly. Write the rule once, in
+normal language, with its reason.
+
+## Common ambiguities
+
+Each of these makes the model guess. Each has a fix you can check in code.
+
+| Ambiguous | Why | Clearer |
+| --- | --- | --- |
+| "Keep it short" | Short for a tweet or for a report? | "At most 40 words", and enforce it in code. |
+| "Be professional" | A tone, not a behavior | Describe the reader and the situation: "a customer who has waited three weeks" |
+| "Don't use Markdown" | Says what not to do | Say what to do instead: "Write plain sentences in one paragraph." |
+| "Summarize the ticket" | For whom, and for what decision? | Name the reader and what they do with it. |
+| "Extract the important fields" | Which ones, and what if one is missing? | List the fields, and say what to write when one is absent. |
+| Two rules that conflict | The model picks one, differently each time | Say which wins: "If a ticket mentions damage and a charge, use damaged." |
+| Steps written as prose | Order and completeness are unclear | Number the steps when the order matters. |
+
+Some limits need care on specific models. Claude Opus 5.6 can go slightly over a word
+or character limit. If a limit is strict, Anthropic suggests telling the model to aim
+for about 70% of it, and you should still check the length in code.
+
+<Callout type="in-the-field">
+  When a customer says the model "doesn't follow instructions", ask to see the prompt
+  and five outputs they didn't like. Usually the instruction isn't there, or it's
+  there twice and contradicts itself, or it arrived through a template that left a
+  variable empty. Reading the actual request your code sent, not the prompt file,
+  settles most of these in minutes.
+</Callout>
+
+<Callout type="interview-angle">
+  Asked how you'd improve a prompt, don't start rewriting. Start with how you'll know
+  it improved: a set of labeled cases, a scorer, and a baseline run. Then rewrite for
+  context, task, constraints, and format, rerun, and look at what still fails.
+  "Measured on 40 cases, it went from 60% to 90%, and here's what the remaining
+  failures have in common" is the answer interviewers remember.
+</Callout>
+
+<Exercise title="Rewrite three vague prompts" minutes={40}>
+  Rewrite each prompt so it passes the new-colleague test. For each, write down what
+  the original leaves the model to guess, then write the new prompt.
+
+  1. A reply assistant: "Make this email more professional."
+  2. A contract tool: "Extract the important information from this contract."
+  3. A support bot: "Answer customer questions about our return policy. Be helpful
+     but don't make things up. NEVER mention competitors."
+
+  Then pick one of your rewrites, write five or more labeled cases and a scorer for
+  it, and compare it with the original using `compare_prompts.py`.
+
+  <div slot="hint">
+    For each prompt, ask: who reads the output, and what do they do with it? What
+    does a good answer look like, exactly? What happens with a case the prompt
+    doesn't mention: an email that's already professional, a contract with no end
+    date, a question the policy doesn't answer?
+  </div>
+
+  <div slot="solution">
+
+  **1. "Make this email more professional."** It leaves out who the email is to, what
+  "professional" means here, and how much may change. A rewrite:
+
+  ```txt
+  You edit draft replies that support agents write to customers of an online
+  homeware shop. Customers are often frustrated, and agents write quickly.
+
+  Rewrite the draft in <draft> so it is polite, calm, and clear. Keep every fact,
+  promise, date, and amount exactly as the agent wrote it: the agent is responsible
+  for them, and you can't check them. Don't add apologies, offers, or explanations
+  the agent didn't make. Keep it no longer than the original.
+
+  If the draft is already fine, return it unchanged.
+  Return only the rewritten email, with no comments before or after it.
+  ```
+
+  **2. "Extract the important information from this contract."** "Important" depends
+  on who's asking. A rewrite for a procurement team:
+
+  ```txt
+  You help a procurement team review supplier contracts before renewal.
+
+  From the contract in <contract>, extract these fields:
+  - supplier: the supplier's legal name
+  - start_date and end_date, as YYYY-MM-DD
+  - auto_renewal: true or false, and the notice period in days if it renews
+  - termination: who can terminate, with how much notice, and for what reasons
+  - liability_cap: the cap as written, such as "12 months' fees"
+
+  Copy values as written. If the contract doesn't state a field, write "not stated"
+  rather than inferring it: the team checks every "not stated" by hand, and a guess
+  hides the gap. Quote the clause number for each field.
+  ```
+
+  A schema with [structured outputs](/claude-api/tool-use/structured-outputs/)
+  would make this even more reliable to parse.
+
+  **3. The support bot.** "Be helpful but don't make things up" doesn't say what to
+  do when the policy has no answer, and "NEVER mention competitors" in capitals
+  invites overcorrection, such as refusing to discuss a product a competitor also
+  sells. A rewrite:
+
+  ```txt
+  You answer customer questions about the return policy of an online homeware shop.
+  The policy is in <policy>; it's the only source of truth.
+
+  Answer from the policy only. If it doesn't cover the question, say you're not sure
+  and offer to pass the question to the support team, because a wrong answer about
+  returns costs the customer money and the shop trust.
+
+  Don't compare the shop with other retailers or recommend them: the shop's legal
+  team has asked for this. You can still discuss any product the customer mentions.
+
+  Answer in two to four sentences, in plain language.
+  ```
+
+  For the measured comparison, the third prompt is the easiest to score: write cases
+  whose answer is in the policy, cases where it isn't, and one that names a
+  competitor. Score that answers to uncovered questions offer a handoff, and that no
+  answer names another retailer.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Apply the new-colleague test: if a capable newcomer would have questions, the model
+  guesses the answers, differently each time.
+- Cover context, task, constraints, and format. Show the format as a template.
+- Give the reason with each rule, in normal language, instead of capitals.
+- Settle ambiguous cases explicitly, and say what to do instead of what not to do.
+- Measure every prompt change on labeled cases with a scorer, and read the failures.
+</KeyTakeaways>

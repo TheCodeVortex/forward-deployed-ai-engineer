@@ -1,0 +1,192 @@
+/*
+ * Progress UI shared by the landing page, roadmap, overview pages, right rail, and
+ * sidebar. State comes from src/scripts/progress-dom.ts via data attributes:
+ *   [data-fp-meter][data-fp-state=done|doing|todo|soon] and --fp-progress (0–1)
+ *   [data-fp-lesson][data-fp-done]
+ */
+@layer components {
+  /* Pills: status labels such as "Coming soon" and "Draft". */
+  .fp-pill {
+    --pill: var(--fp-note);
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+    padding: 0.125rem 0.5rem;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--pill) 35%, transparent);
+    background: color-mix(in srgb, var(--pill) 12%, transparent);
+    /* Nudged toward the strong text color so small text clears 4.5:1 on the tint. */
+    color: color-mix(in srgb, var(--pill) 80%, var(--fp-text-strong));
+    font-size: var(--fp-text-xs);
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    line-height: 1.5;
+    white-space: nowrap;
+  }
+  .fp-pill--draft {
+    --pill: var(--fp-warning);
+  }
+  .fp-pill--done {
+    --pill: var(--fp-tip);
+  }
+  /* Neutral: for "Coming soon" in lists and cards, where most items share the state. */
+  .fp-pill--quiet {
+    border-color: var(--fp-border);
+    background: transparent;
+    color: var(--fp-text-subtle);
+    font-weight: 500;
+  }
+
+  /* Progress bar. The fill scales from the left; the transition is the only motion. */
+  .fp-bar {
+    position: relative;
+    overflow: hidden;
+    height: 0.375rem;
+    border-radius: 999px;
+    background: var(--fp-surface-2);
+    box-shadow: inset 0 0 0 1px var(--fp-border);
+  }
+  .fp-bar--sm {
+    height: 0.25rem;
+  }
+  .fp-bar__fill {
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    background: var(--fp-accent);
+    transform-origin: left center;
+    transform: scaleX(var(--fp-progress, 0));
+    transition: transform 600ms var(--fp-ease);
+  }
+  [data-fp-state='done'] .fp-bar__fill,
+  .fp-bar[data-fp-state='done'] .fp-bar__fill {
+    background: var(--fp-tip);
+  }
+
+  /*
+   * State marker: a ring that fills with progress (conic gradient), a check when done,
+   * and a dashed ring when nothing is written yet. Decorative: the state is also in text.
+   */
+  .fp-state {
+    --size: 1rem;
+    position: relative;
+    display: inline-grid;
+    flex-shrink: 0;
+    width: var(--size);
+    height: var(--size);
+    border-radius: 50%;
+    background: conic-gradient(
+      var(--fp-accent) calc(var(--fp-progress, 0) * 1turn),
+      var(--fp-border-strong) 0
+    );
+  }
+  .fp-state::before {
+    content: '';
+    position: absolute;
+    inset: 2px;
+    border-radius: 50%;
+    background: var(--fp-bg);
+  }
+  [data-fp-state='soon'] > .fp-state,
+  [data-fp-state='soon'] > * > .fp-state {
+    background: none;
+    border: 1.5px dashed var(--fp-border-strong);
+  }
+  [data-fp-state='soon'] > .fp-state::before,
+  [data-fp-state='soon'] > * > .fp-state::before {
+    display: none;
+  }
+  [data-fp-state='done'] > .fp-state,
+  [data-fp-state='done'] > * > .fp-state {
+    background: var(--fp-tip);
+  }
+  [data-fp-state='done'] > .fp-state::before,
+  [data-fp-state='done'] > * > .fp-state::before {
+    inset: 0;
+    background: var(--fp-bg);
+    mask: var(--fp-check-mask) center / 70% no-repeat;
+  }
+
+  /* Lesson check: an empty circle, or a filled green check once complete. */
+  .fp-check {
+    flex-shrink: 0;
+    width: 1rem;
+    height: 1rem;
+    border-radius: 50%;
+    border: 1.5px solid var(--fp-border-strong);
+    transition:
+      background-color var(--fp-duration) var(--fp-ease),
+      border-color var(--fp-duration) var(--fp-ease);
+  }
+  .fp-check--planned {
+    border-style: dashed;
+  }
+  [data-fp-done] > .fp-check {
+    border-color: var(--fp-tip);
+    background: var(--fp-tip);
+    position: relative;
+  }
+  [data-fp-done] > .fp-check::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: var(--fp-bg);
+    mask: var(--fp-check-mask) center / 75% no-repeat;
+  }
+
+  /* Lesson lists (overview pages, roadmap). */
+  .fp-lessons {
+    display: grid;
+    gap: 0.125rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .fp-lessons__item {
+    display: flex;
+    align-items: center;
+    gap: 0.625rem;
+    min-height: 2.25rem;
+    color: var(--fp-text);
+  }
+  .fp-lessons__item a {
+    color: var(--fp-text-strong);
+    text-decoration: none;
+    text-underline-offset: 0.2em;
+  }
+  .fp-lessons__item a:hover {
+    color: var(--fp-accent);
+    text-decoration: underline;
+  }
+  .fp-lessons__item--planned {
+    color: var(--fp-text-subtle);
+    font-size: var(--fp-text-sm);
+  }
+  .fp-lessons__item:not([data-fp-done]) .fp-lessons__done {
+    display: none;
+  }
+  .fp-lessons--compact .fp-lessons__item {
+    min-height: 1.875rem;
+    font-size: var(--fp-text-sm);
+  }
+
+  /* Sidebar: a small check after completed lessons. */
+  nav.sidebar .top-level a[data-fp-done] {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+  nav.sidebar .top-level a[data-fp-done]::after {
+    content: '';
+    flex-shrink: 0;
+    width: 0.875rem;
+    height: 0.875rem;
+    margin-inline-start: auto;
+    background: var(--fp-tip);
+    mask: var(--fp-check-mask) center / contain no-repeat;
+  }
+}
+
+:root {
+  --fp-check-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E");
+}

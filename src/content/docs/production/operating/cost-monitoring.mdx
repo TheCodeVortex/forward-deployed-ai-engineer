@@ -1,0 +1,537 @@
+---
+title: Cost monitoring
+description: Know what every request costs and who it served. Price requests from the usage block, log cost by feature and customer, alert on cost changes the day they start, and reconcile with the Usage and Cost Analytics API.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 50
+prerequisites:
+  - production/operating/observability-and-tracing
+  - claude-api/optimizing/token-counting-and-cost
+objectives:
+  - Attribute cost to features and customers
+  - Build cost dashboards and alerts
+  - Find and fix cost regressions
+tags: [production, cost, pricing, prompt-caching, monitoring]
+lastUpdated: 2026-12-26
+lastVerified: 2026-12-26
+sources:
+  - label: Pricing (Claude docs)
+    url: https://platform.claude.com/docs/en/about-claude/pricing
+  - label: Usage and Cost Analytics API (Claude docs)
+    url: https://platform.claude.com/docs/en/manage-claude/usage-cost-analytics-api
+  - label: Prompt caching (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/prompt-caching
+  - label: Workspaces, setting workspace limits (Claude docs)
+    url: https://platform.claude.com/docs/en/manage-claude/workspaces#setting-workspace-limits
+  - label: Create user profiles and attribute requests (Claude docs)
+    url: https://platform.claude.com/docs/en/manage-claude/user-profiles/attribute-requests
+sidebar:
+  order: 2
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz, Term } from '~/components/mdx';
+
+An LLM bill is the sum of millions of small charges, each set by how many tokens one
+request used. It changes when the code changes, and when one customer's usage
+changes, and nobody gets an error when it does. A refactor that breaks
+<Term id="prompt-caching">prompt caching</Term> can double the cost of a feature
+overnight, and the first sign is the invoice. This lesson prices each request as it
+happens, logs it with the feature and the customer it served, and builds a daily
+report that catches both kinds of change on the day they start.
+
+## What a request costs
+
+Every response carries a usage block, and the price follows from it:
+
+| Usage field | Billed at |
+| --- | --- |
+| `input_tokens` | The input price: input that wasn't read from or written to the cache |
+| `cache_creation_input_tokens` | The cache write price, which depends on the cache lifetime (5 minutes or 1 hour) |
+| `cache_read_input_tokens` | The cache read price, a small fraction of the input price |
+| `output_tokens` | The output price, including any thinking tokens |
+
+Prices per million tokens, checked on the date at the top of this page:
+
+| Model | Input | 5-min cache write | 1-hour cache write | Cache read | Output |
+| --- | --- | --- | --- | --- | --- |
+| Claude Opus 5.6 | $4 | $5 | $8 | $0.20 | $20 |
+| Claude Sonnet 5.6 | $2 | $2.50 | $4 | $0.10 | $10 |
+| Claude Haiku 5.5 | $0.10 | $0.125 | $0.20 | $0.01 | $0.50 |
+
+Two adjustments. Claude Haiku 5.5 charges more for a prompt over 100,000 tokens,
+counting all input, cached or not: $0.50 input and $2.50 output. And the Message
+Batches API costs half. Check the [pricing page](https://platform.claude.com/docs/en/about-claude/pricing)
+before you reuse these numbers.
+
+Keep the price table in one module, with the date you checked it:
+
+```python title="cost-monitoring/pricing.py"
+"""What one request cost, from its model and the API's usage block.
+
+USD per million tokens, from https://platform.claude.com/docs/en/about-claude/pricing
+(checked 2026-12-26). Prices change: keep this table in one place and date it.
+"""
+
+PRICES = {  # input, 5-minute cache write, 1-hour cache write, cache read, output
+    "claude-opus-5-6": (4.00, 5.00, 8.00, 0.20, 20.00),
+    "claude-sonnet-5-6": (2.00, 2.50, 4.00, 0.10, 10.00),
+    "claude-haiku-5-5": (0.10, 0.125, 0.20, 0.01, 0.50),
+}
+# Haiku 5.5 charges more when a prompt (all input tokens, cached or not) is over 100,000.
+HAIKU_LONG = (0.50, 0.625, 1.00, 0.05, 2.50)
+BATCH_DISCOUNT = 0.5  # Message Batches cost half
+
+
+def cost(model: str, usage: dict, batch: bool = False) -> float:
+    """USD for one request. `usage` is response.usage as a dict (response.usage.model_dump())."""
+    uncached = usage.get("input_tokens", 0)
+    read = usage.get("cache_read_input_tokens") or 0
+    split = usage.get("cache_creation") or {}
+    write_1h = split.get("ephemeral_1h_input_tokens") or 0
+    write_5m = (usage.get("cache_creation_input_tokens") or 0) - write_1h
+    prompt = uncached + read + write_5m + write_1h
+
+    price = PRICES[model]
+    if model == "claude-haiku-5-5" and prompt > 100_000:
+        price = HAIKU_LONG
+    p_in, p_5m, p_1h, p_read, p_out = price
+    total = (
+        uncached * p_in
+        + write_5m * p_5m
+        + write_1h * p_1h
+        + read * p_read
+        + usage.get("output_tokens", 0) * p_out
+    ) / 1_000_000
+    return total * (BATCH_DISCOUNT if batch else 1.0)
+```
+
+`cache_creation` splits the cache writes by lifetime, so one-hour writes are priced at
+their own rate. The function takes `response.usage.model_dump()`, so the same code
+prices a live response and a logged one.
+
+## Log cost by feature and customer
+
+The provider's reports split cost by model, workspace, API key, and user profile. They
+can't split it by your features or your customers' plans, because they don't know
+about them. Record that yourself, once, in a wrapper every call goes through:
+
+```python title="cost-monitoring/log_usage.py"
+"""Record what every request cost, tagged with the feature and the customer it served.
+
+The provider's reports can split cost by model, workspace, API key, and user profile,
+but not by your features or your customers' plans. Write that down yourself, once,
+in one wrapper that every call goes through.
+
+  uv run --env-file ../.env log_usage.py
+"""
+
+import json
+import os
+import time
+
+import anthropic
+
+from pricing import cost
+
+LOG = os.environ.get("USAGE_LOG", "usage_log.jsonl")
+client = anthropic.Anthropic()
+
+
+def create(*, feature: str, tenant: str, **params) -> anthropic.types.Message:
+    """client.messages.create, plus one usage line per request."""
+    response = client.messages.create(**params)
+    usage = response.usage.model_dump(exclude_none=True)
+    line = {
+        "ts": round(time.time()),
+        "feature": feature,
+        "tenant": tenant,
+        "model": params["model"],
+        "request_id": response._request_id,  # quote this to support when a bill looks wrong
+        "usage": usage,
+        "cost_usd": round(cost(params["model"], usage), 6),
+    }
+    with open(LOG, "a", encoding="utf-8") as f:
+        f.write(json.dumps(line) + "\n")
+    return response
+
+
+if __name__ == "__main__":
+    reply = create(
+        feature="ticket_triage",
+        tenant="tenant-example-homeware",
+        # Triage is one short classification per ticket at high volume: Haiku is enough.
+        model="claude-haiku-5-5",
+        max_tokens=50,
+        system="Label the ticket: billing, delivery, returns, or other. Reply with the label.",
+        messages=[{"role": "user", "content": "My parcel says delivered but it isn't here."}],
+    )
+    print("".join(b.text for b in reply.content if b.type == "text"))
+    with open(LOG, encoding="utf-8") as f:
+        print(f.readlines()[-1].strip())
+```
+
+```sh
+uv run --env-file ../.env log_usage.py
+```
+
+Expect the label, then one log line of this shape:
+
+```json
+{"ts": <unix time>, "feature": "ticket_triage", "tenant": "tenant-example-homeware", "model": "claude-haiku-5-5", "request_id": "req_...", "usage": {"input_tokens": <n>, "output_tokens": <n>, ...}, "cost_usd": <usd>}
+```
+
+<Callout type="note" title="Not run against the API">
+`log_usage.py` was type-checked and run against a local mock of the Messages API,
+which wrote a line of this shape. Against the API, the label is Claude's and the token
+counts are real. The usage block can also include cache fields and output token
+details; `model_dump(exclude_none=True)` keeps whatever the API returned.
+</Callout>
+
+- **The request ID** is what support needs if a charge looks wrong. Log it.
+- **The tenant is your own ID.** Don't log names or emails in a cost log.
+- **One wrapper, every call.** A call that skips it is spend you can't explain.
+
+<Callout type="tip" title="Split spend the provider can see, too">
+Give each feature or environment its own
+[workspace](https://platform.claude.com/docs/en/manage-claude/workspaces), with its
+own API key and spend limit. The Usage and Cost API can then group by
+`workspace_id`, so your own report and the provider's agree. For end customers,
+[user profiles](https://platform.claude.com/docs/en/manage-claude/user-profiles/attribute-requests)
+attribute each request to one customer, and the API can group by `user_profile_id`.
+[Jailbreaks and misuse](/security/threats/jailbreaks-and-misuse/) covers user
+profiles in more detail.
+</Callout>
+
+## A daily cost report
+
+<Callout type="note" title="Simulated data">
+`simulate_usage.py` writes 30 days of simulated usage lines, 35,121 in all, in the
+shape `log_usage.py` writes, with a fixed seed. No API calls. The token counts are
+invented; the costs come from the real prices above. Cache writes are left out to keep
+it short. Two things go wrong during the month, and the report has to find them.
+</Callout>
+
+```python title="cost-monitoring/cost_report.py"
+"""Where the money goes, and the alerts that would have fired.
+
+  uv run cost_report.py usage_log.jsonl [monthly_budget_usd]
+Reads the lines log_usage.py writes. Run it daily from a scheduler and send the alerts
+wherever your team looks: the point is hearing about a cost change the day it starts.
+"""
+
+import json
+import statistics
+import sys
+from collections import defaultdict
+from datetime import UTC, datetime
+
+
+def day_of(ts: int) -> str:
+    return datetime.fromtimestamp(ts, UTC).strftime("%Y-%m-%d")
+
+
+def share(spend: dict[str, float], tenant: str) -> float:
+    return spend.get(tenant, 0) / sum(spend.values())
+
+
+def main() -> None:
+    budget = float(sys.argv[2]) if len(sys.argv) > 2 else 100.0
+    days: dict[str, dict] = defaultdict(lambda: defaultdict(lambda: defaultdict(float)))
+    tenant_day: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
+    with open(sys.argv[1], encoding="utf-8") as f:
+        for raw in f:
+            r = json.loads(raw)
+            u, d = r["usage"], day_of(r["ts"])
+            cell = days[d][r["feature"]]
+            cell["cost"] += r["cost_usd"]
+            cell["requests"] += 1
+            cell["cache_read"] += u.get("cache_read_input_tokens", 0)
+            cell["input"] += (
+                u["input_tokens"]
+                + u.get("cache_read_input_tokens", 0)
+                + u.get("cache_creation_input_tokens", 0)
+            )
+            tenant_day[d][r["tenant"]] += r["cost_usd"]
+
+    dates = sorted(days)
+    features = sorted({f for d in dates for f in days[d]})
+    total = sum(c["cost"] for d in dates for c in days[d].values())
+
+    print(f"{dates[0]} to {dates[-1]}: ${total:,.2f}\n")
+    print(f"{'feature':16}{'cost':>10}{'share':>8}{'requests':>10}{'$/1k req':>10}")
+    for feat in features:
+        cost = sum(days[d][feat]["cost"] for d in dates)
+        n = sum(days[d][feat]["requests"] for d in dates)
+        print(f"{feat:16}{cost:>10,.2f}{cost / total:>8.0%}{n:>10,.0f}{1000 * cost / n:>10.2f}")
+
+    tenants: dict[str, float] = defaultdict(float)
+    for d in dates:
+        for t, c in tenant_day[d].items():
+            tenants[t] += c
+    top = sorted(tenants.items(), key=lambda kv: -kv[1])[:3]
+    print("\ntop customers:", ", ".join(f"{t} {c / total:.0%}" for t, c in top))
+
+    print(f"\n{'day':12}" + "".join(f"{f:>16}" for f in features) + f"{'total':>10}")
+    for d in dates:
+        cells = "".join(f"{days[d][f]['cost']:>16.2f}" for f in features)
+        print(f"{d:12}{cells}{sum(c['cost'] for c in days[d].values()):>10.2f}")
+
+    print("\nalerts")
+    fired: set[tuple[str, str]] = set()  # alert each problem once, on the day it starts
+    for i, d in enumerate(dates[7:], start=7):
+        week = dates[i - 7 : i]
+        for feat in features:
+            cell = days[d].get(feat)
+            history = [days[w][feat] for w in week if days[w][feat]["requests"]]
+            if not cell or len(history) < 3 or ("unit", feat) in fired:
+                continue
+            usual = statistics.median(h["cost"] / h["requests"] for h in history)
+            now = cell["cost"] / cell["requests"]
+            if now > 1.5 * usual:
+                fired.add(("unit", feat))
+                was = statistics.median(h["cache_read"] / h["input"] for h in history)
+                print(
+                    f"  {d}  {feat}: cost per request {now / usual:.1f}x its 7-day median; "
+                    f"input read from cache {was:.0%} -> {cell['cache_read'] / cell['input']:.0%}"
+                )
+        # Compare each customer's share of spend with its usual share, so a change that
+        # raises everyone's cost (like the cache break) doesn't flag every customer.
+        for t in tenant_day[d]:
+            now = share(tenant_day[d], t)
+            usual = statistics.median(share(tenant_day[w], t) for w in week)
+            if now > 0.2 and now > 3 * usual and ("tenant", t) not in fired:
+                fired.add(("tenant", t))
+                print(f"  {d}  {t}: {now:.0%} of the day's spend, usually {usual:.0%}")
+
+    last7 = sum(c["cost"] for d in dates[-7:] for c in days[d].values()) / 7
+    projected = last7 * 30
+    status = "OVER" if projected > budget else "within"
+    print(
+        f"  at the last 7 days' rate: ${projected:,.0f} a month, {status} the ${budget:,.0f} budget"
+    )
+
+
+if __name__ == "__main__":
+    main()
+```
+
+```sh
+uv run simulate_usage.py
+uv run cost_report.py usage_log.jsonl 100
+```
+
+```txt wrap=false
+2026-11-26 to 2026-12-25: $93.67
+
+feature               cost   share  requests  $/1k req
+support_chat         78.95     84%    11,195      7.05
+ticket_triage         1.52      2%    23,762      0.06
+weekly_digest        13.21     14%       164     80.53
+
+top customers: tenant-carryco 24%, tenant-011 11%, tenant-010 10%
+
+day             support_chat   ticket_triage   weekly_digest     total
+2026-11-26              1.22            0.05            0.00      1.27
+...
+2026-12-13              1.04            0.05            0.00      1.08
+2026-12-14              3.18            0.05            3.25      6.48
+2026-12-15              2.74            0.05            0.00      2.80
+...
+2026-12-18              2.88            0.05            0.00      2.93
+2026-12-19              4.69            0.06            0.00      4.74
+2026-12-20              7.33            0.06            0.00      7.39
+...
+2026-12-25              5.16            0.05            0.00      5.21
+
+alerts
+  2026-12-14  support_chat: cost per request 2.5x its 7-day median; input read from cache 87% -> 0%
+  2026-12-19  tenant-carryco: 39% of the day's spend, usually 3%
+  at the last 7 days' rate: $197 a month, OVER the $100 budget
+```
+
+Read it from the top:
+
+- **Feature table.** Triage handles twice as many requests as the support chat for 2%
+  of the cost, because it runs on Haiku. The weekly digest is 164 requests and 14% of
+  the cost: Opus on long inputs, even at the batch discount. That's the next place to
+  look for savings.
+- **Alert 1, the unit cost.** On 2026-12-14, support chat requests cost 2.5 times
+  their usual amount, and the share of input read from cache fell from 87% to 0%. A
+  refactor dropped `cache_control` from the system prompt. The total only doubled,
+  which is easy to miss in a monthly view; per request, it's obvious. Compare cost per
+  request, not totals, because totals also move with traffic.
+- **Alert 2, the customer.** From 2026-12-19, one customer is 39% of the day's spend,
+  against a usual 3%. Their integration retries in a loop. The check compares each
+  customer's share with its own usual share, so the cache break, which raised
+  everyone's cost, doesn't flag every customer.
+- **The forecast.** At the last week's rate, the month comes to $197, almost twice the
+  budget. A forecast alert fires early enough to act; a budget alert at 100% fires
+  when the money is gone.
+
+Run the report every day from a scheduler, and send the alerts where the team looks.
+The two fixes: put `cache_control` back (and add the cost gate from
+[CI/CD for AI apps](/production/shipping/ci-cd-for-ai-apps/), so it can't happen
+again), and contact the customer about their integration, with a cap in place in the
+meantime.
+
+## Reconcile with the provider's numbers
+
+Your log is fast but self-reported. Once a week, or before charging customers back,
+compare it with the provider's numbers. The Usage and Cost Analytics API (beta) reports
+cost by workspace, model, API key, and user profile:
+
+```python title="cost-monitoring/usage_api.py"
+"""Last week's cost from the Usage and Cost Analytics API (beta), by workspace and model.
+
+Needs an Admin API key, not your application's key: set ANTHROPIC_ADMIN_KEY.
+Data usually arrives within 4 hours and can take up to 24, and values can still change,
+so use this to reconcile and charge back. Use your own usage log for same-day alerts.
+
+  uv run --env-file ../.env usage_api.py
+"""
+
+import os
+from collections import defaultdict
+from datetime import UTC, datetime, timedelta
+
+import anthropic
+
+admin = anthropic.Anthropic(api_key=os.environ["ANTHROPIC_ADMIN_KEY"])
+end = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+
+page = admin.beta.organization.analytics.cost.list(
+    starting_at=end - timedelta(days=7),
+    ending_at=end,
+    time_bucket_width="1d",
+    # One workspace per feature or environment makes this split match your own report.
+    # Tag requests with a user profile per customer and add "user_profile_id" here too.
+    group_by=["workspace_id", "model"],
+)
+print(f"data refreshed at {page.data_refreshed_at}; later usage may be missing")
+
+totals: dict[tuple[str, str], float] = defaultdict(float)
+for row in page:  # iterating fetches the remaining pages
+    usd = float(row.cost.amount) / 100  # amounts are decimal strings in cents
+    totals[(row.group.workspace_id or "(default)", row.group.model or "(not a model)")] += usd
+
+for (workspace, model), usd in sorted(totals.items(), key=lambda kv: -kv[1]):
+    print(f"{workspace:34}{model:22}${usd:>10,.2f}")
+```
+
+- **It needs an Admin API key** (`sk-ant-admin...`), which can manage the whole
+  organization. Run this from a separate job with its own secret, never from the app.
+- **The data lags.** It usually arrives within 4 hours and can take up to 24, and
+  values can still change afterwards. The response says when it was last refreshed.
+- **Amounts are decimal strings in cents.** Divide by 100 for dollars.
+
+```sh
+uv run --env-file ../.env usage_api.py
+```
+
+Expect one line per workspace and model, largest first:
+
+```txt
+data refreshed at <time>; later usage may be missing
+<workspace id>                    <model>               $<amount>
+```
+
+<Callout type="note" title="Not run against the API">
+`usage_api.py` was type-checked and run against a local stub that returned two pages
+of the documented response shape; the script fetched both and summed them. It needs
+an Admin key, so it wasn't run against the API.
+</Callout>
+
+If your log and the provider's numbers differ by more than a few percent for the same
+days, some calls are skipping the wrapper, or your price table is out of date.
+
+<Callout type="in-the-field" title="Cost is part of the success metric">
+Customers ask "what will this cost at our volume?" before they ask anything else
+about production. Answer with cost per unit of business value, such as cost per
+resolved ticket or per processed document, measured on the pilot's traffic, with the
+model, caching rate, and prices you assumed. Then report the same number every month,
+so a change shows up as a change to an agreed figure.
+</Callout>
+
+<Exercise title="Add a spending cap from the request log" minutes={25}>
+The runaway integration cost money for a week before anyone acted. A per-customer
+daily cap would have limited it automatically. Replay 2026-12-19 from the usage log
+with a cap of $0.50 per customer per day: which customers would have been blocked,
+from what time, and how much would it have saved? Then try $1.00.
+
+  <div slot="hint">
+  Sort the day's lines by `ts`, keep a running total per tenant, and treat any request
+  that would push a tenant over the cap as refused. Convert `ts` with
+  `datetime.fromtimestamp(ts, UTC)`.
+  </div>
+
+  <div slot="solution">
+
+  ```python title="cap.py"
+  """Exercise solution: replay one day and see what a per-customer daily cap would have done."""
+
+  import json
+  import sys
+  from collections import defaultdict
+  from datetime import UTC, datetime
+
+  CAP_USD = float(sys.argv[2]) if len(sys.argv) > 2 else 0.50
+  DAY = "2026-12-19"
+
+  with open(sys.argv[1], encoding="utf-8") as f:
+      rows = [json.loads(line) for line in f]
+  rows = [r for r in rows if datetime.fromtimestamp(r["ts"], UTC).strftime("%Y-%m-%d") == DAY]
+  rows.sort(key=lambda r: r["ts"])
+
+  spent: dict[str, float] = defaultdict(float)
+  refused: dict[str, list[dict]] = defaultdict(list)
+  for r in rows:
+      if spent[r["tenant"]] + r["cost_usd"] > CAP_USD:
+          refused[r["tenant"]].append(r)  # in the service: return 429 with a clear message
+          continue
+      spent[r["tenant"]] += r["cost_usd"]
+
+  print(f"{DAY}, cap ${CAP_USD:.2f} per customer per day")
+  for tenant, blocked in sorted(refused.items(), key=lambda kv: -len(kv[1])):
+      first = datetime.fromtimestamp(blocked[0]["ts"], UTC).strftime("%H:%M")
+      saved = sum(b["cost_usd"] for b in blocked)
+      total = sum(1 for r in rows if r["tenant"] == tenant)
+      print(f"  {tenant}: blocked from {first} UTC, {len(blocked)} of {total}, ${saved:.2f} saved")
+  ```
+
+  ```sh
+  uv run cap.py usage_log.jsonl 0.50
+  uv run cap.py usage_log.jsonl 1.00
+  ```
+
+  ```txt
+  2026-12-19, cap $0.50 per customer per day
+    tenant-carryco: blocked from 03:40 UTC, 146 of 211, $1.34 saved
+    tenant-011: blocked from 22:57 UTC, 3 of 188, $0.03 saved
+  2026-12-19, cap $1.00 per customer per day
+    tenant-carryco: blocked from 13:18 UTC, 82 of 211, $0.84 saved
+  ```
+
+  At $0.50, the cap stops the loop before 4 a.m., but it also blocks three late
+  requests from tenant-011, a large customer on a normal day. At $1.00, only the
+  runaway is blocked. Set caps from each customer's own history (for example, three
+  times their usual daily spend) rather than one number for everyone. When a request
+  is refused, return a clear error and alert your team, so the customer hears from
+  you rather than from a failing integration.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Price each request from its usage block: uncached input, cache writes by lifetime,
+  cache reads, and output, which includes thinking tokens.
+- Log cost with the feature, the customer, and the request ID in one wrapper that
+  every call goes through.
+- Alert on cost per request and on each customer's share of spend, compared with their
+  own history, and forecast the month from the last week.
+- A drop in the share of input read from cache is the signature of a broken cache.
+- Reconcile weekly with the Usage and Cost Analytics API, which needs an Admin key
+  and lags by hours.
+</KeyTakeaways>

@@ -1,0 +1,36 @@
+questions:
+  - prompt: Which part of a tool definition has the biggest effect on how well Claude uses the tool?
+    options:
+      - The tool's name
+      - The description
+      - The order of the tools in the list
+      - The input_examples field
+    answer: 1
+    explanation: Claude only knows what the definition tells it. A detailed description covering what the tool does, when to use it, when not to, and its caveats matters more than anything else.
+
+  - prompt: 'You set strict: true on a tool and get a 400 error. Which schema is the likely cause?'
+    options:
+      - A property with an enum
+      - A required list with two properties
+      - An object without additionalProperties set to false
+      - A string property with a description
+    answer: 2
+    explanation: Strict mode needs additionalProperties set to false on every object. Enums, required lists, and descriptions are all supported.
+
+  - prompt: Strict mode guarantees that a tool's input matches its schema. What does it not guarantee?
+    options:
+      - That required properties are present
+      - That values have the right types
+      - That an order number belongs to the signed-in customer
+      - That enum values are from the list
+    answer: 2
+    explanation: Strict mode checks shape, not meaning. Permissions and business rules still need checking in your code on every call.
+
+  - prompt: Your code forces a specific tool with tool_choice on Claude Opus 5.6 and gets a 400 error. What should you do?
+    options:
+      - Switch to an older model
+      - Leave tool_choice on auto and tell Claude in the prompt when to call the tool
+      - Set tool_choice to none
+      - Remove the tool's description
+    answer: 1
+    explanation: Current models reject forced tool_choice. Leave it on auto and steer from the prompt, or use structured outputs if you only need data.

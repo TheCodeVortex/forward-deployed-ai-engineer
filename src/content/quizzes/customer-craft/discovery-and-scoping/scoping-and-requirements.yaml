@@ -1,0 +1,33 @@
+questions:
+  - prompt: Why does the out-of-scope list matter so much?
+    options:
+      - It makes the document longer
+      - It names the extensions and systems you won't touch now, so the conversation in week five is short
+      - Contracts require it
+      - It hides what you can't do
+    answer: 1
+    explanation: Saying "not in this phase" before the build is easy. After a good demo, it's hard. The out list does that work in advance.
+  - prompt: Which requirement is ready for the scope?
+    options:
+      - '"Drafts appear fast enough"'
+      - '"The system is accurate and user-friendly"'
+      - '"Handlers like the drafts"'
+      - '"At least 70% of drafts on the 200-email eval set rated usable by two handlers"'
+    answer: 3
+    explanation: A requirement needs an acceptance test that someone can pass or fail. The others are hopes that two people will read differently.
+  - prompt: The most likely estimates add up to 30 days and the P80 is 34. What should you commit to?
+    options:
+      - 34 days, the P80, stating its assumptions, because overruns are more common than early finishes
+      - 30 days, the sum of most likely values
+      - 25 days, to win the work
+      - No date until the work is done
+    answer: 0
+    explanation: Committing to the sum of most likely values means overrunning more often than not. The P80 is a date you'll meet four times in five.
+  - prompt: The PERT P80 assumes overruns are independent. When does that make it too optimistic?
+    options:
+      - When there are fewer than five work items
+      - When the estimates are in days
+      - When one risk, such as a late API, delays several items at once
+      - Never
+    answer: 2
+    explanation: Correlated overruns add up instead of averaging out. If one dependency drives several items, plan for a later date or a buffer.

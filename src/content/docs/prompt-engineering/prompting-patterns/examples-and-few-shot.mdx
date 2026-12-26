@@ -1,0 +1,326 @@
+---
+title: Examples and few-shot prompting
+description: Use examples to show the model what good output looks like, choose and format them well, avoid the ways they backfire, and measure whether they helped.
+type: lesson
+status: complete
+level: beginner
+estimatedTime: 40
+prerequisites:
+  - prompt-engineering/prompting-patterns/clear-instructions
+objectives:
+  - Write effective examples for a task
+  - Choose how many and which examples to include
+  - Avoid examples that over-constrain or skew the output
+  - Keep examples out of your test set, and measure their effect
+tags: [prompt-engineering, prompting, few-shot, evals]
+lastUpdated: 2026-12-25
+lastVerified: 2026-12-25
+sources:
+  - label: Prompting best practices, Use examples effectively (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices#use-examples-effectively
+  - label: Prompt caching (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/prompt-caching
+sidebar:
+  order: 2
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz } from '~/components/mdx';
+
+Some things are easier to show than to describe: a tone of voice, the level of detail
+in a summary, or where the line falls between two categories that sound alike.
+Examples, also called few-shot or multishot prompting, show the model what good
+output looks like. Anthropic's guidance calls them one of the most reliable ways to
+steer format, tone, and structure. They can also backfire, so like every pattern in
+this track, they get measured.
+
+## Why examples work
+
+An instruction describes the target; an example is a point on it. A classifier prompt
+that says "damaged wins over billing, unless the item has been sent back" is clear,
+but a ticket such as "I sent the cracked chair back and haven't been refunded" next
+to the label `billing` shows exactly where the line is. Examples are strongest
+where instructions are weakest:
+
+- **Boundaries** between categories, or between "escalate" and "handle".
+- **Style**: the length, register, and structure of a reply.
+- **Judgment calls** that are easy to recognize and hard to define, such as what
+  makes a summary useful to the next agent.
+
+For output that code parses, examples aren't the main tool:
+[structured outputs](/claude-api/tool-use/structured-outputs/) guarantee the shape.
+Use examples for the judgment inside the shape.
+
+## Choosing examples
+
+Anthropic suggests 3 to 5 examples, chosen to be:
+
+- **Relevant.** Real inputs from the customer's own data, with their real length,
+  typos, and mix of languages. Invented examples are cleaner than real ones, and the
+  model learns from that difference.
+- **Diverse.** Cover every category or kind of output, and vary length, wording, and
+  structure, so the model can't latch onto a surface pattern you didn't intend.
+- **Near the boundaries.** An example the model would get right without help adds
+  little. The hard cases, where two labels compete, add the most.
+
+Draw examples from a pool that's separate from your test cases. A test case that's
+also an example is answered from the prompt, which inflates the score and hides the
+failures you were trying to measure. The script below refuses to run if the two
+overlap.
+
+## Formatting examples
+
+Wrap each example in `<example>` tags, all of them inside `<examples>`, so the model
+can tell examples from instructions and from the real input. Give each example the
+same structure as the real request and answer: here, the ticket in `<ticket>` tags,
+exactly as the user message sends it, and the answer the model should give.
+
+```txt
+<examples>
+<example>
+<ticket>The vase arrived in pieces. I want my money back.</ticket>
+<category>damaged</category>
+</example>
+...
+</examples>
+```
+
+Put the examples in the system prompt, after the instructions. They don't change from
+request to request, so they belong in the part of the prompt that
+[prompt caching](/claude-api/optimizing/prompt-caching/) can reuse: a long set of
+examples then costs little after the first request.
+
+## Measure the effect
+
+This script compares three versions of a ticket classifier with `compare_prompts.py`
+from [Clear instructions](/prompt-engineering/prompting-patterns/clear-instructions/):
+instructions only, instructions with one example per category, and instructions with
+three examples that are all about charges.
+
+```python title="few_shot.py"
+"""Compare zero-shot, few-shot, and skewed few-shot prompts for a ticket classifier.
+
+Usage: python few_shot.py   (needs compare_prompts.py from the Clear instructions lesson)
+"""
+
+import json
+import sys
+from pathlib import Path
+
+from compare_prompts import Case, Variant, compare
+
+INSTRUCTIONS = """You classify support tickets for an online homeware shop, so each one
+reaches the right team.
+
+Categories:
+- damaged: the customer has an item that arrived broken, faulty, or spoiled. This
+  wins over billing and delivery, because the damage team handles the refund or
+  replacement too. Once the item has been sent back, a missing refund is billing.
+- billing: charges, refunds, and payments, when nothing arrived damaged.
+- delivery: late, lost, or misdelivered parcels.
+- account: logins, account details, and personal data.
+- other: anything else.
+
+Reply with the category name only."""
+
+
+def load(path: str) -> list[Case]:
+    lines = Path(path).read_text(encoding="utf-8").splitlines()
+    return [json.loads(line) for line in lines if line]
+
+
+def examples_block(examples: list[Case]) -> str:
+    """Format examples in tags, so the model can tell them from the instructions."""
+    parts = [
+        f"<example>\n<ticket>{e['ticket']}</ticket>\n<category>{e['category']}</category>\n</example>"
+        for e in examples
+    ]
+    return "<examples>\n" + "\n".join(parts) + "\n</examples>"
+
+
+def score(case: Case, text: str) -> str | None:
+    answer = text.strip().lower()
+    return None if answer == case["category"] else f"said {answer!r}, expected {case['category']}"
+
+
+def main() -> None:
+    examples = {e["id"]: e for e in load("examples.jsonl")}
+    cases = load("cases.jsonl")
+    # An example that is also a test case inflates the score: keep the two sets apart.
+    tickets = {e["ticket"].lower() for e in examples.values()}
+    overlap = [c["id"] for c in cases if c["ticket"].lower() in tickets]
+    if overlap:
+        sys.exit(f"Test cases also used as examples: {overlap}")
+
+    diverse = [examples[i] for i in ("e1", "e2", "e3", "e4", "e5")]  # one per category
+    skewed = [examples[i] for i in ("s1", "s2", "s3")]  # all billing, all about charges
+
+    def user(case: Case) -> str:
+        return f"<ticket>{case['ticket']}</ticket>"
+
+    variants = [
+        Variant("zero-shot", INSTRUCTIONS, user),
+        Variant("few-shot (diverse)", INSTRUCTIONS + "\n\n" + examples_block(diverse), user),
+        Variant("few-shot (skewed)", INSTRUCTIONS + "\n\n" + examples_block(skewed), user),
+    ]
+    compare(variants, cases, score, effort="low", runs=3)
+
+
+if __name__ == "__main__":
+    main()
+```
+
+```json title="examples.jsonl"
+{"id": "e1", "ticket": "The vase arrived in pieces. I want my money back.", "category": "damaged"}
+{"id": "e2", "ticket": "I sent the cracked chair back two weeks ago and still haven't been refunded.", "category": "billing"}
+{"id": "e3", "ticket": "Tracking says delivered yesterday but there's nothing on my doorstep.", "category": "delivery"}
+{"id": "e4", "ticket": "How do I change the email address on my account?", "category": "account"}
+{"id": "e5", "ticket": "Do you sell gift cards?", "category": "other"}
+{"id": "s1", "ticket": "I was charged twice for my last order.", "category": "billing"}
+{"id": "s2", "ticket": "Why was I charged for shipping when the site said it was free?", "category": "billing"}
+{"id": "s3", "ticket": "My discount code didn't apply at checkout. Can you refund the difference?", "category": "billing"}
+```
+
+`cases.jsonl` holds 16 test tickets in the same format: `id`, `ticket`, and
+`category`, several of them on the damaged-or-billing line. Put `compare_prompts.py`
+next to the script and run it:
+
+```sh
+uv add anthropic
+uv run few_shot.py
+```
+
+Expect a table of this shape:
+
+```txt
+variant                        pass rate  out tokens  mean s
+zero-shot                            <%>         <n>     <s>
+few-shot (diverse)                   <%>         <n>     <s>
+few-shot (skewed)                    <%>         <n>     <s>
+```
+
+How to read it. If the instructions are already clear, as here, the diverse examples
+may change little: current models follow a well-written category list closely, and
+the honest result is "examples didn't help on this task". They earn their place when
+the zero-shot failures cluster on a boundary. The skewed variant shows the opposite
+risk. Three billing examples, all about charges, can pull ambiguous tickets toward
+billing, so watch its failures on the damaged and delivery cases.
+
+## When examples hurt
+
+- **Copying surface features.** The model may copy an example's length, opening
+  phrase, or names into every answer. Vary the examples, and say they're
+  illustrative: "These show the style, not the content."
+- **Skewed labels.** If most examples share a label, ambiguous inputs drift toward
+  it. Balance the examples across labels.
+- **Contradicting the instructions.** An example that breaks a stated rule leaves
+  the model to pick one, differently each time. When a rule has an exception, state
+  it in the instructions and show it in an example, as this classifier does for
+  returned items.
+- **Going stale.** When a policy changes, the examples still show the old one.
+  Review them whenever you change the instructions.
+- **Over-constraining open-ended work.** For a draft reply or a summary, one
+  detailed example can become a template the model fills in. Show two or three
+  different good answers, or describe the qualities instead.
+
+<Callout type="in-the-field">
+  The best examples come from the customer's experts. Ask a senior support agent to
+  pick ten tickets they'd use to train a new hire, and to label them. You get
+  realistic, boundary-heavy examples, and the experts see their judgment in the
+  system, which helps later when they review its mistakes.
+</Callout>
+
+<Callout type="interview-angle">
+  Asked how many examples to use, say it's measured, not chosen: start with three to
+  five diverse examples near the boundaries, keep them out of the test set, and
+  compare against the zero-shot prompt on the same cases. Mention the costs too:
+  examples add tokens to every request (which caching offsets) and they can skew or
+  over-constrain the output.
+</Callout>
+
+<Exercise title="Improve a classifier with examples" minutes={45}>
+  Take a classification task with at least 20 labeled cases, such as the tickets in
+  this lesson plus a few of your own, or your set from an earlier exercise.
+
+  1. Split the cases into a dev set and a test set, keeping the mix of categories in
+     both.
+  2. Run the zero-shot prompt on the dev set, and read the failures. Group them by
+     what went wrong.
+  3. Write three to five examples aimed at those failure groups. Write them yourself,
+     or take them from the dev set, but never from the test set.
+  4. Compare zero-shot and few-shot on the test set.
+
+  <div slot="hint">
+    Split each category separately, so a small category doesn't end up entirely in
+    one set. If the few-shot prompt does better on the dev set but not on the test
+    set, your examples fit the dev failures too closely: write examples that show
+    the rule behind them instead of near-copies.
+  </div>
+
+  <div slot="solution">
+
+  ```python title="split.py"
+  """Split labeled cases into a dev set (to find failures and draw examples from) and a test set.
+
+  Usage: python split.py labeled.jsonl   (writes dev.jsonl and test.jsonl)
+  """
+
+  import json
+  import random
+  import sys
+  from collections import defaultdict
+  from pathlib import Path
+
+
+  def main() -> None:
+      lines = Path(sys.argv[1]).read_text(encoding="utf-8").splitlines()
+      cases = [json.loads(line) for line in lines if line]
+      by_label: dict[str, list[dict]] = defaultdict(list)
+      for case in cases:
+          by_label[case["category"]].append(case)
+
+      rng = random.Random(42)  # noqa: S311 - a fixed seed keeps the split the same every run
+      dev, test = [], []
+      for group in by_label.values():  # split each category, so both sets keep the mix
+          rng.shuffle(group)
+          cut = len(group) // 2  # half of each category goes to the test set
+          test += group[:cut]
+          dev += group[cut:]
+
+      for name, rows in (("dev", dev), ("test", test)):
+          Path(f"{name}.jsonl").write_text(
+              "".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8"
+          )
+          print(f"{name}: {len(rows)} cases")
+
+
+  if __name__ == "__main__":
+      main()
+  ```
+
+  Run `uv run split.py labeled.jsonl`, then point `few_shot.py` at `dev.jsonl` for
+  steps 2 and 3 and at `test.jsonl` for step 4.
+
+  What to expect: if the zero-shot failures share a cause, such as returned damaged
+  items labeled `damaged`, one example of that case often fixes most of them. If the
+  failures are scattered, examples help less, and the fix is usually in the
+  instructions or the labels: two experts may disagree on those cases too. With 10
+  test cases, only a large improvement is distinguishable from noise, so the final
+  comparison tells you whether the examples help a lot, not whether they help a
+  little.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Examples show what instructions struggle to describe: boundaries, style, and
+  judgment calls.
+- Use three to five relevant, diverse examples near the decision boundaries, in
+  `<example>` tags, in the cached system prompt.
+- Keep examples and test cases apart, or the score measures memory.
+- Examples can be copied too literally, skew labels, or contradict the
+  instructions. Balance them, vary them, and keep them consistent with the rules.
+- Compare against the zero-shot prompt: sometimes the honest result is that clear
+  instructions were enough.
+</KeyTakeaways>

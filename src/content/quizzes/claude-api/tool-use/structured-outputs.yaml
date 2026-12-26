@@ -1,0 +1,36 @@
+questions:
+  - prompt: An email might or might not contain a phone number. How should the phone field be defined in the schema?
+    options:
+      - Required, as a plain string
+      - Optional, left out of the required list
+      - Required, with a type that allows null
+      - As a free-form dictionary
+    answer: 2
+    explanation: Required plus nullable gives Claude an honest way to say "not stated". A required non-null field invites a made-up value, and an optional one can be skipped even when the value is there.
+
+  - prompt: Your Pydantic model has confidence with ge=0 and le=1. What does messages.parse() do with those constraints?
+    options:
+      - Sends them to the API, which enforces them
+      - Moves them into the field's description and checks them when it validates the answer
+      - Ignores them completely
+      - Rejects the model with an error
+    answer: 1
+    explanation: The API doesn't support numeric limits, so the SDK removes them from the schema it sends, describes them to Claude, and validates the answer against your original model.
+
+  - prompt: A response comes back with stop_reason "schema_enforcement_failed". What should your code do?
+    options:
+      - Parse whatever JSON is there
+      - Discard the response and retry once
+      - Retry in a loop until it succeeds
+      - Switch to free-text output for good
+    answer: 1
+    explanation: Discard it and retry once. If the retry fails too, send the item to a person and check that the prompt and the schema ask for the same thing.
+
+  - prompt: Which task is a better fit for strict tools than for JSON outputs?
+    options:
+      - Classifying a ticket into a category
+      - Extracting fields from an invoice
+      - Letting Claude decide whether to look up an order in your database
+      - Scoring an answer against a rubric
+    answer: 2
+    explanation: Strict tools are for actions Claude chooses to take, with valid inputs. When the answer itself is the data, use JSON outputs.

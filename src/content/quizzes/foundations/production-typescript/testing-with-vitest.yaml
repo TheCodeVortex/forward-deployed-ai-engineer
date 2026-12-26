@@ -1,0 +1,36 @@
+questions:
+  - prompt: A retry helper waits 500 ms, then 1,000 ms, then 2,000 ms. How do you test it without the test taking 3.5 seconds?
+    options:
+      - Set the delays to zero in production
+      - Use fake timers and advance them, or inject a sleep function the test controls
+      - Skip testing the retry logic
+      - Run the test in parallel with others
+    answer: 1
+    explanation: Fake timers move a controlled clock forward, and an injected sleep lets the test record the exact delays. Either way the test runs in milliseconds.
+
+  - prompt: Your test file creates `new Anthropic()` at the top, and MSW's server.listen() runs in beforeAll. What happens to the SDK's requests?
+    options:
+      - MSW intercepts them as usual
+      - They go to the real API, because the client kept the fetch it found when it was constructed
+      - The SDK throws because MSW isn't ready
+      - Vitest blocks them
+    answer: 1
+    explanation: The SDK picks up fetch at construction time, before MSW has replaced it. Create the client in beforeAll, after listen().
+
+  - prompt: 'What does `server.listen({ onUnhandledFrame: "error" })` protect you from?'
+    options:
+      - Slow tests
+      - Tests silently making real network requests that no handler matches
+      - Syntax errors in handlers
+      - Flaky timers
+    answer: 1
+    explanation: Any request without a matching handler fails the test, so a wrong URL can't quietly reach a real server.
+
+  - prompt: Why prefer passing a dependency in (and using vi.fn) over vi.mock for code you write?
+    options:
+      - vi.mock doesn't work with TypeScript
+      - It keeps tests independent of file paths and import details, and the mock is typed
+      - vi.fn is faster
+      - vi.mock can only mock default exports
+    answer: 1
+    explanation: Injected dependencies make the seam explicit. vi.mock is still useful for code you can't restructure.

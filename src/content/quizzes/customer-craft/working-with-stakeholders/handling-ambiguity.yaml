@@ -1,0 +1,33 @@
+questions:
+  - prompt: '"Which team should go first?" Is that an unknown or an undecided choice, and who resolves it?'
+    options:
+      - An unknown; you resolve it by collecting more data
+      - Undecided; the owner decides, and you make it easy with options, a recommendation, and a date
+      - An unknown; the sponsor resolves it by guessing
+      - Neither; skip it until the requirements are clear
+    answer: 1
+    explanation: Data can inform it, but no amount of data makes the choice. Researching a decision only delays it.
+  - prompt: Three tests have the same impact and uncertainty. One takes ten minutes, one half a day, one two days. Which do you run first?
+    options:
+      - The ten-minute one, because cheap, important tests go first
+      - The two-day one, because it's the most thorough
+      - All three in parallel, whatever they cost
+      - The half-day one, as a compromise
+    answer: 0
+    explanation: Ranking by impact times uncertainty over cost puts quick questions first. Many unknowns close with one question to the right person.
+  - prompt: A decide-by date has passed with no answer from the owner. What happens next?
+    options:
+      - Work stops until they answer
+      - You make a different choice yourself and don't mention it
+      - You escalate to their boss straight away
+      - The agreed default goes ahead, and the status note says so, if the choice can be reversed
+    answer: 3
+    explanation: Agreeing the default up front turns waiting into progress. For choices that can't be reversed, wait for an explicit answer and say what the wait costs.
+  - prompt: What should the weekly note contain on a project with unclear goals?
+    options:
+      - A list of every task done that week
+      - Only good news, to keep confidence up
+      - What you learned, what you're testing next, and the decisions needed, with dates and defaults
+      - Nothing until there's a working prototype
+    answer: 2
+    explanation: When nothing is built yet, visible learning is the progress. A sponsor who sees uncertainty shrinking trusts the process.

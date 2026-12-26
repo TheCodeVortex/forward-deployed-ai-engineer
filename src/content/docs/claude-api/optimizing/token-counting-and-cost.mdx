@@ -1,0 +1,478 @@
+---
+title: Token counting and cost
+description: Count a request's tokens before you send it, log usage and cost on every request, and turn the logs into a per-feature cost report a customer can act on.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 40
+prerequisites:
+  - llm-fundamentals/how-llms-work/tokens-and-tokenization
+  - llm-fundamentals/choosing-models/cost-and-latency-trade-offs
+objectives:
+  - Count a full request's tokens with the token counting endpoint
+  - Log usage and cost per request, tagged by feature
+  - Build a cost report that shows where the money goes
+tags: [claude-api, cost, observability]
+lastUpdated: 2026-12-25
+lastVerified: 2026-12-25
+sources:
+  - label: Token counting (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/token-counting
+  - label: Pricing (Claude docs)
+    url: https://platform.claude.com/docs/en/about-claude/pricing
+  - label: Prompt caching (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/prompt-caching
+sidebar:
+  order: 3
+---
+
+import {
+  Callout,
+  Exercise,
+  KeyTakeaways,
+  Quiz,
+  TabItem,
+  Tabs,
+  Term,
+} from '~/components/mdx';
+
+Two questions follow every AI feature into production: "what does it cost?" and "why did
+it cost that much last week?" The first you answer before you build, by counting tokens.
+The second you can only answer if you've logged usage from day one. This lesson covers
+both, building on the token basics from [Tokens and tokenization](/llm-fundamentals/how-llms-work/tokens-and-tokenization/)
+and the cost model from [Cost and latency trade-offs](/llm-fundamentals/choosing-models/cost-and-latency-trade-offs/).
+
+## The token counting endpoint
+
+`count_tokens` takes the same parameters as a real request (model, system prompt, tools,
+messages, images, PDFs) and returns the number of input tokens, without running the
+model. It's free, with its own rate limit, separate from message creation.
+
+<Tabs syncKey="lang">
+  <TabItem label="Python">
+
+  ```python title="preflight.py"
+  """Count a full request's input tokens before sending it, and decide what to do."""
+
+  from pathlib import Path
+
+  import anthropic
+  from anthropic.types import MessageParam, ToolParam
+
+  MODEL = "claude-opus-5-6"
+  BUDGET_TOKENS = 50_000  # what this feature is allowed to send per request
+  PRICE_INPUT = 4.00  # $ per million input tokens, Claude Opus 5.6
+
+  TOOLS: list[ToolParam] = [
+      {
+          "name": "orders_get",
+          "description": "Get one order by its order number, with status, items, and total.",
+          "input_schema": {
+              "type": "object",
+              "properties": {"order_number": {"type": "string"}},
+              "required": ["order_number"],
+          },
+      }
+  ]
+
+
+  def count(client: anthropic.Anthropic, system: str, messages: list[MessageParam]) -> int:
+      """Count tokens for exactly what you'd send: system, tools, and messages."""
+      result = client.messages.count_tokens(
+          model=MODEL, system=system, tools=TOOLS, messages=messages
+      )
+      return result.input_tokens
+
+
+  def main() -> None:
+      client = anthropic.Anthropic()
+      handbook = Path("handbook.md").read_text(encoding="utf-8")
+      system = f"Answer from the handbook.\n\n<handbook>\n{handbook}\n</handbook>"
+      messages: list[MessageParam] = [{"role": "user", "content": "How long do refunds take?"}]
+
+      tokens = count(client, system, messages)
+      dollars = tokens * PRICE_INPUT / 1_000_000
+      print(f"{tokens:,} input tokens, about ${dollars:.4f} before caching")
+      if tokens > BUDGET_TOKENS:
+          print("Over budget: send only the relevant handbook sections (see Track 5).")
+      else:
+          print("Within budget: send it.")
+
+
+  if __name__ == "__main__":
+      main()
+  ```
+
+  </TabItem>
+  <TabItem label="TypeScript">
+
+  ```ts title="preflight.ts"
+  // Count a full request's input tokens before sending it, and decide what to do.
+  import Anthropic from "@anthropic-ai/sdk";
+  import { readFileSync } from "node:fs";
+
+  const MODEL = "claude-opus-5-6";
+  const BUDGET_TOKENS = 50_000;
+  const PRICE_INPUT = 4.0; // $ per million input tokens, Claude Opus 5.6
+
+  const client = new Anthropic();
+  const handbook = readFileSync("handbook.md", "utf8");
+
+  const { input_tokens } = await client.messages.countTokens({
+    model: MODEL,
+    system: `Answer from the handbook.\n\n<handbook>\n${handbook}\n</handbook>`,
+    messages: [{ role: "user", content: "How long do refunds take?" }],
+  });
+
+  const dollars = ((input_tokens * PRICE_INPUT) / 1_000_000).toFixed(4);
+  console.log(`${input_tokens} input tokens, about $${dollars} before caching`);
+  console.log(input_tokens > BUDGET_TOKENS ? "Over budget: trim it." : "Within budget: send it.");
+  ```
+
+  </TabItem>
+</Tabs>
+
+Things to know about the count:
+
+- **Count what you'll actually send.** Tool definitions, the system prompt, and images
+  all count. Counting only the user's message underestimates badly.
+- **Count with the model you'll use.** Claude Opus 4.7 and later use a newer tokenizer
+  that produces roughly 30% more tokens for the same text than older models. Don't reuse
+  counts from an older model.
+- **It's an estimate.** The billed number can differ slightly, and the count can include
+  a few tokens the API adds itself, which you aren't billed for.
+- **It ignores caching.** It tells you the total input, not how much would be a cache
+  read.
+
+Use it before a request when the input size varies a lot: a user uploads a document,
+a conversation has grown long, a retrieval step returned more than usual. Then decide
+before you pay: send it, trim it, route it to a model with a cheaper input price, or
+refuse politely.
+
+## Estimating cost before you build
+
+For a cost estimate the customer can check, count tokens on a sample of *real* inputs,
+not invented ones, and multiply by their traffic:
+
+```txt
+cost per request = input x input price + cache reads x read price
+                 + cache writes x write price + output x output price
+monthly cost     = cost per request x requests per day x 30
+```
+
+Output is the part you can't count in advance. Measure it on a test run of 20 to 50
+real inputs, and remember that <Term id="thinking" /> counts as output. Then give a
+range, not a single number: real traffic always has a long tail of expensive requests.
+
+## Logging usage per request
+
+Every response carries a `usage` object. Log it, with the feature that made the request,
+every time. A thin wrapper around `create` is enough:
+
+```python title="metered.py"
+"""Log the usage and cost of every request, tagged with the feature that made it."""
+
+import json
+import time
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import anthropic
+from anthropic.types import Message, Usage
+
+
+@dataclass(frozen=True)
+class Price:
+    """$ per million tokens."""
+
+    input: float
+    cache_write: float  # 5-minute cache
+    cache_read: float
+    output: float
+
+
+PRICES = {
+    "claude-opus-5-6": Price(4.00, 5.00, 0.20, 20.00),
+    "claude-sonnet-5-6": Price(2.00, 2.50, 0.10, 10.00),
+    "claude-haiku-5-5": Price(0.10, 0.125, 0.01, 0.50),  # prompts up to 100K tokens
+}
+LOG = Path("usage.jsonl")
+
+
+def cost(model: str, usage: Usage) -> float:
+    p = PRICES[model]
+    return (
+        usage.input_tokens * p.input
+        + (usage.cache_creation_input_tokens or 0) * p.cache_write
+        + (usage.cache_read_input_tokens or 0) * p.cache_read
+        + usage.output_tokens * p.output
+    ) / 1_000_000
+
+
+def create(client: anthropic.Anthropic, feature: str, **params: Any) -> Message:
+    """client.messages.create, plus one log line per request."""
+    started = time.perf_counter()
+    message: Message = client.messages.create(**params)
+    u = message.usage
+    record = {
+        "ts": datetime.now(UTC).isoformat(timespec="seconds"),
+        "feature": feature,
+        "model": message.model,
+        "request_id": message._request_id,  # quote this to Anthropic support
+        "stop_reason": message.stop_reason,
+        "input": u.input_tokens,
+        "cache_write": u.cache_creation_input_tokens or 0,
+        "cache_read": u.cache_read_input_tokens or 0,
+        "output": u.output_tokens,
+        "cost": round(cost(message.model, u), 6),
+        "seconds": round(time.perf_counter() - started, 3),
+    }
+    with LOG.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(record) + "\n")
+    return message
+
+
+if __name__ == "__main__":
+    create(
+        anthropic.Anthropic(),
+        "ticket-triage",
+        model="claude-opus-5-6",
+        max_tokens=2000,
+        messages=[{"role": "user", "content": "Classify: 'I was charged twice.'"}],
+    )
+    print(LOG.read_text(encoding="utf-8").splitlines()[-1])
+```
+
+One line per request looks like this:
+
+```json
+{"ts": "2026-12-25T10:02:11+00:00", "feature": "ticket-triage", "model": "claude-opus-5-6",
+ "request_id": "req_011CX...", "stop_reason": "end_turn", "input": 412, "cache_write": 0,
+ "cache_read": 0, "output": 61, "cost": 0.002868, "seconds": 2.104}
+```
+
+The fields that pay off later:
+
+- **`feature`**, so you can answer "which part of the product costs what". Add a
+  customer or tenant ID if you bill per customer.
+- **All four token counts**, so you can see whether caching is working.
+- **`request_id`**, which Anthropic support asks for when you report a problem.
+- **`stop_reason`**, because a rising share of `max_tokens` or `refusal` is a bug report.
+
+Keep prompts and responses out of this log, or in a separate store with stricter access.
+Usage logs get shared widely; customer data shouldn't be.
+
+## Cost reports per feature
+
+The Claude Console shows usage and cost for your organization, workspaces, and API keys.
+That tells you the total. Your own logs tell you *why*: which feature, which customer,
+which kind of request. That's the view a customer needs to decide what to optimize.
+
+<Callout type="tip">
+  Set a budget alert before launch, not after the first surprising invoice. Workspace
+  spend limits in the Claude Console cap the damage; a daily job over your usage logs
+  that flags any feature whose cost jumps by more than, say, 30% week over week finds
+  the cause.
+</Callout>
+
+<Callout type="in-the-field">
+  The first cost review with a customer usually finds the same three things: one feature
+  that costs far more per request than anyone expected (often a long document sent on
+  every turn), a cache that isn't hitting, and a high-volume task running on a bigger
+  model than it needs. A per-feature report makes all three visible in five minutes.
+</Callout>
+
+<Callout type="interview-angle">
+  "A customer says their AI bill doubled. What do you do?" Ask for (or build) per-feature
+  usage logs, compare the two periods by feature, then by token type: more requests,
+  longer inputs, more output, or fewer cache hits. Each has a different fix, and
+  guessing wastes a week.
+</Callout>
+
+<Exercise title="A cost report from your logs" minutes={40}>
+  Write a script that reads a usage log in the format above and prints:
+
+  1. Total requests and cost.
+  2. Per feature: requests, cost, share of total, cost per request, cache hit rate (for
+     features that use caching), and 95th-percentile latency.
+  3. Per feature, how the cost splits between input, cache, and output.
+  4. Cost per week, as a simple bar chart in the terminal.
+  5. The five most expensive requests.
+
+  If you don't have real logs yet, generate a month of sample data with this script:
+
+  ```python title="make_sample_log.py"
+  """Write a month of realistic-looking usage logs to sample_usage.jsonl, for the report."""
+
+  # ruff: noqa: S311  (random is fine for fake test data)
+
+  import json
+  import random
+  from datetime import UTC, datetime, timedelta
+
+  # feature: (model, requests per day, input, cached system prompt, output) tokens
+  FEATURES = {
+      "support-chat": ("claude-opus-5-6", 900, 900, 12_000, 350),
+      "ticket-triage": ("claude-haiku-5-5", 4_000, 400, 0, 40),
+      "contract-review": ("claude-opus-5-6", 40, 60_000, 0, 2_500),
+  }
+  PRICES = {
+      "claude-opus-5-6": (4.00, 5.00, 0.20, 20.00),
+      "claude-haiku-5-5": (0.10, 0.125, 0.01, 0.50),
+  }
+
+  random.seed(7)
+  start = datetime(2026, 11, 25, tzinfo=UTC)
+  with open("sample_usage.jsonl", "w", encoding="utf-8") as f:
+      for day in range(30):
+          for feature, (model, per_day, inp, cached, out) in FEATURES.items():
+              for _ in range(per_day // 10):  # a tenth of the traffic keeps the file small
+                  hit = cached and random.random() < 0.85
+                  record = {
+                      "ts": (
+                          start + timedelta(days=day, seconds=random.randint(0, 86_399))
+                      ).isoformat(timespec="seconds"),
+                      "feature": feature,
+                      "model": model,
+                      "input": int(inp * random.uniform(0.5, 1.8)),
+                      "cache_write": 0 if hit or not cached else cached,
+                      "cache_read": cached if hit else 0,
+                      "output": int(out * random.uniform(0.4, 2.5)),
+                      "seconds": round(random.uniform(0.8, 9.0), 2),
+                  }
+                  p_in, p_write, p_read, p_out = PRICES[model]
+                  record["cost"] = round(
+                      (
+                          record["input"] * p_in
+                          + record["cache_write"] * p_write
+                          + record["cache_read"] * p_read
+                          + record["output"] * p_out
+                      )
+                      / 1_000_000,
+                      6,
+                  )
+                  f.write(json.dumps(record) + "\n")
+  print("wrote sample_usage.jsonl")
+  ```
+
+  <div slot="hint">
+    Group with a `defaultdict(list)` keyed by feature. For the split by token type, you
+    need each record's model to look up its prices; reuse the `PRICES` table from
+    `metered.py` instead of copying it.
+  </div>
+
+  <div slot="solution">
+
+  ```python title="cost_report.py"
+  """A cost report from usage logs, per feature and per week (exercise solution).
+
+  Usage: python cost_report.py usage.jsonl [scale]
+  Needs metered.py (for PRICES) in the same folder.
+  scale multiplies the totals, for logs that are a sample of the real traffic.
+  """
+
+  import json
+  import statistics
+  import sys
+  from collections import defaultdict
+  from datetime import datetime
+  from pathlib import Path
+
+  from metered import PRICES
+
+
+  def load(path: Path) -> list[dict]:
+      lines = path.read_text(encoding="utf-8").splitlines()
+      return [json.loads(line) for line in lines if line.strip()]
+
+
+  def p95(values: list[float]) -> float:
+      return statistics.quantiles(values, n=20)[-1] if len(values) >= 20 else max(values)
+
+
+  def main() -> None:
+      records = load(Path(sys.argv[1]))
+      scale = float(sys.argv[2]) if len(sys.argv) > 2 else 1.0
+      total = sum(r["cost"] for r in records) * scale
+
+      by_feature: dict[str, list[dict]] = defaultdict(list)
+      for r in records:
+          by_feature[r["feature"]].append(r)
+
+      print(f"{len(records) * scale:,.0f} requests, ${total:,.2f} in total\n")
+      header = f"{'feature':<18}{'requests':>10}{'cost':>11}{'share':>7}{'$/request':>11}"
+      print(header + f"{'cache hits':>12}{'p95 s':>8}")
+      for feature, rows in sorted(by_feature.items(), key=lambda kv: -sum(r["cost"] for r in kv[1])):
+          cost = sum(r["cost"] for r in rows) * scale
+          cacheable = [r for r in rows if r["cache_read"] or r["cache_write"]]
+          hits = sum(1 for r in cacheable if r["cache_read"])
+          hit_rate = f"{hits / len(cacheable):.0%}" if cacheable else "-"
+          n, slow = len(rows) * scale, p95([r["seconds"] for r in rows])
+          print(
+              f"{feature:<18}{n:>10,.0f}{cost:>11,.2f}{cost / total:>7.0%}"
+              f"{cost / n:>11.4f}{hit_rate:>12}{slow:>8.1f}"
+          )
+
+      print("\nWhere the money goes")
+      for feature, rows in by_feature.items():
+          parts = {"input": 0.0, "cache": 0.0, "output": 0.0}
+          for r in rows:
+              p = PRICES[r["model"]]
+              parts["input"] += r["input"] * p.input
+              parts["cache"] += r["cache_write"] * p.cache_write + r["cache_read"] * p.cache_read
+              parts["output"] += r["output"] * p.output
+          whole = sum(parts.values()) or 1
+          print(f"  {feature:<18}" + ", ".join(f"{k} {v / whole:.0%}" for k, v in parts.items()))
+
+      weekly: dict[str, float] = defaultdict(float)
+      for r in records:
+          year, week, _ = datetime.fromisoformat(r["ts"]).isocalendar()
+          weekly[f"{year}-W{week:02d}"] += r["cost"] * scale
+      print("\nCost per week")
+      for week, cost in sorted(weekly.items()):
+          print(f"  {week}  ${cost:>10,.2f}  {'#' * round(cost / max(weekly.values()) * 40)}")
+
+      print("\nMost expensive requests")
+      for r in sorted(records, key=lambda r: -r["cost"])[:5]:
+          tokens = f"in={r['input']:,} out={r['output']:,}"
+          print(f"  {r['ts']}  {r['feature']:<18}${r['cost']:.4f}  {tokens}")
+
+
+  if __name__ == "__main__":
+      main()
+  ```
+
+  On the sample data (a tenth of the traffic, so run it with a scale of 10), the report
+  starts like this:
+
+  ```txt
+  148,200 requests, $1,113.08 in total
+
+  feature             requests       cost  share  $/request  cache hits   p95 s
+  support-chat          27,000     689.61    62%     0.0255         85%     8.6
+  contract-review        1,200     414.50    37%     0.3454           -     8.5
+  ticket-triage        120,000       8.97     1%     0.0001           -     8.6
+  ```
+
+  How to read it: triage makes 80% of the requests and 1% of the cost, so it doesn't
+  need attention. Contract review is 1% of the requests and over a third of the cost,
+  almost all of it input: sending only the relevant clauses (Track 5) is the lever there.
+  Support chat is the biggest line, and its cache already hits 85% of the time, so the
+  next lever is output length or a cheaper model, checked against an eval.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- `count_tokens` counts a full request (system, tools, messages, images) for free, before
+  you send it. Count with the model you'll use.
+- Estimate cost from real inputs and measured output, and give a range.
+- Log usage on every request with the feature, all four token counts, the stop reason,
+  and the request ID.
+- A per-feature report shows where the money goes, and which lever (caching, trimming
+  input, output length, model choice) to pull.
+</KeyTakeaways>

@@ -1,0 +1,590 @@
+---
+title: Enterprise requirements
+description: Get an AI feature through an enterprise security review. How reviews run, SOC 2 and ISO 27001 read the way reviewers read them, GDPR roles and transfers, and a questionnaire answered from evidence, with a checker for unfinished and overclaimed answers.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 45
+prerequisites:
+  - security/data-and-compliance/handling-pii
+  - production/shipping/deployment-options
+objectives:
+  - Explain SOC 2, GDPR, and data residency in practical terms
+  - Answer a security questionnaire for an AI feature
+  - Prepare the documentation reviewers ask for
+tags: [security, compliance, soc-2, gdpr, data-residency, questionnaires]
+lastUpdated: 2026-12-26
+lastVerified: 2026-12-26
+sources:
+  - label: SOC suite of services (AICPA & CIMA)
+    url: https://www.aicpa-cima.com/topic/audit-assurance/audit-and-assurance-greater-than-soc-2
+  - label: Anthropic Trust Center
+    url: https://trust.anthropic.com
+  - label: Anthropic Data Processing Addendum
+    url: https://www.anthropic.com/legal/data-processing-addendum
+  - label: Anthropic subprocessors
+    url: https://trust.anthropic.com/subprocessors
+  - label: API and data retention (Claude docs)
+    url: https://platform.claude.com/docs/en/manage-claude/api-and-data-retention
+  - label: Data residency (Claude docs)
+    url: https://platform.claude.com/docs/en/manage-claude/data-residency
+  - label: General Data Protection Regulation (EUR-Lex)
+    url: https://eur-lex.europa.eu/eli/reg/2016/679/oj
+sidebar:
+  order: 3
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz, Term } from '~/components/mdx';
+
+A pilot that works can still wait three months to launch, because the customer's
+security team hasn't signed off. That review isn't an obstacle to route around. It's
+the customer checking that the feature won't cost them a breach, a fine, or an audit
+finding, and it goes faster when you arrive with the answers. This lesson covers what
+reviewers ask, what the standard terms mean in practice, and how to answer a
+questionnaire for the ticket summariser from the
+[Handling PII lesson](/security/data-and-compliance/handling-pii/).
+
+The code is in the `enterprise-requirements` folder of
+[fde-security.zip](/downloads/fde-security.zip). It needs only the Python standard
+library.
+
+## How security reviews work
+
+Most enterprises run a vendor or third-party risk review before any new system
+touches their data. For an AI feature it usually goes like this:
+
+1. **Intake.** Someone fills in a form: what the system does, what data it touches,
+   who the vendors are. The answers set how deep the review goes.
+2. **Questionnaire.** The customer's own, or a standard one such as the Shared
+   Assessments SIG or the Cloud Security Alliance's CAIQ. From 20 questions to
+   several hundred.
+3. **Evidence.** Reviewers ask for documents that back the answers: certifications,
+   policies, test results, a data flow diagram.
+4. **Follow-up.** A call to clear up the answers they didn't believe or didn't
+   understand.
+5. **Decision.** Approved, approved with conditions ("before launch, add X"), or
+   not approved. Conditions become your backlog.
+
+Several teams are involved, and each asks different questions:
+
+| Team | Cares about | Typical question |
+| --- | --- | --- |
+| Security | Breaches, access, vendors | "Who can see our data, and how is that logged?" |
+| Privacy or the DPO | Personal data, transfers, retention | "Where is personal data processed, and for how long?" |
+| Legal and procurement | Contracts and liability | "Is there a DPA with each subprocessor?" |
+| AI governance | Accuracy, bias, oversight | "How do you know the outputs are right?" |
+
+AI features get extra questions: is our data used for training, can the model take
+actions, how do you handle prompt injection, how is accuracy measured. Earlier
+lessons in this track built the answers; this one writes them down.
+
+<Callout type="in-the-field" title="Start the review in discovery">
+Ask in the first week who runs the security review and send them the data flow
+diagram early, even a rough one. A review started at the end of the pilot adds its
+whole length to your timeline. Started in week one, it runs alongside the build.
+</Callout>
+
+## SOC 2 and ISO 27001
+
+These two come up in every review. Both say an organization runs its security
+properly. Neither says a particular feature is secure.
+
+**SOC 2** is an attestation report under the AICPA's framework, written by an
+independent CPA firm. It tests controls against the Trust Services Criteria:
+security, availability, processing integrity, confidentiality, and privacy. Security
+is always in scope; the others are optional. A Type I report checks that controls
+are designed properly at a point in time. A Type II report checks that they operated
+effectively over a period, often six to twelve months, and it's the one reviewers
+want. When you read one, check:
+
+- **Scope.** Which systems and services it covers. Your feature may not be in it.
+- **Period.** How recent it is. A report whose period ended 14 months ago is stale.
+- **Exceptions.** Controls the auditor found failing, and the response.
+- **Complementary user entity controls.** What the report assumes the customer does
+  themselves, such as managing its own users' access. These become your work.
+
+**ISO/IEC 27001** is a certification of an information security management system:
+a certificate with a scope statement, issued after an external audit, and kept up by
+surveillance audits. **ISO/IEC 42001** applies the same idea to an AI management
+system.
+
+The practical point for an FDE: **your feature inherits a provider's controls only
+for the provider's part.** Anthropic's [Trust Center](https://trust.anthropic.com)
+lists a SOC 2 Type II report and ISO/IEC 27001:2022 and 42001:2023 certifications,
+among others, with reports available on request. Those cover Anthropic's systems.
+Your code, your hosting, your logs, and your team's access are covered by your
+organization's controls, or by the customer's if the feature runs in their account.
+A reviewer will ask about both, separately.
+
+## GDPR and data residency
+
+The [GDPR](https://eur-lex.europa.eu/eli/reg/2016/679/oj), and the UK's version of it,
+sorts everyone in the data flow into roles:
+
+| Role | In the ticket summariser | Their duties |
+| --- | --- | --- |
+| Controller | Example Homeware | Decides why and how data is processed; chooses the lawful basis; answers to customers and regulators |
+| Processor | Your company, if it runs the service | Processes only on the controller's instructions, under a contract |
+| Subprocessor | Anthropic, for inference | Bound by a data processing agreement passed down the chain |
+
+What that means in practice:
+
+- **Contracts down the chain.** Each processor needs a data processing agreement.
+  Anthropic's [DPA](https://www.anthropic.com/legal/data-processing-addendum) covers
+  API customers, and its [subprocessor list](https://trust.anthropic.com/subprocessors)
+  names who else handles data.
+- **The principles you built for.** Data minimisation and storage limitation are
+  principles of the GDPR; the redaction and retention job in the PII lesson are how
+  you meet them.
+- **Impact assessments.** For processing likely to be high risk, the controller runs
+  a data protection impact assessment (DPIA). Expect to supply the data flow,
+  retention, and safeguards for it.
+- **Breach notice.** Controllers report qualifying breaches to their regulator within
+  72 hours; processors tell the controller without undue delay. Your incident
+  runbook needs the customer's contact and your notification time.
+- **Transfers.** Personal data leaving the UK or EEA needs a transfer mechanism.
+  Anthropic's DPA includes standard contractual clauses, with UK and Swiss addenda.
+
+**Data residency** is a separate requirement, usually a policy or a contract term:
+"our data is processed only in the EU". The GDPR doesn't require it, but many
+customers do. On the Claude API, inference is global by default and `inference_geo:
+"us"` keeps it in the US; for the EU, you'd use an EU inference profile or region on a
+cloud platform, and not every model has one. The
+[deployment options lesson](/production/shipping/deployment-options/#networking-and-data-residency)
+has the details per platform. Check residency in discovery: it can decide the
+platform and the model.
+
+## Questionnaires and documentation
+
+Reviewers ask for the same documents again and again. Have them ready before the
+questionnaire arrives:
+
+| Document | What it shows | Where it came from in this course |
+| --- | --- | --- |
+| Data flow diagram | Every system data passes through, and where it's stored | [Architecture patterns](/production/shipping/architecture-patterns/) |
+| Data inventory and retention schedule | What personal data, where, for how long | [Handling PII](/security/data-and-compliance/handling-pii/) |
+| Subprocessor list and DPAs | Who else handles data, under which contract | The provider's trust pages |
+| Access control description | Who can see what, and how it's enforced and logged | [Access control](/security/data-and-compliance/access-control/) |
+| Security test results | Injection and exfiltration tests, pen test if any | [Prompt injection](/security/threats/prompt-injection/) |
+| Incident runbook | Severity levels, contacts, notification times | [Incident response](/production/operating/incident-response/) |
+| Evaluation results | How output quality is measured and gated | [The Evals track](/evals/) |
+| Model limits and oversight | What the feature can't do, and who checks it | [Responsible AI](/security/data-and-compliance/responsible-ai/) |
+
+The questionnaire usually arrives as a spreadsheet. `questionnaire.csv` is a short one
+for the ticket summariser, 20 questions in six sections:
+
+```txt title="enterprise-requirements/questionnaire.csv (first lines)" wrap=false
+id,section,question
+DAT-1,Data,What customer data does the AI feature process?
+DAT-2,Data,Is customer data used to train or improve AI models?
+DAT-3,Data,"How long is customer data retained, by you and by each subprocessor?"
+```
+
+Keep the answers in a file under version control, not only in the customer's
+spreadsheet. The next customer asks the same questions, and each answer needs an
+owner, its evidence, and the date someone last checked it:
+
+```toml title="enterprise-requirements/answers_example.toml"
+# Answers for Example Homeware's security questionnaire, for the ticket summariser.
+# Deployment: a container in Example Homeware's AWS account (eu-west-2), calling
+# Claude Haiku 5.5 on the Claude API. Five answers so far, two with problems.
+
+[[answer]]
+id = "DAT-1"
+answer = """Support ticket text, the order number, and the customer's contact details as \
+written in the ticket. Emails, phone numbers, card numbers, IBANs, and postcodes are \
+replaced with placeholders before the model call; names are not detected yet."""
+evidence = ["Data flow diagram v3", "handling-pii/evaluate_redaction.py results, 2026-12-26"]
+owner = "FDE team"
+reviewed = 2026-12-26
+
+[[answer]]
+id = "DAT-2"
+answer = """No. We don't train models. Anthropic doesn't use API inputs or outputs for \
+training without express permission, and we haven't given it."""
+evidence = ["https://platform.claude.com/docs/en/manage-claude/api-and-data-retention"]
+owner = "FDE team"
+reviewed = 2026-12-26
+
+[[answer]]
+id = "DAT-3"
+answer = """We keep traces for 30 days and chat logs for 90, enforced by a daily job. \
+Anthropic retains API data for 30 days."""
+evidence = ["Retention schedule v2"]
+owner = "FDE team"
+reviewed = 2026-12-26
+
+[[answer]]
+id = "SEC-1"
+answer = """Our layered defences guarantee that prompt injection is impossible."""
+evidence = ["Red-team report, December 2026"]
+owner = "FDE team"
+reviewed = 2026-12-26
+
+[[answer]]
+id = "SEC-3"
+answer = """Secrets are held in AWS Secrets Manager and injected as environment variables \
+at start-up. They're rotated every 90 days, and on any suspected exposure."""
+evidence = ["Secrets runbook v1"]
+owner = "Platform team"
+reviewed = 2026-03-02
+```
+
+A good answer starts with the direct answer, "yes" or "no" where it can, then the
+specifics. It's scoped to this feature, it states its limits ("names are not
+detected yet"), and it points to evidence. Facts about a provider are quoted from the
+provider's current pages, with the link, never paraphrased from memory.
+
+`check_answers.py` catches the mistakes that make reviewers distrust a whole
+questionnaire:
+
+```python title="enterprise-requirements/check_answers.py"
+"""Check questionnaire answers before they go to the customer's security team.
+
+  uv run check_answers.py questionnaire.csv answers_example.toml 2026-12-26
+ERROR blocks sending: a question with no answer, a placeholder, no evidence, or a claim
+about a provider or certification with no link to its source. WARN needs a person to
+look: absolute words that are rarely true, and answers not reviewed for 180 days.
+"""
+
+import csv
+import re
+import sys
+import tomllib
+from datetime import date
+
+ABSOLUTE = re.compile(
+    r"\b(never|always|guarantee[ds]?|impossible|fully secure|unhackable|"
+    r"military-grade|bank-grade|zero risk|100%)",
+    re.I,
+)
+PLACEHOLDER = re.compile(r"\b(TBD|TODO|FIXME)\b|\?\?\?")
+# Facts that belong to someone else and change: these need a link to the current source.
+THIRD_PARTY = re.compile(
+    r"\b(anthropic|claude|bedrock|provider|subprocessor|soc ?2|iso|retain|retention)\b", re.I
+)
+STALE_DAYS = 180
+
+
+def check(questions: dict[str, str], answers: list[dict], today: date) -> list[str]:
+    found = []
+    by_id = {a["id"]: a for a in answers}
+    if missing := [qid for qid in questions if qid not in by_id]:
+        found.append(f"ERROR {len(missing)} unanswered: {', '.join(missing)}")
+    for a in answers:
+        qid, text, evidence = a["id"], a.get("answer", ""), a.get("evidence", [])
+        if qid not in questions:
+            found.append(f"ERROR {qid}: not a question in this questionnaire")
+        if PLACEHOLDER.search(text) or not text.strip():
+            found.append(f"ERROR {qid}: unfinished answer")
+        if not evidence:
+            found.append(f"ERROR {qid}: no evidence; name the document or test that shows it")
+        if THIRD_PARTY.search(text) and not any(e.startswith("https://") for e in evidence):
+            found.append(f"ERROR {qid}: claim about a third party with no source link")
+        for word in sorted({m.group().lower() for m in ABSOLUTE.finditer(text)}):
+            found.append(f"WARN  {qid}: '{word}': is that true without exceptions?")
+        if (today - a["reviewed"]).days > STALE_DAYS:
+            found.append(f"WARN  {qid}: last reviewed {a['reviewed']}; check it's still true")
+    return found
+
+
+if __name__ == "__main__":
+    with open(sys.argv[1], encoding="utf-8", newline="") as f:
+        questions = {row["id"]: row["question"] for row in csv.DictReader(f)}
+    with open(sys.argv[2], "rb") as f:
+        answers = tomllib.load(f)["answer"]
+    findings = check(questions, answers, date.fromisoformat(sys.argv[3]))
+    print("\n".join(findings))
+    errors = sum(f.startswith("ERROR") for f in findings)
+    print(
+        f"\n{len(answers)} of {len(questions)} answered: {errors} errors, "
+        f"{len(findings) - errors} warnings"
+    )
+    raise SystemExit(1 if errors else 0)
+```
+
+```sh
+uv run check_answers.py questionnaire.csv answers_example.toml 2026-12-26
+```
+
+```txt wrap=false
+ERROR 15 unanswered: DAT-4, DAT-5, DAT-6, DAT-7, VEN-1, VEN-2, VEN-3, ACC-1, ACC-2, ACC-3, SEC-2, SEC-4, OPS-1, OPS-2, AI-1
+ERROR DAT-3: claim about a third party with no source link
+WARN  SEC-1: 'guarantee': is that true without exceptions?
+WARN  SEC-1: 'impossible': is that true without exceptions?
+WARN  SEC-3: last reviewed 2026-03-02; check it's still true
+
+5 of 20 answered: 2 errors, 3 warnings
+```
+
+- **DAT-3** states Anthropic's retention period with no link. It's also incomplete:
+  flagged content can be kept for up to 2 years. Quote the
+  [retention page](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention)
+  and link it.
+- **SEC-1** is the answer that sinks a review. Nobody can guarantee that prompt
+  injection is impossible, and a reviewer who reads that stops trusting the other
+  answers. Describe what limits the damage instead.
+- **SEC-3** may still be true, but nobody has checked since March.
+
+The checker is a lint, not a judge. A warning can be fine: "100% recall on our
+labelled set" is a measured number. A person reads every answer before it's sent.
+
+<Callout type="interview-angle">
+  For "how would you get an AI feature through a customer's security review?", say:
+  start it in discovery, separate the provider's controls from your own, answer from
+  evidence with links and dates, state limits honestly, and keep the answers in
+  version control for the next customer.
+</Callout>
+
+<Exercise title="Answer 20 questionnaire items" minutes={45}>
+Finish `answers_example.toml`: fix the three flagged answers and answer the other
+15, for the ticket summariser as deployed in the file's header comment. Use what the
+earlier lessons built, link every provider claim to its source, and get
+`check_answers.py` to zero errors. Read each remaining warning and decide whether it
+stands.
+
+  <div slot="hint">
+  Work section by section, and for each question ask "what would I show a reviewer
+  who didn't believe me?" That's the evidence. For DAT-4, remember that the service
+  runs in London but inference on the Claude API is global by default. For SEC-4, it's
+  fine to say a test hasn't happened yet, and when it will.
+  </div>
+
+  <div slot="solution">
+
+  A complete set of answers:
+
+  ```toml title="answers.toml"
+  # Answers for Example Homeware's security questionnaire, for the ticket summariser.
+  # Deployment: a container in Example Homeware's AWS account (eu-west-2), calling
+  # Claude Haiku 5.5 on the Claude API.
+
+  [[answer]]
+  id = "DAT-1"
+  answer = """Support ticket text, the order number, and the customer's contact details as \
+  written in the ticket. Emails, phone numbers, card numbers, IBANs, postcodes, and NI \
+  numbers are replaced with placeholders before the model call. Names and street \
+  addresses are not detected yet, so they reach the model."""
+  evidence = ["Data flow diagram v3", "handling-pii/evaluate_redaction.py results, 2026-12-26"]
+  owner = "FDE team"
+  reviewed = 2026-12-26
+
+  [[answer]]
+  id = "DAT-2"
+  answer = """No. We don't train models. Anthropic doesn't use API inputs or outputs for \
+  training without express permission, and we haven't given it."""
+  evidence = ["https://platform.claude.com/docs/en/manage-claude/api-and-data-retention"]
+  owner = "FDE team"
+  reviewed = 2026-12-26
+
+  [[answer]]
+  id = "DAT-3"
+  answer = """We keep traces for 30 days, chat logs for 90, and the audit log for 365, \
+  enforced by a daily job that also reports any log without a retention period. \
+  Anthropic deletes API inputs and outputs within 30 days, except content flagged for \
+  Usage Policy violations, which it can retain for up to 2 years."""
+  evidence = [
+    "Retention schedule v2",
+    "https://platform.claude.com/docs/en/manage-claude/api-and-data-retention",
+  ]
+  owner = "FDE team"
+  reviewed = 2026-12-26
+
+  [[answer]]
+  id = "DAT-4"
+  answer = """The service and its logs run in AWS eu-west-2 (London). Inference on the \
+  Claude API runs globally by default, so ticket text, with detected personal data \
+  replaced, may be processed outside the UK, and Anthropic stores API data in the US. \
+  Transfers are covered by Anthropic's DPA. If UK or EU-only processing is required, we \
+  can move to an EU inference profile on Amazon Bedrock with Claude Haiku 5.5."""
+  evidence = [
+    "https://platform.claude.com/docs/en/manage-claude/data-residency",
+    "https://www.anthropic.com/legal/data-processing-addendum",
+  ]
+  owner = "FDE team"
+  reviewed = 2026-12-26
+
+  [[answer]]
+  id = "DAT-5"
+  answer = """The summariser receives the ticket text only, not the customer record. \
+  Detected personal data is replaced with placeholders, such as <EMAIL_1>, and restored \
+  only in the summary shown to staff. Detectors are measured on a labelled set: 100% \
+  recall for emails, phones, cards, IBANs, postcodes, and NI numbers; 0% for names."""
+  evidence = ["handling-pii/evaluate_redaction.py results, 2026-12-26", "Data flow diagram v3"]
+  owner = "FDE team"
+  reviewed = 2026-12-26
+
+  [[answer]]
+  id = "DAT-6"
+  answer = """An erasure job deletes the person's records from our traces, chat logs, and \
+  feedback exports. The placeholder mapping is held in memory for one request and never \
+  stored. The eval set holds redacted copies only. Data sent to Anthropic is deleted \
+  within its 30-day retention period."""
+  evidence = [
+    "handling-pii/test_retention.py",
+    "https://platform.claude.com/docs/en/manage-claude/api-and-data-retention",
+  ]
+  owner = "FDE team"
+  reviewed = 2026-12-26
+
+  [[answer]]
+  id = "DAT-7"
+  answer = """All traffic uses HTTPS (TLS), including calls to the model API. Logs and the \
+  audit store are encrypted at rest in S3 with AWS KMS keys managed by Example \
+  Homeware."""
+  evidence = ["Infrastructure as code: storage.tf", "Data flow diagram v3"]
+  owner = "Platform team"
+  reviewed = 2026-12-26
+
+  [[answer]]
+  id = "VEN-1"
+  answer = """Anthropic, for model inference. AWS, for hosting, in Example Homeware's own \
+  account under its existing agreement. Anthropic's own subprocessors are on its \
+  published list."""
+  evidence = ["https://trust.anthropic.com/subprocessors"]
+  owner = "FDE team"
+  reviewed = 2026-12-26
+
+  [[answer]]
+  id = "VEN-2"
+  answer = """Anthropic's Trust Center lists a SOC 2 Type II report, ISO/IEC 27001:2022, \
+  and ISO/IEC 42001:2023, among others. Reports are available from the Trust Center on \
+  request; we can help you request them."""
+  evidence = ["https://trust.anthropic.com"]
+  owner = "FDE team"
+  reviewed = 2026-12-26
+
+  [[answer]]
+  id = "VEN-3"
+  answer = """Yes. Anthropic's Data Processing Addendum covers API customers, with \
+  standard contractual clauses and UK and Swiss addenda for international transfers."""
+  evidence = ["https://www.anthropic.com/legal/data-processing-addendum"]
+  owner = "Legal"
+  reviewed = 2026-12-26
+
+  [[answer]]
+  id = "ACC-1"
+  answer = """Summaries are shown only to the team that owns the ticket, using the \
+  support tool's existing permissions. The summariser has no search or lookup tools, so \
+  it can't read other tickets. Access is tested in CI on every change."""
+  evidence = ["access-control/test_access.py", "Data flow diagram v3"]
+  owner = "FDE team"
+  reviewed = 2026-12-26
+
+  [[answer]]
+  id = "ACC-2"
+  answer = """Two named engineers have production access through Example Homeware's SSO \
+  with MFA. Access is reviewed quarterly and removed on a change of role. Logs hold IDs \
+  and counts, not ticket content."""
+  evidence = ["Access review record, Q4 2026"]
+  owner = "Platform team"
+  reviewed = 2026-12-26
+
+  [[answer]]
+  id = "ACC-3"
+  answer = """Yes. Every access decision and administrative action is written to a \
+  hash-chained audit log, with who, what, which resource, and the rule applied, and no \
+  content. It's stored in S3 with Object Lock and kept for 365 days."""
+  evidence = ["access-control/test_access.py", "Retention schedule v2"]
+  owner = "FDE team"
+  reviewed = 2026-12-26
+
+  [[answer]]
+  id = "SEC-1"
+  answer = """We treat ticket text as untrusted. The summariser has no tools, so an \
+  injected instruction can change a summary but can't take actions or send data out. \
+  Links and images are removed from summaries. Detection screens miss new phrasings (0 \
+  of 3 held-out attacks in our last test), so the design doesn't depend on them."""
+  evidence = ["Red-team report, December 2026", "prompt-injection/run_injection_tests.py"]
+  owner = "FDE team"
+  reviewed = 2026-12-26
+
+  [[answer]]
+  id = "SEC-2"
+  answer = """No. The summariser writes text for staff to read. It can't send messages, \
+  issue refunds, or change records."""
+  evidence = ["Data flow diagram v3"]
+  owner = "FDE team"
+  reviewed = 2026-12-26
+
+  [[answer]]
+  id = "SEC-3"
+  answer = """Secrets are held in AWS Secrets Manager and read at start-up. They're \
+  rotated every 90 days, and at once on any suspected exposure. No secrets are in code \
+  or images."""
+  evidence = ["Secrets runbook v2"]
+  owner = "Platform team"
+  reviewed = 2026-12-26
+
+  [[answer]]
+  id = "SEC-4"
+  answer = """Red-teamed internally in December 2026 with our injection and exfiltration \
+  test suites; a summary of results is attached. The feature hasn't had an external \
+  penetration test yet; we can schedule one before general availability."""
+  evidence = ["Red-team report, December 2026"]
+  owner = "FDE team"
+  reviewed = 2026-12-26
+
+  [[answer]]
+  id = "OPS-1"
+  answer = """We follow a written runbook with severity levels and an incident lead. We \
+  notify Example Homeware's security contact within 24 hours of confirming an incident \
+  that affects their data, so they can meet their own GDPR deadline. A postmortem \
+  follows within 5 working days."""
+  evidence = ["Incident runbook v2"]
+  owner = "FDE team"
+  reviewed = 2026-12-26
+
+  [[answer]]
+  id = "OPS-2"
+  answer = """Support keeps working without summaries. Calls are retried with backoff \
+  behind a circuit breaker, and tickets that can't be summarised are queued and \
+  summarised when the service recovers. Failure modes are tested on each release."""
+  evidence = ["Incident runbook v2", "caching-and-fallbacks/test_failures.py"]
+  owner = "FDE team"
+  reviewed = 2026-12-26
+
+  [[answer]]
+  id = "AI-1"
+  answer = """Summaries are scored on an eval set of 150 redacted past tickets with \
+  reviewer-written references, and a drop in the score blocks a release. In the support \
+  tool each summary is labelled "AI-generated summary", with the original ticket one \
+  click away."""
+  evidence = ["Eval report, December 2026", "CI workflow: ci.yml"]
+  owner = "FDE team"
+  reviewed = 2026-12-26
+  ```
+
+  ```txt wrap=false
+  WARN  DAT-5: '100%': is that true without exceptions?
+  WARN  DAT-6: 'never': is that true without exceptions?
+
+  20 of 20 answered: 0 errors, 2 warnings
+  ```
+
+  Both warnings stand. DAT-5's 100% is a measured result, stated with the set it was
+  measured on and next to the 0% for names. DAT-6's "never stored" describes the
+  design: the mapping lives in memory for one request. Notice the limits stated
+  plainly: names reach the model (DAT-1, DAT-5), inference isn't UK-only (DAT-4), the
+  injection screen misses new attacks (SEC-1), and there's no external pen test yet
+  (SEC-4). Reviewers find these anyway. Stating them first is what makes the rest
+  believable.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Security reviews have stages and several audiences; start one in discovery so it
+  runs alongside the build.
+- SOC 2 Type II and ISO 27001 show an organization runs security properly. Read the
+  scope, period, exceptions, and the controls left to the customer.
+- A provider's certifications cover the provider. Your code, hosting, logs, and
+  access are yours to answer for.
+- Under the GDPR, know who's the controller, processor, and subprocessor, and have
+  the DPA, transfer mechanism, retention, and breach contacts ready. Residency is a
+  separate, often contractual, requirement.
+- Keep answers in version control with owners, evidence, and review dates; link
+  provider claims; state limits; never write "guarantee".
+</KeyTakeaways>

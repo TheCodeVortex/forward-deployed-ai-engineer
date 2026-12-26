@@ -1,0 +1,455 @@
+---
+title: Prompt caching
+description: Cut the cost and latency of repeated context with prompt caching. How the prefix match works, where to put breakpoints, how to verify hits, and what silently breaks them.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 45
+prerequisites:
+  - claude-api/api-essentials/system-prompts
+  - llm-fundamentals/choosing-models/cost-and-latency-trade-offs
+objectives:
+  - Explain how prompt caching works as a prefix match
+  - Structure requests so the stable part is cached
+  - Verify cache hits with the usage fields and cache diagnostics
+  - Find and fix what breaks the cache
+tags: [claude-api, caching, cost, latency]
+lastUpdated: 2026-12-25
+lastVerified: 2026-12-25
+sources:
+  - label: Prompt caching (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/prompt-caching
+  - label: Cache diagnostics (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/cache-diagnostics
+  - label: Tool use with prompt caching (Claude docs)
+    url: https://platform.claude.com/docs/en/agents-and-tools/tool-use/tool-use-with-prompt-caching
+  - label: Pricing (Claude docs)
+    url: https://platform.claude.com/docs/en/about-claude/pricing
+sidebar:
+  order: 1
+---
+
+import {
+  Callout,
+  Exercise,
+  KeyTakeaways,
+  Quiz,
+  TabItem,
+  Tabs,
+  Term,
+} from '~/components/mdx';
+
+Most production requests repeat themselves. The same system prompt, the same tool
+definitions, the same 40-page handbook, sent thousands of times a day, with only the
+last question changing. <Term id="prompt-caching" /> lets the API keep that repeated
+part ready, so later requests read it back for a fraction of the price and start
+answering sooner. It's usually the single cheapest optimization you can make, and it
+doesn't change the answers at all.
+
+[Cost and latency trade-offs](/llm-fundamentals/choosing-models/cost-and-latency-trade-offs/)
+introduced caching as a lever. This lesson is the implementation.
+
+## Caching is a prefix match
+
+The API processes a request in a fixed order: **tools, then system, then messages**. A
+cache entry stores that sequence up to a point you mark, called a breakpoint. A later
+request gets a cache hit if its beginning is **byte-for-byte identical** to a stored
+entry, up to that point.
+
+That one rule explains everything else:
+
+- Stable content must come first, and what changes must come after the breakpoint.
+- Any change in the prefix (one character in the system prompt, a reordered tool, a
+  different image) is a miss for that point and everything after it.
+- A change *after* the breakpoint costs nothing: the cached prefix still matches.
+
+Here's what you pay on the current models, per million tokens:
+
+| Model | Input | Cache write (5 min) | Cache write (1 hour) | Cache read |
+| --- | --- | --- | --- | --- |
+| Claude Opus 5.6 | $4.00 | $5.00 | $8.00 | $0.20 |
+| Claude Sonnet 5.6 | $2.00 | $2.50 | $4.00 | $0.10 |
+| Claude Haiku 5.5 (up to 100K tokens) | $0.10 | $0.125 | $0.20 | $0.01 |
+
+A write costs a little more than normal input; a read costs a twentieth of it on Opus
+and Sonnet. So a cached prefix pays for itself on the first reuse, and the cache lifetime
+(5 minutes by default, refreshed on every hit) decides how often you pay for the write.
+
+## Explicit breakpoints
+
+Mark the end of the stable part with `cache_control`. Everything up to and including
+that block is cached.
+
+<Tabs syncKey="lang">
+  <TabItem label="Python">
+
+  ```python title="cached_handbook.py"
+  """Cache a long system prompt and watch the usage fields change across requests."""
+
+  from pathlib import Path
+
+  import anthropic
+
+  HANDBOOK = Path("handbook.md").read_text(encoding="utf-8")
+
+  client = anthropic.Anthropic()
+  questions = [
+      "Can a customer return a mattress they've slept on?",
+      "A glass vase arrived broken. What do I do?",
+      "How long do refunds take?",
+  ]
+  for question in questions:
+      response = client.messages.create(
+          model="claude-opus-5-6",
+          max_tokens=4000,
+          system=[
+              {"type": "text", "text": "You answer support agents' questions from the handbook."},
+              {
+                  "type": "text",
+                  "text": f"<handbook>\n{HANDBOOK}\n</handbook>",
+                  "cache_control": {"type": "ephemeral"},  # cache everything up to here
+              },
+          ],
+          messages=[{"role": "user", "content": question}],
+      )
+      u = response.usage
+      print(
+          f"input={u.input_tokens:>5}  cache_write={u.cache_creation_input_tokens or 0:>5}  "
+          f"cache_read={u.cache_read_input_tokens or 0:>5}  output={u.output_tokens}"
+      )
+  ```
+
+  </TabItem>
+  <TabItem label="TypeScript">
+
+  ```ts title="cached-handbook.ts"
+  // Cache a long system prompt and watch the usage fields change across requests.
+  import Anthropic from "@anthropic-ai/sdk";
+  import { readFileSync } from "node:fs";
+
+  const handbook = readFileSync("handbook.md", "utf8");
+  const client = new Anthropic();
+
+  for (const question of [
+    "Can a customer return a mattress they've slept on?",
+    "A glass vase arrived broken. What do I do?",
+    "How long do refunds take?",
+  ]) {
+    const response = await client.messages.create({
+      model: "claude-opus-5-6",
+      max_tokens: 4000,
+      system: [
+        { type: "text", text: "You answer support agents' questions from the handbook." },
+        {
+          type: "text",
+          text: `<handbook>\n${handbook}\n</handbook>`,
+          cache_control: { type: "ephemeral" }, // cache everything up to here
+        },
+      ],
+      messages: [{ role: "user", content: question }],
+    });
+    const u = response.usage;
+    console.log(
+      `input=${u.input_tokens}  cache_write=${u.cache_creation_input_tokens ?? 0}  ` +
+        `cache_read=${u.cache_read_input_tokens ?? 0}  output=${u.output_tokens}`,
+    );
+  }
+  ```
+
+  </TabItem>
+</Tabs>
+
+The usage fields tell the story. The first request writes the cache; the next two read
+it, and only the question is billed as normal input. The exact numbers depend on your
+document; the pattern is what to look for:
+
+```txt
+input=   20  cache_write= 1863  cache_read=    0  output=9
+input=   18  cache_write=    0  cache_read= 1863  output=9
+input=   14  cache_write=    0  cache_read= 1863  output=9
+```
+
+Rules for breakpoints:
+
+- **Up to 4 per request.** Use them for parts that change at different rates: tools
+  (rarely), instructions (per release), a reference document (daily), the conversation
+  (every turn).
+- **A minimum length.** On Opus 5.6, Sonnet 5.6, Haiku 5.5, and Fable 5.2 the cached
+  prefix must be at least 512 tokens. A shorter one silently isn't cached; older models
+  need 1,024 to 4,096.
+- **Tools cache too.** Put `cache_control` on the last tool definition to cache them all.
+- **The 1-hour cache** (`{"type": "ephemeral", "ttl": "1h"}`) costs more to write but
+  survives quiet periods. Use it for traffic that comes in bursts more than 5 minutes
+  apart, and for batch jobs.
+
+## Automatic caching for conversations
+
+In a chat or an agent loop, the part worth caching grows every turn. Instead of moving
+a breakpoint yourself, put one `cache_control` at the top level of the request. The API
+places the breakpoint on the last cacheable block and moves it forward as the
+conversation grows:
+
+```python title="chat_cache.py"
+"""Automatic caching in a multi-turn chat: one cache_control at the top level."""
+
+from pathlib import Path
+
+import anthropic
+from anthropic.types import MessageParam
+
+HANDBOOK = Path("handbook.md").read_text(encoding="utf-8")
+SYSTEM = (
+    "You answer support agents' questions from the handbook.\n\n"
+    f"<handbook>\n{HANDBOOK}\n</handbook>"
+)
+
+client = anthropic.Anthropic()
+messages: list[MessageParam] = []
+for turn, question in enumerate(
+    [
+        "A customer's sofa delivery was missed twice. What can I offer?",
+        "They also say the price is lower elsewhere.",
+        "Draft the reply to the customer, please.",
+    ],
+    start=1,
+):
+    messages.append({"role": "user", "content": question})
+    response = client.messages.create(
+        model="claude-opus-5-6",
+        max_tokens=4000,
+        cache_control={"type": "ephemeral"},  # the API moves the breakpoint forward each turn
+        system=SYSTEM,
+        messages=messages,
+    )
+    messages.append({"role": "assistant", "content": response.content})
+    u = response.usage
+    print(
+        f"turn {turn}: input={u.input_tokens}  "
+        f"cache_write={u.cache_creation_input_tokens or 0}  "
+        f"cache_read={u.cache_read_input_tokens or 0}"
+    )
+```
+
+Each turn reads everything up to the previous turn from the cache and writes only the
+new part:
+
+```txt
+turn 1: input=1  cache_write=1869  cache_read=0
+turn 2: input=1  cache_write=44  cache_read=1869
+turn 3: input=1  cache_write=42  cache_read=1913
+```
+
+You can combine both: an explicit breakpoint on the system prompt and automatic caching
+for the conversation. The automatic one uses one of the four slots. (Amazon Bedrock
+doesn't support top-level `cache_control`; use explicit breakpoints there.)
+
+## What breaks the cache
+
+When `cache_read_input_tokens` stays at zero, something in the prefix is changing. The
+usual suspects:
+
+| Cause | Example | Fix |
+| --- | --- | --- |
+| Changing values early in the prompt | `Current time: 14:02:31` in the system prompt | Move them to the last user message |
+| Unstable serialization | A dict or set of tools in a different order each time | Sort keys and tools; build them the same way every time |
+| Per-user content before shared content | The user's name at the top of the system prompt | Shared content first, personal content after the breakpoint |
+| Changing tools, model, or settings | Adding a tool mid-conversation; switching `speed`, thinking, or effort | Keep them fixed for the life of a conversation |
+| Editing history | Trimming or rewriting earlier turns | Append only; summarize into a new conversation when needed |
+| Too short | A 300-token system prompt | Under the minimum, nothing is cached |
+| Expired | Requests more than 5 minutes apart | Use the 1-hour TTL |
+
+Caches are also separate per organization and, on the Claude API, per workspace, so a
+staging workspace never warms the production cache.
+
+### Cache diagnostics
+
+Guessing is slow. Cache diagnostics (in beta) compares a request with an earlier one and
+tells you where they diverged: the model, the system prompt, the tools, or the messages.
+Pass the previous response's ID on each request:
+
+```python title="diagnose.py"
+"""Ask the API why a request missed the cache, with cache diagnostics (beta)."""
+
+from datetime import datetime
+from pathlib import Path
+
+import anthropic
+from anthropic.types.beta import BetaMessage
+
+HANDBOOK = Path("handbook.md").read_text(encoding="utf-8")
+client = anthropic.Anthropic()
+
+
+def ask(question: str, previous_id: str | None) -> BetaMessage:
+    return client.beta.messages.create(
+        model="claude-opus-5-6",
+        max_tokens=2000,
+        cache_control={"type": "ephemeral"},
+        # A bug on purpose: the timestamp changes the system prompt on every request.
+        system=f"Now: {datetime.now():%Y-%m-%d %H:%M:%S}\n\n<handbook>\n{HANDBOOK}\n</handbook>",
+        messages=[{"role": "user", "content": question}],
+        diagnostics={"previous_message_id": previous_id},  # None on the first request
+    )
+
+
+first = ask("How long do refunds take?", None)
+second = ask("How long do refunds take?", first.id)
+print("cache_read_input_tokens:", second.usage.cache_read_input_tokens)
+if second.diagnostics is None:
+    print("No divergence found.")
+elif second.diagnostics.cache_miss_reason is None:
+    print("Comparison still pending; check the next request.")
+else:
+    print("cache miss reason:", second.diagnostics.cache_miss_reason.type)  # system_changed
+```
+
+On the second request, the API reports `system_changed`, which points straight at the
+timestamp. It stores only hashes and token estimates of your requests, never their
+content.
+
+<Callout type="tip">
+  Log `cache_read_input_tokens` and `cache_creation_input_tokens` for every request, and
+  chart the hit rate. A sudden drop after a deploy almost always means someone put a
+  changing value near the top of the prompt.
+</Callout>
+
+<Callout type="in-the-field">
+  Caching often decides whether a customer's business case works. A support assistant
+  with a 20,000-token knowledge base costs about $0.08 per question in uncached input on
+  Opus 5.6, and about $0.004 with the knowledge base cached. Run the numbers on their
+  real traffic pattern, though: if questions arrive every 20 minutes, the 5-minute
+  cache expires between them, and the 1-hour cache is the one that saves money.
+</Callout>
+
+<Callout type="interview-angle">
+  "Your caching isn't working. How do you debug it?" Check the usage fields first, then
+  the prefix: anything that changes between requests (timestamps, IDs, ordering) before
+  the breakpoint, the minimum length, the TTL against the traffic pattern, and whether
+  tools, model, or settings change mid-conversation. Mention cache diagnostics to find
+  the exact divergence point.
+</Callout>
+
+<Exercise title="Cache a large system prompt and measure savings" minutes={35}>
+  A support team's assistant sends the full support handbook with every question. Take
+  any long document you have (or write a handbook of a few thousand words), and ten
+  realistic questions about it. Write a script that:
+
+  1. Runs all ten questions without caching, then with the handbook cached.
+  2. Computes the cost of each run from the usage fields and the current prices.
+  3. Prints the cost per request, mean latency, number of cache hits, the percentage
+     saved, and the projected monthly saving at 2,000 requests a day.
+
+  <div slot="hint">
+    The only difference between the two runs should be the `cache_control` on the
+    handbook block. Build the system prompt with one function that takes a `cached` flag,
+    so nothing else can differ by accident.
+  </div>
+
+  <div slot="solution">
+
+  ```python title="cache_savings.py"
+  """Measure what prompt caching saves on a real workload (exercise solution).
+
+  Usage: python cache_savings.py handbook.md questions.txt [requests_per_day]
+  Runs every question twice, without and with caching, and compares the cost.
+  """
+
+  import sys
+  import time
+  from pathlib import Path
+
+  import anthropic
+  from anthropic.types import TextBlockParam, Usage
+
+  MODEL = "claude-opus-5-6"
+  # $ per million tokens for Claude Opus 5.6 (check the pricing page before relying on these)
+  INPUT, CACHE_WRITE_5M, CACHE_READ, OUTPUT = 4.00, 5.00, 0.20, 20.00
+
+
+  def cost(u: Usage) -> float:
+      return (
+          u.input_tokens * INPUT
+          + (u.cache_creation_input_tokens or 0) * CACHE_WRITE_5M
+          + (u.cache_read_input_tokens or 0) * CACHE_READ
+          + u.output_tokens * OUTPUT
+      ) / 1_000_000
+
+
+  def system(handbook: str, cached: bool) -> list[TextBlockParam]:
+      block: TextBlockParam = {"type": "text", "text": f"<handbook>\n{handbook}\n</handbook>"}
+      if cached:
+          block["cache_control"] = {"type": "ephemeral"}
+      intro: TextBlockParam = {"type": "text", "text": "Answer support agents from the handbook."}
+      return [intro, block]
+
+
+  def run(
+      client: anthropic.Anthropic, handbook: str, questions: list[str], cached: bool
+  ) -> tuple[float, float, int]:
+      """Return total cost, mean latency in seconds, and the number of cache hits."""
+      total, reads = 0.0, 0
+      latencies: list[float] = []
+      for question in questions:
+          started = time.perf_counter()
+          response = client.messages.create(
+              model=MODEL,
+              max_tokens=2000,
+              system=system(handbook, cached),
+              messages=[{"role": "user", "content": question}],
+          )
+          latencies.append(time.perf_counter() - started)
+          total += cost(response.usage)
+          reads += 1 if response.usage.cache_read_input_tokens else 0
+      return total, sum(latencies) / len(latencies), reads
+
+
+  def main() -> None:
+      handbook = Path(sys.argv[1]).read_text(encoding="utf-8")
+      questions = [q for q in Path(sys.argv[2]).read_text(encoding="utf-8").splitlines() if q]
+      per_day = int(sys.argv[3]) if len(sys.argv) > 3 else 2000
+      client = anthropic.Anthropic()
+
+      plain, plain_s, _ = run(client, handbook, questions, cached=False)
+      cached, cached_s, hits = run(client, handbook, questions, cached=True)
+
+      n = len(questions)
+      print(f"{n} questions        without cache   with cache")
+      print(f"cost per request     ${plain / n:.5f}        ${cached / n:.5f}")
+      print(f"mean latency         {plain_s:.2f}s           {cached_s:.2f}s")
+      print(f"cache hits           -               {hits} of {n}")
+      saving = 1 - cached / plain
+      monthly = (plain - cached) / n * per_day * 30
+      print(f"saving: {saving:.0%}, about ${monthly:,.0f} a month at {per_day:,} requests a day")
+
+
+  if __name__ == "__main__":
+      main()
+  ```
+
+  Run it with `python cache_savings.py handbook.md questions.txt`. Read the result with
+  three things in mind:
+
+  - The first cached request writes the cache, so expect nine hits out of ten, and a
+    first request that costs slightly *more* than uncached.
+  - Savings grow with the share of the prompt that's cached. A long handbook and short
+    questions save the most; with a short system prompt, caching saves little.
+  - The projection assumes the cache stays warm. Back-to-back test requests always hit;
+    real traffic with gaps over 5 minutes doesn't. Check the customer's request rate
+    before you quote the monthly figure.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Caching is a prefix match over tools, system, and messages, in that order. Stable
+  content first, changing content after the breakpoint.
+- Reads cost a twentieth of normal input on Opus and Sonnet; writes cost a little more.
+  The cache lasts 5 minutes by default, or 1 hour at a higher write price.
+- Use explicit breakpoints (up to 4) for fixed content, and top-level `cache_control`
+  for growing conversations.
+- Verify with `cache_read_input_tokens`. When it's zero, look for a changing value in
+  the prefix, or use cache diagnostics.
+- Caching never changes the response, only its cost and speed.
+</KeyTakeaways>

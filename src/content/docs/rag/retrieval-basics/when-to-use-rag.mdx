@@ -1,0 +1,236 @@
+---
+title: When to use RAG
+description: Decide whether a project needs retrieval, long context, fine-tuning, or tools, and explain why to a customer.
+type: lesson
+status: complete
+level: beginner
+estimatedTime: 30
+prerequisites:
+  - llm-fundamentals/how-llms-work/context-windows
+objectives:
+  - Explain what RAG does and what it doesn't fix
+  - Choose between RAG, long context, and tools
+  - Spot projects where RAG is the wrong answer
+tags: [rag, long-context, tool-use]
+lastUpdated: 2026-12-26
+lastVerified: 2026-12-26
+sources:
+  - label: Contextual Retrieval (Anthropic engineering blog)
+    url: https://www.anthropic.com/engineering/contextual-retrieval
+  - label: Context windows (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/context-windows
+  - label: Long context prompting (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices#long-context-prompting
+  - label: Tool use (Claude docs)
+    url: https://platform.claude.com/docs/en/agents-and-tools/tool-use/overview
+sidebar:
+  order: 1
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz, Term } from '~/components/mdx';
+
+Nearly every customer project starts with some version of "we want it to answer
+from our documents". The model doesn't know those documents. They weren't in its
+training data, they change every week, and many of them are private. Something has
+to put the right text in front of the model at the moment it answers.
+
+<Term id="rag">Retrieval-augmented generation</Term> (RAG) is one way to do that:
+search the documents for the passages that match the question, put those passages
+in the prompt, and ask the model to answer from them. It's the most common pattern
+in customer work, and it's often the wrong one. This lesson is about telling the
+difference.
+
+## The problem RAG solves
+
+A RAG system has two halves, and each fails in its own way:
+
+1. **Retrieval** takes the question and returns a handful of passages, usually
+   between 3 and 20, from a collection that may hold millions.
+2. **Generation** sends those passages and the question to the model, which answers
+   from them and cites what it used.
+
+If retrieval returns the wrong passages, the best model in the world answers from
+the wrong text. If retrieval is right, the model can still misread the passages or
+add things that aren't there. That's why this track measures the two halves
+separately, in [Retrieval metrics](/rag/evaluating-rag/retrieval-metrics/) and
+[Answer quality](/rag/evaluating-rag/answer-quality/).
+
+RAG is a good fit when all of these are true:
+
+- The answers are written down, in documents, as prose.
+- The collection is too large to send whole, or growing.
+- Each question needs a small part of it: a policy, a procedure, a section of a manual.
+- The documents change, so baking them into a model would go stale.
+
+RAG doesn't fix:
+
+- **Missing or wrong documents.** If the help centre never says whether you price
+  match, no retrieval finds the answer. Unanswerable questions need an "I don't
+  know", which you also have to test.
+- **Contradictions.** Two versions of the same policy retrieve equally well. You
+  need dates, sources, and a rule for which one wins.
+- **Questions about all the data at once.** "How many refunds did we issue in
+  March?" isn't in any one passage. Retrieving the five most similar passages and
+  counting them gives a confident wrong number.
+- **Behaviour and format.** The tone of the answers, the steps a support agent
+  follows, and the output format are prompt work, not retrieval.
+
+## RAG versus long context
+
+With a context window of a million tokens, the simplest design is often to send
+the whole thing. Ask how big the material is before anything else:
+
+| Material | Size | Approach |
+| --- | --- | --- |
+| One contract, one manual, one call transcript | Up to a few hundred thousand tokens | Send it whole, document first, cached |
+| A small help centre of 50 articles | About 50,000 tokens | Send it whole and cache it, or retrieve: measure both |
+| 4,000 help-centre articles of 800 tokens | 3.2 million tokens | Doesn't fit: retrieve |
+| Every support ticket for five years | Billions of tokens | Retrieve, and filter by date and product first |
+
+Even when the material fits, each question pays for all of it. At Claude Opus 5.6's
+input price of $4 per million tokens, 200,000 tokens costs $0.80 per question
+uncached, or $0.04 when read from the cache. Five retrieved passages of 800 tokens
+cost under $0.02. Accuracy also degrades as a context fills (Anthropic calls it
+_context rot_), so a fact buried in the middle of a long input can be missed even
+though it was sent.
+
+Long context wins when answers depend on cross-references, such as an amendment on
+page 180 that changes a clause on page 12, because retrieval can return the clause
+and miss the amendment. [Long-context strategies](/prompt-engineering/context-engineering/long-context-strategies/)
+works through that case and its cost table. The two also combine well: retrieve the
+three documents that matter, then send each of them whole.
+
+## RAG versus tools and databases
+
+Much of what customers call "our data" isn't documents. Order status, account
+balances, stock levels, and ticket counts live in databases and business systems,
+which already know how to answer exact questions. For those, give the model a
+[tool](/claude-api/tool-use/defining-tools/) that queries the system:
+
+| Question | Where the answer lives | Approach |
+| --- | --- | --- |
+| "What's your returns policy for knives?" | A help-centre article | RAG |
+| "Where's my order 41-88213?" | The order system | A `get_order` tool |
+| "How many orders were late last week?" | The orders database | A read-only SQL or reporting tool |
+| "Can I return this kettle I bought in October?" | The policy and the order date | RAG and a tool together |
+
+The last row is the common one in practice. A support assistant retrieves the
+returns policy, looks up the order, and combines the two. An agent can decide which
+to call, as the [Agents](/agents/) track shows. For now, the rule is: documents for prose, tools for
+records.
+
+## RAG versus fine-tuning
+
+<Term id="fine-tuning" /> changes the model's weights on your examples. It's good
+at teaching a format, a style, or a narrow task, and poor at teaching facts that
+must be exact and current: the model can't cite where a fine-tuned fact came from,
+and updating it means training again. When a customer asks for fine-tuning "so it
+knows our documents", they almost always need retrieval. Fine-tuning is rarely the
+first tool on a project, and it isn't covered in this track.
+
+## When not to use RAG
+
+Push back on RAG when:
+
+- **It all fits.** A 40-page policy manual that changes twice a year is cheaper to
+  build and more accurate as one cached document.
+- **The answers are in a system of record.** Search over exported order data goes
+  stale the moment it's indexed. Query the live system with a tool.
+- **The questions are aggregations.** Counting, summing, and comparing across all
+  records is SQL's job.
+- **The documents aren't good enough.** If staff can't find the answer in the
+  documents either, fix the documents first, or the assistant will repeat their
+  gaps confidently.
+- **Every answer must be exhaustive.** "List every contract with a change-of-control
+  clause" needs every contract checked, not the top five matches. That's a batch job
+  over each document, such as [batch processing](/claude-api/optimizing/batch-processing/)
+  with one request per contract.
+
+## The project for this track
+
+You'll build one retrieval system across the track: search over the help centre of
+Example Homeware, a fictional online shop for kitchen and home goods. Each lesson
+adds a part and measures whether it helped. Download the project now:
+
+- [fde-rag.zip](/downloads/fde-rag.zip): 18 help-centre documents (16 public, 2 for
+  staff only), 67 labeled questions, and the code from every lesson.
+
+The questions are what make the track work. Each one names the sentence in the
+corpus that answers it, so every change you make can be scored in code in a few
+seconds. There are five kinds: questions in the customer's own words (paraphrase),
+questions with an exact code or term (exact-term), questions that depend on the
+document they're in (context), short keyword queries (short), and staff questions.
+
+<Callout type="note" title="This corpus would fit in context">
+  The help centre is about 23 KB of text, well under 10,000 tokens. By this lesson's
+  own rules you could send it whole. It's kept small so that everything runs on a
+  laptop in seconds. The techniques are the ones you need when the real help centre
+  has 4,000 articles, and the eval set shows what each one changes.
+</Callout>
+
+<Callout type="in-the-field">
+  Ask for 20 real questions before you agree to an approach: from support tickets,
+  search logs, or the team that answers them today. Sort them into the tables above.
+  A "documents chatbot" often turns out to be half order lookups, which no amount of
+  retrieval tuning fixes, and a quarter questions the documents don't answer.
+</Callout>
+
+<Callout type="interview-angle">
+  Asked to design a "chat with our documents" system, don't start with the vector
+  database. Ask how large the material is, how often it changes, what the questions
+  look like, and which answers live in systems rather than documents. Then propose
+  the simplest design that fits, which may be long context with caching, and say how
+  you'd measure retrieval and answers separately.
+</Callout>
+
+<Exercise title="Pick the approach for four projects" minutes={20}>
+  For each project, choose long context, RAG, tools, or a combination, and give the
+  one fact about the project that decided it.
+
+  1. A law firm wants to ask questions about one 120-page supplier contract at a
+     time. Lawyers ask 10 to 30 questions per contract, and amendments are common.
+  2. A support assistant over 4,000 help-centre articles, edited every week, for
+     about 5,000 customer questions a day.
+  3. A chat assistant that tells customers where their order is and when it will
+     arrive.
+  4. A finance team wants to ask "what did we refund by month last year, by product
+     category?" in plain English.
+
+  <div slot="hint">
+    Work out the size in tokens first (about 600 tokens per page of a contract), then
+    ask whether the answer is written in prose or stored as records.
+  </div>
+
+  <div slot="solution">
+
+  1. **Long context with caching.** 120 pages is roughly 70,000 tokens: it fits, and
+     many questions share it, so the cache pays off. Amendments decide it: answers
+     depend on cross-references that retrieval can miss.
+  2. **RAG.** 4,000 articles at 800 tokens is 3.2 million tokens, which doesn't fit,
+     and each question needs one or two articles. Weekly edits mean the index must
+     update incrementally, which [RAG in production](/rag/evaluating-rag/rag-in-production/)
+     covers.
+  3. **A tool.** Order status is a record in the order system, and it changes by the
+     hour. A `get_order` tool with the customer's verified order number answers it
+     exactly. Retrieval adds nothing.
+  4. **A read-only SQL or reporting tool.** It's an aggregation over every refund, so
+     no passage contains the answer. Give the model the schema and a read-only role,
+     or a fixed set of report queries, and check the SQL it writes.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- RAG retrieves a few passages per question and answers from them. Retrieval and
+  generation fail separately, so measure them separately.
+- Size comes first: if the material fits and many questions share it, long context
+  with caching is simpler and often more accurate.
+- Prose belongs in retrieval, records belong behind tools, and aggregations belong
+  in SQL. Many real assistants need RAG and tools together.
+- RAG can't fix missing, contradictory, or poor documents, and fine-tuning isn't a
+  way to teach a model your documents.
+- Ask for real questions before choosing: they show which approach the project
+  actually needs.
+</KeyTakeaways>

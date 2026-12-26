@@ -1,0 +1,746 @@
+---
+title: CI/CD for AI apps
+description: A pipeline that tests code, prompts, and evals together. Prompt versioning, quality and cost gates, one image promoted through staging and production, and a smoke test after every deploy.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 50
+prerequisites:
+  - production/shipping/deployment-options
+  - evals/eval-operations/regression-testing-in-ci
+objectives:
+  - Design a pipeline for code and prompt changes
+  - Include evals and cost checks
+  - Promote changes through environments
+tags: [production, ci-cd, github-actions, evals, cost]
+lastUpdated: 2026-12-26
+lastVerified: 2026-12-26
+sources:
+  - label: Using environments for deployment (GitHub docs)
+    url: https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments
+  - label: Workflow syntax for GitHub Actions (GitHub docs)
+    url: https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax
+  - label: Using uv in GitHub Actions (uv docs)
+    url: https://docs.astral.sh/uv/guides/integration/github/
+  - label: Prompt caching (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/prompt-caching
+  - label: Pricing (Claude docs)
+    url: https://platform.claude.com/docs/en/about-claude/pricing
+sidebar:
+  order: 3
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz, Term } from '~/components/mdx';
+
+A normal pipeline asks one question: does the code still work? An AI service has to
+answer two more. Did the answers get worse, and did each request get more expensive?
+Neither shows up in unit tests, and a one-line prompt edit can change both. This
+lesson builds a pipeline for the returns service from
+[Architecture patterns](/production/shipping/architecture-patterns/). It versions
+prompts like code, runs the eval suite and a cost check on pull requests, builds one
+image, and promotes it through staging and production with a smoke test after each
+deploy.
+
+## What's different about AI apps
+
+Three kinds of change reach production, and each needs its own check:
+
+| Change | Example | What catches a bad one |
+| --- | --- | --- |
+| Code | A new endpoint, a parsing fix | Unit tests, lint, the smoke test |
+| Prompt or configuration | A reworded system prompt, a new tool description, a different model or `max_tokens` | The <Term id="eval">eval</Term> suite, and the cost gate |
+| Data the app reads | A re-indexed help centre, a new chunking setting | Retrieval evals, run when the index changes |
+
+Three properties shape the pipeline:
+
+- **Answers vary.** The same input can get different replies, so a quality check is a
+  pass rate over many cases and trials, compared with a baseline, never one assertion.
+  [Regression testing in CI](/evals/eval-operations/regression-testing-in-ci/) builds
+  that gate.
+- **Tests cost money.** The eval suite calls the model, so it runs on the pull requests
+  that can change answers, not on every push. Fast, free checks run first.
+- **A prompt is code.** It decides what the service does, so it lives in the
+  repository, gets reviewed, and has a version that traces and logs record.
+
+## Pipeline stages
+
+| Stage | Runs on | Costs | Blocks on |
+| --- | --- | --- | --- |
+| Checks: lint, unit tests, prompt manifest | Every push | Nothing | Any failure |
+| Evals: quality gate, cost gate | Pull requests | API calls | Pass rate below the baseline; cost per case up more than 15% |
+| Build: one image, tagged with the commit | Merges to main | Build minutes | Build failure |
+| Staging: deploy, smoke test | After the build | A few API calls | Smoke test failure |
+| Production: approval, deploy, smoke test | After staging | A few API calls | A reviewer's approval; smoke test failure |
+
+Here it is as a GitHub Actions workflow. It lives in `.github/workflows/ci.yml` at the
+root of the `fde-production` project:
+
+```yaml title="ci-cd-for-ai-apps/ci.yml"
+# .github/workflows/ci.yml: test, evaluate, build, deploy to staging, smoke test, promote.
+# Deploy steps call deploy.sh, which you write for your platform (Cloud Run, ECS, Kubernetes...).
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks: # fast and free: every push
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
+      - run: uv sync --locked
+      - run: uvx ruff check .
+      - run: uv run architecture-patterns/test_queue.py
+      - run: uv run prompt_manifest.py check
+        working-directory: ci-cd-for-ai-apps
+
+  # evals/ holds run_evals.py and gate.py from the Evals track (fde-evals.zip, regression-testing-in-ci)
+  evals: # costs money: only when the assistant can have changed
+    needs: checks
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
+      - name: Run the eval suite
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: >
+          uv run evals/run_evals.py evals/cases.jsonl ci-cd-for-ai-apps/prompts/support.md
+          results.jsonl --trials 3
+      - name: Quality gate
+        run: uv run evals/gate.py evals/baseline.jsonl results.jsonl
+      - name: Measure cost on a sample of cases
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: >
+          uv run ci-cd-for-ai-apps/cost_probe.py evals/cases.jsonl
+          ci-cd-for-ai-apps/prompts/support.md cost_results.jsonl --limit 40
+      - name: Cost gate
+        run: >
+          uv run ci-cd-for-ai-apps/cost_gate.py evals/cost_baseline.jsonl
+          cost_results.jsonl 15
+
+  build: # one image, built once, promoted unchanged through every environment
+    needs: checks
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.push.outputs.image }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: push
+        env:
+          IMAGE: ghcr.io/${{ github.repository }}/returns-service:${{ github.sha }}
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker build -f deployment-options/Dockerfile -t "$IMAGE" .
+          docker push "$IMAGE"
+          echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+
+  staging:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
+      - run: ./deploy.sh staging "${{ needs.build.outputs.image }}"
+      - run: uv run ci-cd-for-ai-apps/smoke_test.py "${{ vars.STAGING_URL }}"
+
+  production: # the production environment requires a reviewer's approval in GitHub
+    needs: [build, staging]
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
+      - run: ./deploy.sh production "${{ needs.build.outputs.image }}"
+      - run: uv run ci-cd-for-ai-apps/smoke_test.py "${{ vars.PRODUCTION_URL }}"
+```
+
+- **`permissions: contents: read`** at the top gives every job a read-only token.
+  Only the build job gets `packages: write`, to push the image.
+- **`concurrency`** cancels the previous run when you push again, so you pay for one
+  eval run per pull request head.
+- **The `evals` job needs the `evals/` folder** from the Evals track: `run_evals.py`,
+  `gate.py`, `cases.jsonl`, and `baseline.jsonl` come from
+  [Regression testing in CI](/evals/eval-operations/regression-testing-in-ci/).
+  Copy them in, and add `cost_baseline.jsonl` (below).
+- **`deploy.sh`** is yours to write for your platform: `gcloud run deploy`, an ECS
+  service update, or `kubectl set image`. It takes the environment and the image
+  reference, and nothing else.
+
+<Callout type="warning" title="Secrets in CI">
+`ANTHROPIC_API_KEY` is a repository secret, passed only to the steps that call the
+model. Use a separate key, in a separate
+[workspace](https://platform.claude.com/docs/en/manage-claude/workspaces) with its
+own spend limit, for CI. A leaked CI key then can't touch production traffic, and a
+runaway eval loop stops at the limit. Pull requests from forks don't receive secrets,
+so the evals job can't run on them; review those first, then run the evals from a
+branch in the repository.
+</Callout>
+
+### Prompts have versions
+
+Each prompt file starts with a `version: N` line, and traces and logs record that
+version. That only means something if a version always names the same text. The
+manifest check enforces it:
+
+```python title="ci-cd-for-ai-apps/prompt_manifest.py"
+"""Keep prompt versions honest: a prompt whose text changes must get a new version number.
+
+Each prompt in prompts/ starts with a `version: N` line. manifest.json records each
+prompt's version and a hash of its text. In CI, `check` fails if a prompt changed but its
+version didn't; traces and logs then record a version that always means the same text.
+  uv run prompt_manifest.py check     # in CI
+  uv run prompt_manifest.py write     # after bumping a version, commit the new manifest
+"""
+
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+PROMPTS = Path("prompts")
+MANIFEST = Path("manifest.json")
+
+
+def read(path: Path) -> tuple[int, str]:
+    first, _, body = path.read_text(encoding="utf-8").partition("\n")
+    if not first.startswith("version:"):
+        raise SystemExit(f"{path}: first line must be 'version: N'")
+    return int(first.split(":", 1)[1]), hashlib.sha256(body.encode()).hexdigest()[:12]
+
+
+def current() -> dict[str, dict[str, object]]:
+    return {
+        p.stem: dict(zip(("version", "sha256"), read(p), strict=True))
+        for p in sorted(PROMPTS.glob("*.md"))
+    }
+
+
+def check() -> int:
+    recorded = json.loads(MANIFEST.read_text(encoding="utf-8"))
+    problems = 0
+    for name, now in current().items():
+        before = recorded.get(name)
+        if before is None:
+            print(f"NEW      {name} v{now['version']}: run `write` and commit the manifest")
+            problems += 1
+        elif now["sha256"] == before["sha256"]:
+            print(f"same     {name} v{now['version']}")
+        elif now["version"] > before["version"]:  # type: ignore[operator]
+            old, new = before["version"], now["version"]
+            print(f"CHANGED  {name} v{old} -> v{new}: run `write` and commit the manifest")
+            problems += 1
+        else:
+            print(f"BLOCK    {name}: text changed but still v{now['version']}; bump the version")
+            problems += 1
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["write"]:
+        MANIFEST.write_text(json.dumps(current(), indent=2) + "\n", encoding="utf-8")
+        print(f"wrote {MANIFEST}")
+    else:
+        raise SystemExit(check())
+```
+
+From the `ci-cd-for-ai-apps` folder, on an unchanged checkout:
+
+```sh
+uv run prompt_manifest.py check
+```
+
+```txt
+same     support v3
+same     triage v1
+```
+
+It exits 0. Edit the returns window in `prompts/support.md` without touching its
+version line, and the check blocks the pull request:
+
+```txt
+BLOCK    support: text changed but still v3; bump the version
+same     triage v1
+```
+
+Bump the line to `version: 4`, and the check still exits 1, but now asks for the
+manifest:
+
+```txt
+CHANGED  support v3 -> v4: run `write` and commit the manifest
+same     triage v1
+```
+
+`uv run prompt_manifest.py write` updates `manifest.json`; commit it, and the check
+prints `same support v4`. The reviewer sees the prompt diff, the version bump, and the
+manifest change in one pull request.
+
+## Evals and cost gates
+
+The quality gate from the Evals track answers "did the answers get worse?" It runs the
+eval cases three times each and blocks when the pass rate falls below the baseline.
+The cost gate answers the other question. A prompt can pass every eval and still
+double the bill: a longer prompt, longer answers, or a change that stops
+<Term id="prompt-caching">prompt caching</Term> from working.
+
+The eval runner caches replies on disk to save money, so it never sees token usage.
+A small probe sends a sample of cases once each and records what each request cost:
+
+```python title="ci-cd-for-ai-apps/cost_probe.py"
+"""Send a sample of eval cases once each and record what every request cost.
+
+The Evals track's run_evals.py grades replies and caches them, so it doesn't see
+token usage. This probe skips that cache on purpose: the cost gate needs real usage.
+  uv run cost_probe.py cases.jsonl prompts/support.md results.jsonl [--limit 40]
+"""
+
+import argparse
+import json
+import time
+from pathlib import Path
+
+import anthropic
+
+MODEL = "claude-sonnet-5-6"  # the support assistant's model, as in run_evals.py
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("cases")
+    parser.add_argument("prompt")
+    parser.add_argument("out")
+    parser.add_argument("--limit", type=int, default=40)
+    args = parser.parse_args()
+
+    client = anthropic.Anthropic()
+    system = Path(args.prompt).read_text(encoding="utf-8")
+    with open(args.cases, encoding="utf-8") as f:
+        cases = [json.loads(line) for line in f if line.strip()][: args.limit]
+
+    with open(args.out, "w", encoding="utf-8") as out:
+        for case in cases:
+            start = time.perf_counter()
+            response = client.messages.create(
+                model=MODEL,
+                max_tokens=2000,
+                cache_control={"type": "ephemeral"},  # as production sends it
+                system=system,
+                messages=[{"role": "user", "content": case["message"] or "(empty message)"}],
+            )
+            u = response.usage
+            row = {
+                "id": case["id"],
+                "model": MODEL,
+                "usage": {
+                    "input_tokens": u.input_tokens,
+                    "cache_creation_input_tokens": u.cache_creation_input_tokens or 0,
+                    "cache_read_input_tokens": u.cache_read_input_tokens or 0,
+                    "output_tokens": u.output_tokens,
+                },
+                "latency_ms": round(1000 * (time.perf_counter() - start)),
+            }
+            out.write(json.dumps(row) + "\n")
+    print(f"{len(cases)} cases -> {args.out}")
+
+
+if __name__ == "__main__":
+    main()
+```
+
+`cache_control` at the top level of the request caches the system prompt, as the
+production service does. Without it, the probe would measure a cost the service never
+pays.
+
+The gate compares two probe runs, the baseline from main and the pull request's:
+
+```python title="ci-cd-for-ai-apps/cost_gate.py"
+"""Fail the build when a change makes each request much more expensive.
+
+Reads two eval runs (one JSON object per case, with the API's usage block) and compares
+the cost per case. The quality gate from the Evals track decides whether answers got
+worse; this gate decides whether they got too expensive.
+  uv run cost_gate.py baseline_results.jsonl candidate_results.jsonl [max_increase_pct]
+"""
+
+import json
+import statistics
+import sys
+
+# USD per million tokens: input, cache write (5 min), cache read, output.
+# Claude pricing page, checked 2026-12-26.
+PRICES = {
+    "claude-opus-5-6": (4.00, 5.00, 0.20, 20.00),
+    "claude-sonnet-5-6": (2.00, 2.50, 0.10, 10.00),
+    "claude-haiku-5-5": (0.10, 0.125, 0.01, 0.50),
+}
+
+
+def cost(case: dict) -> float:
+    inp, write, read, out = PRICES[case["model"]]
+    u = case["usage"]
+    return (
+        u["input_tokens"] * inp
+        + u.get("cache_creation_input_tokens", 0) * write
+        + u.get("cache_read_input_tokens", 0) * read
+        + u["output_tokens"] * out
+    ) / 1_000_000
+
+
+def load(path: str) -> list[dict]:
+    with open(path, encoding="utf-8") as f:
+        return [json.loads(line) for line in f if line.strip()]
+
+
+def all_input(u: dict) -> int:
+    """Every input token, wherever it was billed: uncached, written to cache, read from cache."""
+    return (
+        u["input_tokens"]
+        + u.get("cache_creation_input_tokens", 0)
+        + u.get("cache_read_input_tokens", 0)
+    )
+
+
+def summary(cases: list[dict]) -> dict[str, float]:
+    costs = [cost(c) for c in cases]
+    outputs = [c["usage"]["output_tokens"] for c in cases]
+    cached = sum(c["usage"].get("cache_read_input_tokens", 0) for c in cases)
+    return {
+        "cases": len(cases),
+        "cost_per_case": statistics.mean(costs),
+        "per_1000": 1000 * statistics.mean(costs),
+        "output_p95": statistics.quantiles(outputs, n=20)[-1],
+        "cache_read_share": cached / max(1, sum(all_input(c["usage"]) for c in cases)),
+    }
+
+
+def main() -> int:
+    base, cand = summary(load(sys.argv[1])), summary(load(sys.argv[2]))
+    limit = float(sys.argv[3]) if len(sys.argv) > 3 else 15.0
+    change = 100 * (cand["cost_per_case"] / base["cost_per_case"] - 1)
+    rows = [
+        ("", "baseline", "candidate"),
+        ("cost per 1,000 cases", *(f"${x['per_1000']:.2f}" for x in (base, cand))),
+        ("output tokens, p95", *(f"{x['output_p95']:.0f}" for x in (base, cand))),
+        ("input read from cache", *(f"{x['cache_read_share']:.0%}" for x in (base, cand))),
+    ]
+    for label, b, c in rows:
+        print(f"{label:22}{b:>12}{c:>12}")
+    print(f"\ncost per case {change:+.1f}% (limit +{limit:g}%)")
+    if change > limit:
+        print(
+            "BLOCK: the candidate costs too much more per case. If that's intended, raise the"
+            " limit in the same pull request, so a reviewer sees it."
+        )
+        return 1
+    print("OK")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+```
+
+<Callout type="note" title="Simulated data">
+`baseline_results.jsonl` and `candidate_results.jsonl` in the download are simulated:
+40 cases each, generated with a fixed seed to show one failure. The candidate adds
+the current time to the top of the system prompt, which is a common way to break
+caching. The token counts and latencies are invented; the prices are the real
+per-token prices, checked on the date at the top of this page.
+</Callout>
+
+```sh
+uv run cost_gate.py baseline_results.jsonl candidate_results.jsonl 15
+```
+
+```txt wrap=false
+                          baseline   candidate
+cost per 1,000 cases         $2.83      $10.75
+output tokens, p95             251         302
+input read from cache          89%          0%
+
+cost per case +280.3% (limit +15%)
+BLOCK: the candidate costs too much more per case. If that's intended, raise the limit in the same pull request, so a reviewer sees it.
+```
+
+It exits 1, and the pull request can't merge. The table says why: input read from
+cache fell from 89% to 0%. The system prompt now changes on every request, so every
+request writes it to the cache again and none reads it. The fix is to move the
+timestamp into the user message, after the cached prefix. Comparing the baseline with
+itself prints `cost per case +0.0%` and `OK`, and exits 0.
+
+<Callout type="note" title="Not run against the API">
+`cost_probe.py` was type-checked and run against a local mock of the Messages API,
+which returned the same short reply for every case. Against the API, it writes one
+line per case of this shape, with your real token counts and timings:
+
+```json
+{"id": "c001", "model": "claude-sonnet-5-6", "usage": {"input_tokens": <n>, "cache_creation_input_tokens": <n>, "cache_read_input_tokens": <n>, "output_tokens": <n>}, "latency_ms": <ms>}
+```
+</Callout>
+
+Make the baseline the same way as the eval baseline: run the probe on main, commit the
+output as `evals/cost_baseline.jsonl`, and update it in the pull request that changes
+the cost on purpose, so a reviewer sees both numbers. At the simulated sizes, 40 cases
+cost about $0.11 with caching working; work out your own from your prompt size and
+the pricing page.
+
+<Callout type="interview-angle">
+  For "how do you stop a prompt change from blowing up costs?", put a cost gate next
+  to the quality gate. Measure cost per case on a sample, with caching set up the way
+  production sends it, and compare with a committed baseline. Block above a
+  threshold, show the table in the failure, and make an intended increase a visible
+  change in the same pull request.
+</Callout>
+
+## Environments and promotion
+
+**Build once, promote the same image.** The build job tags the image with the commit
+SHA and pushes it once. Staging and production deploy that exact reference. Rebuilding
+for production would install the same lockfile, but it's a different artifact, and
+"what's in production" should have one answer.
+
+**Configuration differs, the image doesn't.** Staging and production read the model,
+the platform, limits, and secrets from their environment. A GitHub environment holds
+each one's secrets and variables, such as `STAGING_URL`.
+
+**A smoke test after every deploy.** It checks the deployed service end to end: health,
+one real job through the queue and the model, and a streamed answer. It uses only
+the standard library, so it runs anywhere:
+
+```python title="ci-cd-for-ai-apps/smoke_test.py"
+"""Run after each deploy: is the service up, and does one real request work end to end?
+
+  uv run smoke_test.py https://returns.staging.example.com
+Exits 1 on the first failure, so the pipeline stops before promoting the release.
+Standard library only, so it runs anywhere the pipeline does.
+"""
+
+import json
+import sys
+import time
+import urllib.request
+import uuid
+
+base = sys.argv[1].rstrip("/")
+
+
+def call(method: str, path: str, body: dict | None = None, headers: dict | None = None):
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(  # noqa: S310 - the URL is the deployment we were given
+        base + path,
+        data=data,
+        method=method,
+        headers={"content-type": "application/json", **(headers or {})},
+    )
+    return urllib.request.urlopen(req, timeout=30)  # noqa: S310
+
+
+def step(name: str, ok: bool, detail: str) -> None:
+    print(f"{'PASS' if ok else 'FAIL'} {name}: {detail}")
+    if not ok:
+        raise SystemExit(1)
+
+
+with call("GET", "/healthz") as r:
+    step("health", r.status == 200, f"{r.status} {r.read(80).decode()}")
+
+form = "Order SO-104233. Returning the Toaster TS-2: it burns one side. Refund, please."
+with call("POST", "/documents", {"text": form}, {"Idempotency-Key": str(uuid.uuid4())}) as r:
+    step("submit", r.status == 202, f"{r.status}")
+    url = json.load(r)["status_url"]
+
+deadline = time.monotonic() + 90  # a worker should finish one document well within this
+job: dict = {}
+while time.monotonic() < deadline:
+    with call("GET", url) as r:
+        job = json.load(r)
+    if job["status"] in ("done", "dead"):
+        break
+    time.sleep(2)
+step(
+    "job finished",
+    job.get("status") == "done",
+    f"{job.get('status')} after {job.get('attempts')} attempt(s)",
+)
+result = job.get("result") or {}
+step(
+    "result shape",
+    {"order_number", "items", "reason", "wants_refund"} <= result.keys(),
+    str(result)[:100],
+)
+
+start = time.monotonic()
+with call("POST", "/ask", {"question": "How long do I have to return a toaster?"}) as r:
+    first = next((line for line in r if line.startswith(b"data:")), None)
+    elapsed = time.monotonic() - start
+step("stream starts", first is not None and elapsed < 10, f"first event after {elapsed:.1f} s")
+```
+
+Against the compose stack from
+[Deployment options](/production/shipping/deployment-options/), with a local mock of
+the Messages API in place of Claude:
+
+```sh
+uv run smoke_test.py http://localhost:8080
+```
+
+```txt
+PASS health: 200 {"ok":true,"jobs":{}}
+PASS submit: 202
+PASS job finished: done after 1 attempt(s)
+PASS result shape: {'order_number': 'mock', 'items': ['mock'], 'reason': 'mock', 'wants_refund': True}
+PASS stream starts: first event after 0.1 s
+```
+
+It exits 0. With the workers stopped, the job never leaves the queue, and the test
+stops the pipeline:
+
+```txt
+PASS health: 200 {"ok":true,"jobs":{}}
+PASS submit: 202
+FAIL job finished: queued after 0 attempt(s)
+```
+
+That's the failure a health check alone misses: the API is up, but nothing does the
+work. Against the real API, the `result shape` line shows a real extraction, and the
+stream usually starts within a few seconds.
+
+**A person approves production.** In the repository settings, give the `production`
+environment a required reviewer. The production job then waits until someone approves
+it, after the staging smoke test has passed.
+
+**Rolling back is redeploying.** Every image stays in the registry under its commit
+SHA, so a rollback is `./deploy.sh production <the previous image>`, which takes
+minutes and needs no build. Prompt and model changes can be rolled back faster still,
+without a deploy, behind a flag:
+[Feature flags and rollouts](/production/shipping/feature-flags-and-rollouts/) covers
+that.
+
+<Callout type="in-the-field" title="The customer's change process">
+Large customers often have a change advisory board and freeze windows. Map their
+process onto the pipeline early: the production approval becomes their sign-off, the
+eval and cost tables become the evidence in the change request, and the image digest
+is what they record. Prompt changes are changes too, so agree up front whether a
+prompt version bump needs the same approval as a code release.
+</Callout>
+
+<Exercise title="A pipeline for a RAG service" minutes={30}>
+The returns assistant moves to answering from a retrieved help centre, as in the RAG
+track. Retrieval adds three things that can change answers without any prompt edit:
+the chunking settings, the embedding model, and the index itself. It also adds a
+retrieval step to every request, which makes answers slower.
+
+1. Decide which changes should trigger the expensive eval job, and write the `paths`
+   filter for the pull request trigger.
+2. Add a gate that blocks a change when the slowest answers get much slower: compare
+   the p95 of `latency_ms` between the baseline and the candidate, and block above
+   +20%. Run it on the two simulated files from this lesson.
+
+  <div slot="hint">
+  Anything that changes what the model sees or how it's asked belongs in the filter:
+  prompts, the retrieval code and its configuration, the eval cases. The latency gate
+  can reuse `load` from `cost_gate.py`, and `statistics.quantiles(values, n=20)[-1]`
+  is the p95.
+  </div>
+
+  <div slot="solution">
+
+  ```yaml title="ci.yml (the trigger)"
+  on:
+    pull_request:
+      paths:
+        - "ci-cd-for-ai-apps/prompts/**"
+        - "retrieval/**" # chunking, embedding model, search code
+        - "evals/**"
+        - "uv.lock" # a new SDK or embedding library version
+    push:
+      branches: [main]
+  ```
+
+  With a `paths` filter, the whole workflow runs only for those pull requests, so put
+  the cheap checks in a second workflow without one. A re-index changes the data but
+  no file in the repository. Run the retrieval evals from
+  [Retrieval metrics](/rag/evaluating-rag/retrieval-metrics/) after each re-index, in
+  the job that builds the index, and refuse to switch to the new index if recall drops.
+
+  ```python title="latency_gate.py"
+  """Exercise solution: block a change that makes the slowest answers much slower."""
+
+  import statistics
+  import sys
+
+  from cost_gate import load
+
+
+  def p95(path: str) -> float:
+      return statistics.quantiles([c["latency_ms"] for c in load(path)], n=20)[-1]
+
+
+  def main() -> int:
+      base, cand = p95(sys.argv[1]), p95(sys.argv[2])
+      limit = float(sys.argv[3]) if len(sys.argv) > 3 else 20.0
+      change = 100 * (cand / base - 1)
+      print(f"latency p95: {base:.0f} ms -> {cand:.0f} ms ({change:+.1f}%, limit +{limit:g}%)")
+      if change > limit:
+          print("BLOCK: the slowest answers got much slower")
+          return 1
+      print("OK")
+      return 0
+
+
+  if __name__ == "__main__":
+      raise SystemExit(main())
+  ```
+
+  ```sh
+  uv run latency_gate.py baseline_results.jsonl candidate_results.jsonl
+  ```
+
+  ```txt
+  latency p95: 3565 ms -> 4291 ms (+20.4%, limit +20%)
+  BLOCK: the slowest answers got much slower
+  ```
+
+  It exits 1 on the simulated data; the baseline against itself prints `+0.0%` and
+  `OK`. Latency on a CI runner is noisier than cost, so set the limit wider than the
+  cost gate's, and use the p95 of many cases rather than any single request. The
+  probe measures from the runner, so it includes the network between CI and the API;
+  compare runs from the same kind of runner.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- An AI service changes in three ways: code, prompts and configuration, and the data
+  it reads. Each needs its own check in the pipeline.
+- Run free checks on every push and the paid eval and cost gates on pull requests
+  that can change answers.
+- Give prompts versions and enforce them in CI, so a version in a trace always names
+  the same text.
+- Gate cost per case against a committed baseline, measured with caching set up as in
+  production; a broken cache shows up as a cost jump.
+- Build one image, promote it unchanged, smoke-test every deploy end to end, and roll
+  back by redeploying the previous image.
+</KeyTakeaways>

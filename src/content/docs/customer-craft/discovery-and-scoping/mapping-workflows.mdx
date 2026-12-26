@@ -1,0 +1,327 @@
+---
+title: Mapping workflows
+description: Map how work actually gets done before deciding where AI fits. Observe the work, write the workflow down as data, and compute where the time goes, the handoffs, and an honest upper bound on what AI could save.
+type: lesson
+status: complete
+level: beginner
+estimatedTime: 40
+prerequisites:
+  - customer-craft/discovery-and-scoping/running-discovery-calls
+objectives:
+  - Map a current workflow step by step
+  - Find bottlenecks, handoffs, and exceptions
+  - Spot where AI fits and where it doesn't
+tags: [customer-craft, discovery, workflows]
+lastUpdated: 2026-12-26
+sidebar:
+  order: 2
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz, Term } from '~/components/mdx';
+
+The discovery call gave you the process as the claims director describes it. This
+lesson maps it as it runs: every step, who does it, in which system, how long it
+takes, and how long the work waits in between. That map is how you find out where AI
+helps, where it doesn't, and what the customer's real bottleneck is. It's often not
+the step they asked you to automate.
+
+The code is in the `mapping-workflows` folder of
+[fde-customer-craft.zip](/downloads/fde-customer-craft.zip). It needs only the
+standard library.
+
+## Why map the current state
+
+Three reasons, each of which saves a project:
+
+- **It sizes the opportunity.** "Handlers spend their mornings on email" becomes
+  "192 hours a week". A proposal needs that number.
+- **It finds the real bottleneck.** If a reply takes 10 minutes of work and waits 10
+  hours in a queue, making the work faster helps only if it shortens the queue.
+- **It gives you the baseline.** The map you draw now is what the pilot is compared
+  against. Draw it after launch and nobody remembers what "before" looked like.
+
+## Observing work
+
+Watch the work being done, preferably by two or three people who do it every day.
+An hour each is enough for a first map:
+
+- **Sit beside them, with their permission,** and ask them to work as usual and talk
+  through what they're doing.
+- **Time the steps** with a phone. Rough is fine; "about two minutes" beats nothing.
+- **Note every system and every copy-paste.** Copying between systems is where
+  errors and time hide.
+- **Ask about exceptions:** "what happens when the policy number is missing?" The
+  exceptions are often a third of the work and none of the process document.
+- **Ask what they'd fix first.** People who do the work usually know exactly which
+  step is pointless.
+
+<Callout type="note" title="Simulated data">
+The workflow below stands for an afternoon of shadowing two handlers at Example
+Insurance. The steps, times, and shares are made up for the lesson.
+</Callout>
+
+## Workflow diagrams as data
+
+A diagram is good for the conversation. A table is better for the analysis, because
+you can compute on it and update it as you learn. Write each step as a row: who does
+it, the system, the kind of work, the share of cases that go through it, the minutes
+of work, and the hours a case waits before it:
+
+```txt title="mapping-workflows/first_reply.csv" wrap=false
+step,actor,system,kind,share,minutes,wait_hours,note
+Email arrives in the shared inbox,system,Inbox,route,1.0,0,0,
+Pick an email and read it,handler,Inbox,read,1.0,1.5,5.5,oldest first; waits in the queue
+Find the claim,handler,ClaimsHub,lookup,1.0,1.2,0,search by name; policy number often missing
+Read the claim history,handler,ClaimsHub,read,1.0,2.5,0,notes are free text
+Ask the loss adjuster for a status,handler,Teams,route,0.25,0.8,0,handoff
+Adjuster replies,adjuster,Teams,write,0.25,2.0,18,handoff back
+Choose a template and edit the reply,handler,Word,write,1.0,3.0,0,templates in a Word file
+Team lead checks complaints,team lead,Inbox,decide,0.1,2.0,3,handoff
+Send and log the reply,handler,ClaimsHub,route,1.0,0.5,0,copy the reply into the claim notes
+```
+
+The kinds matter most. Reading and writing text are what a language model does well.
+Looking things up depends on an integration. Routing is mostly rules. Decisions that
+carry liability, like whether to pay a claim, stay with people. Physical work, like
+an adjuster's site visit, can't be automated by a model at all.
+
+```python title="mapping-workflows/workflow.py"
+"""Turn an observed workflow into numbers: where the time goes, and where AI could help.
+
+  uv run workflow.py first_reply.csv 1200
+Each row is a step: who does it, in which system, what kind of work it is, the share of
+cases that go through it, the minutes of work, and the hours a case waits before it.
+The second argument is cases a week.
+"""
+
+import csv
+import sys
+from dataclasses import dataclass
+
+# How much of each kind of work a model can take on, as a starting assumption to test.
+# Reading and writing text suit a model; deciding and physical work stay with people.
+AI_FIT = {"read": 0.6, "write": 0.7, "lookup": 0.4, "route": 0.2, "decide": 0.0, "inspect": 0.0}
+
+
+@dataclass
+class Step:
+    name: str
+    actor: str
+    kind: str
+    share: float
+    minutes: float
+    wait: float
+
+
+def load(path: str) -> list[Step]:
+    with open(path, encoding="utf-8", newline="") as f:
+        return [
+            Step(
+                r["step"],
+                r["actor"],
+                r["kind"],
+                float(r["share"]),
+                float(r["minutes"]),
+                float(r["wait_hours"]),
+            )
+            for r in csv.DictReader(f)
+        ]
+
+
+def main(path: str, per_week: int) -> None:
+    steps = load(path)
+    touch = sum(s.share * s.minutes for s in steps)
+    wait = sum(s.share * s.wait for s in steps)
+    # A handoff happens only as often as both steps do. The system isn't a person.
+    handoffs = sum(
+        min(a.share, b.share)
+        for a, b in zip(steps, steps[1:], strict=False)
+        if a.actor != b.actor and "system" not in (a.actor, b.actor)
+    )
+    print(f"per case: {touch:.1f} min of work, {wait:.1f} h waiting, {handoffs:.1f} handoffs")
+    print(f"work is {touch / 60 / (touch / 60 + wait):.0%} of elapsed time")
+    print(f"team time: {touch * per_week / 60:.0f} hours a week for {per_week:,} cases\n")
+
+    print(f"{'step':40}{'actor':>10}{'h/week':>8}{'AI fit':>8}{'h saved':>9}")
+    rows = []
+    for s in steps:
+        hours = s.share * s.minutes * per_week / 60
+        rows.append((hours * AI_FIT[s.kind], s, hours))
+    for saved, s, hours in sorted(rows, key=lambda r: -r[0]):
+        if hours:
+            print(f"{s.name[:39]:40}{s.actor:>10}{hours:>8.0f}{AI_FIT[s.kind]:>8.0%}{saved:>9.0f}")
+    print(f"\nupper bound if every fit held: {sum(r[0] for r in rows):.0f} hours a week")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1], int(sys.argv[2]))
+```
+
+```sh
+uv run workflow.py first_reply.csv 1200
+```
+
+```txt wrap=false
+per case: 9.6 min of work, 10.3 h waiting, 0.7 handoffs
+work is 2% of elapsed time
+team time: 192 hours a week for 1,200 cases
+
+step                                         actor  h/week  AI fit  h saved
+Choose a template and edit the reply       handler      60     70%       42
+Read the claim history                     handler      50     60%       30
+Pick an email and read it                  handler      30     60%       18
+Find the claim                             handler      24     40%       10
+Adjuster replies                          adjuster      10     70%        7
+Send and log the reply                     handler      10     20%        2
+Ask the loss adjuster for a status         handler       4     20%        1
+Team lead checks complaints              team lead       4      0%        0
+
+upper bound if every fit held: 109 hours a week
+```
+
+## Finding opportunities
+
+Read the map before you read the ranking:
+
+- **Work is 2% of the elapsed time.** An email waits 5.5 hours in the queue, and a
+  quarter of them wait another 18 hours for the loss adjuster. The director's goal
+  is "first reply within one working day". A model that drafts faster helps only by
+  freeing handlers to clear the queue, so measure the queue, not only the drafting.
+- **The adjuster loop is a quarter of cases and most of the delay.** Many of those
+  questions are "what's the status of my claim?", and the status is often already in
+  ClaimsHub. Answering from the claim record, without asking the adjuster, could do
+  more for reply time than drafting does.
+- **Writing and reading are where the hours are.** Choosing and editing a template,
+  and reading the claim history, are 110 of the 192 hours. That's the core of the
+  assistant: read the history, draft the reply.
+- **Finding the claim is an integration problem.** Handlers search by name because
+  the policy number is often missing. Matching the email address to the policyholder
+  record is ordinary code, and it's worth 24 hours a week before any model is
+  involved.
+
+The 109-hour upper bound assumes every fit holds. It won't: the fits are starting
+guesses, and the pilot measures the real ones. Present it as "up to", next to the
+assumption, never as the forecast.
+
+<Callout type="warning" title="AI fit is a hypothesis">
+The percentages in `AI_FIT` are starting assumptions, not facts. Change them when the
+<Term id="poc">proof of concept</Term> shows what the model actually does on the
+customer's data, and keep the version you used next to every number you quote.
+</Callout>
+
+<Callout type="in-the-field" title="Show the map back to the people who do the work">
+Print the table and walk two handlers through it. They'll correct the times, add the
+exception you missed ("on Mondays we also check the overnight voicemails"), and see
+that you understood their job. That's also how the people most affected by the
+project start to trust it.
+</Callout>
+
+<Callout type="interview-angle">
+  For "how would you decide where AI helps in a workflow?", say: observe the work,
+  write each step down with its actor, kind of work, time, share of cases, and
+  waiting time, separate work from waiting, and rank by hours times fit, treating
+  the fit as an assumption to test.
+</Callout>
+
+<Exercise title="Map a claims-handling workflow" minutes={35}>
+Here are shadowing notes for the whole home-claims workflow at Example Insurance,
+from the first call to payment. Write them as a CSV in the same format, run
+`workflow.py` for 300 claims a week, and answer two questions: where should the
+first AI project go, and what would do the most for the time a claim takes?
+
+```txt title="observations.txt"
+Shadowing notes, home claims, two handlers, Tue and Wed. About 300 new claims a week.
+
+- Every claim starts with a phone call to the contact centre. The agent types the
+  first notice of loss into ClaimsHub: about 12 minutes.
+- It sits in the handlers' queue for most of a day (we saw 15 to 25 hours) before a
+  handler checks the policy covers it. 6 minutes, reading the policy wording.
+- For about 80% of claims the handler emails the policyholder for photos and
+  receipts (4 minutes). Policyholders take about three days to send them.
+- Documents wait about 8 hours, then a handler reviews them: 10 minutes.
+- About 30% need a loss adjuster. The handler books one (5 minutes). The visit is
+  about five days later. The visit takes 90 minutes, the report another 30.
+- The handler decides the settlement: 8 minutes, about 6 hours after the last
+  document or report arrives.
+- Settlements over 5,000 pounds (about 15%) need the team lead's approval, which
+  takes a day to come back. The check itself is 5 minutes.
+- The handler pays and writes to the policyholder: 6 minutes.
+```
+
+  <div slot="hint">
+  The policyholder's step takes no team time, so give it 0 minutes but keep its
+  waiting time. Split any step that mixes two kinds of work: the adjuster's visit is
+  physical, but the report is writing. Use `inspect` for physical work.
+  </div>
+
+  <div slot="solution">
+
+  ```txt title="claims.csv" wrap=false
+  step,actor,system,kind,share,minutes,wait_hours,note
+  Take first notice of loss by phone,agent,ClaimsHub,write,1.0,12,0,contact centre
+  Check the policy covers it,handler,ClaimsHub,read,1.0,6,20,queue wait 15 to 25 h
+  Ask for photos and receipts,handler,Inbox,write,0.8,4,0,
+  Policyholder sends documents,policyholder,email,write,0.8,0,72,not team time
+  Review the documents,handler,ClaimsHub,read,0.8,10,8,
+  Book a loss adjuster,handler,ClaimsHub,route,0.3,5,0,
+  Adjuster visits,adjuster,site,inspect,0.3,90,120,physical work
+  Adjuster writes the report,adjuster,Word,write,0.3,30,0,
+  Decide the settlement,handler,ClaimsHub,decide,1.0,8,6,
+  Team lead approves over 5000,team lead,ClaimsHub,decide,0.15,5,24,
+  Pay and write to the policyholder,handler,ClaimsHub,write,1.0,6,0,
+  ```
+
+  ```txt wrap=false
+  per case: 81.5 min of work, 129.6 h waiting, 3.5 handoffs
+  work is 1% of elapsed time
+  team time: 407 hours a week for 300 cases
+
+  step                                         actor  h/week  AI fit  h saved
+  Take first notice of loss by phone           agent      60     70%       42
+  Adjuster writes the report                adjuster      45     70%       31
+  Review the documents                       handler      40     60%       24
+  Pay and write to the policyholder          handler      30     70%       21
+  Check the policy covers it                 handler      30     60%       18
+  Ask for photos and receipts                handler      16     70%       11
+  Book a loss adjuster                       handler       8     20%        2
+  Adjuster visits                           adjuster     135      0%        0
+  Decide the settlement                      handler      40      0%        0
+  Team lead approves over 5000             team lead       4      0%        0
+
+  upper bound if every fit held: 149 hours a week
+  ```
+
+  **Question the top line first.** The phone call ranks first only because it was
+  labelled "write". It's a conversation with someone whose house just flooded. A
+  model could summarise the call into ClaimsHub, which is part of the 12 minutes, but
+  not 70% of it. Relabel it and the ranking changes. That's the point of keeping the
+  fits visible.
+
+  **Where the first project should go:** reviewing documents and checking cover (70
+  hours a week, reading against policy wording), and the adjuster's report (45 hours,
+  writing from notes and photos). Both are reading or writing text, with a person
+  deciding afterwards.
+
+  **What does most for the time a claim takes:** it isn't AI. A claim waits 130
+  hours, and the two biggest waits are the policyholder's documents (72 hours for 80%
+  of claims) and the adjuster's visit (120 hours for 30%). A clear list of what to
+  send, with an upload link, in the first email after the call could cut days. Say
+  so in the write-up, even though it's not the project you were hired for. Customers
+  remember the FDE who found the cheap fix.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Map the work as it runs, by watching the people who do it, with times, systems,
+  shares of cases, and exceptions.
+- Write the workflow as data, so you can compute work, waiting, and handoffs, and
+  update it as you learn.
+- Separate work from waiting: the customer's goal may depend on the queue, not the
+  task.
+- Rank opportunities by hours times AI fit, keep the fits visible as assumptions,
+  and present the total as an upper bound.
+- Point out the non-AI fixes the map reveals.
+</KeyTakeaways>

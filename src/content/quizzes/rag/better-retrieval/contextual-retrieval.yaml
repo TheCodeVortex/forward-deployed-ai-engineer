@@ -1,0 +1,33 @@
+questions:
+  - prompt: Which corpus is likely to gain most from contextual retrieval?
+    options:
+      - A help centre where every section has a descriptive heading
+      - A product catalogue with one short record per product
+      - Call transcripts chunked every 300 words, where chunks say "it" and "that order"
+      - A glossary of one-line definitions
+    answer: 2
+    explanation: Contextual retrieval restores what a chunk lost when it was cut out. Unstructured text loses the most; a help centre with headings already has free context.
+  - prompt: You send each document as the first content block with a cache breakpoint, but usage shows no cache reads. The documents are about 300 tokens. Why?
+    options:
+      - Cache breakpoints only work in the system prompt
+      - The prefix is under the model's minimum cacheable length (512 tokens on Haiku 5.5), so it's sent uncached without an error
+      - Caching is disabled for Haiku models
+      - The requests were too far apart
+    answer: 1
+    explanation: Prefixes shorter than the minimum don't cache, silently. For short documents the uncached cost is small anyway; for long ones, check cache_read_input_tokens.
+  - prompt: Where should the generated context go in the index?
+    options:
+      - Into the text that's embedded and keyword-indexed, while the model reads and cites the chunk itself
+      - Only into the text the model reads at answer time
+      - Into the system prompt
+      - Into a separate table that isn't searched
+    answer: 0
+    explanation: The context exists to make the chunk findable. Indexing it for both embeddings and keywords matches Anthropic's best setup; keeping it out of content keeps citations accurate.
+  - prompt: A customer edits one paragraph of a 40-chunk document. What has to be regenerated?
+    options:
+      - The context of the chunk containing that paragraph only
+      - Nothing, since contexts don't depend on the text
+      - The contexts of all 40 chunks, since each context was written from the whole document, and their embeddings
+      - Every context in the corpus
+    answer: 2
+    explanation: Each context depends on the whole document. Track documents, not just chunks, and regenerate a document's contexts when any part of it changes.

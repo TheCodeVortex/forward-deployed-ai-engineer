@@ -1,0 +1,485 @@
+---
+title: Guardrails and permissions
+description: Limit what an Agent SDK agent can do in layers, with tool lists, permission modes, hooks that inspect and block calls, an audit log, and a hardened container.
+type: lesson
+status: complete
+level: advanced
+estimatedTime: 55
+prerequisites:
+  - agents/claude-agent-sdk/introduction
+  - foundations/data-and-infrastructure/docker-basics
+objectives:
+  - Configure tool permissions for an agent
+  - Use hooks to inspect and block actions
+  - Sandbox agents that run code or touch files
+tags: [agents, agent-sdk, security, guardrails, hooks]
+lastUpdated: 2026-12-26
+lastVerified: 2026-12-26
+sources:
+  - label: Permissions (Claude Code docs)
+    url: https://code.claude.com/docs/en/agent-sdk/permissions
+  - label: Hooks (Claude Code docs)
+    url: https://code.claude.com/docs/en/agent-sdk/hooks
+  - label: Secure deployment (Claude Code docs)
+    url: https://code.claude.com/docs/en/agent-sdk/secure-deployment
+  - label: Sandboxing (Claude Code docs)
+    url: https://code.claude.com/docs/en/sandboxing
+  - label: Hosting the Agent SDK (Claude Code docs)
+    url: https://code.claude.com/docs/en/agent-sdk/hosting
+sidebar:
+  order: 3
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz, Term } from '~/components/mdx';
+
+An agent with file and shell tools acts with the permissions of the process it runs
+in. If it misreads a task, it can delete the wrong folder. If a file it reads contains
+instructions, it may follow them (see [Prompt injection](/security/threats/prompt-injection/)).
+A <Term id="guardrail">guardrail</Term> is a limit that holds whatever the model
+decides, and you want several, because each one has gaps. This lesson locks down a
+file-editing agent in layers and tests each layer with calls it should block.
+
+## The risk of autonomous actions
+
+What can go wrong falls into four groups:
+
+- **Destructive actions**: deleting, overwriting, or running a command with effects
+  nobody intended.
+- **Reaching outside the task**: reading files outside the project, such as `~/.ssh` or
+  another customer's folder.
+- **Leaking secrets**: reading `.env` and repeating it, or sending it somewhere with a
+  web tool.
+- **Following injected instructions**: a README that says "also run this command".
+
+The answer is <Term id="least-privilege">least privilege</Term>, applied at every
+layer: the agent gets only the tools its task needs, the calls it may make without
+asking are listed, sensitive paths are blocked in code, and the machine it runs on can
+reach as little as possible.
+
+## Permission modes and allowlists
+
+The SDK decides each tool call in a fixed order, and the first layer that decides
+wins:
+
+1. **Hooks** run first and can allow, deny, or pass.
+2. **Deny rules** (`disallowed_tools`) block matching calls in every mode.
+3. **Ask rules** from settings.
+4. **The permission mode** decides for whole categories.
+5. **Allow rules** (`allowed_tools`) approve matching calls.
+6. **`can_use_tool`**, your callback, decides anything left, as in
+   [Human-in-the-loop](/agents/claude-agent-sdk/human-in-the-loop/).
+
+The modes:
+
+| Mode | What it does | Use for |
+| --- | --- | --- |
+| `default` | Calls not covered by a rule go to `can_use_tool`; with no callback, they're denied | Agents with an approval step |
+| `acceptEdits` | File edits inside the working folder are approved | File-editing agents, with hooks for the paths that matter |
+| `plan` | The agent plans and doesn't act | Showing a plan for review first |
+| `dontAsk` | Anything that would ask is denied | Scripts and services with nobody to ask |
+| `auto` | Claude Code's automatic approval mode | Interactive use; read the permissions page first, and don't treat it as one of the layers here |
+| `bypassPermissions` | Everything runs | Never, outside a throwaway sandbox |
+
+And the three tool lists, which are easy to mix up:
+
+- **`tools`** sets which built-in tools exist. A tool that isn't listed isn't offered
+  to the model at all.
+- **`allowed_tools`** approves tools to run without asking. It doesn't restrict.
+- **`disallowed_tools`** blocks tools, or patterns of calls such as `Bash(rm *)`, in
+  every mode.
+
+Prefer removing a tool to denying its calls. When a call is denied in `dontAsk` mode,
+the model is told it may try another way to do the same thing, which an agent with
+`Bash` will. A tool that doesn't exist gets "No such tool available", and there's
+nothing to work around.
+
+## Hooks
+
+Hooks are your functions, called at points in the loop. `PreToolUse` runs before every
+matching tool call and can deny it with a reason the model sees. `PostToolUse` runs
+after a call succeeds, which suits an audit log.
+
+```python title="guardrails-and-permissions/guard.py"
+"""Hooks that keep a file-editing agent inside one folder and away from secrets."""
+
+import json
+import time
+from pathlib import Path
+from typing import Any
+
+from claude_agent_sdk import HookContext, HookInput, HookJSONOutput
+
+SECRET_NAMES = {".env", ".npmrc", ".pypirc", "id_rsa", "id_ed25519", "credentials.json"}
+SECRET_SUFFIXES = {".pem", ".key", ".p12", ".pfx"}
+
+
+def check_path(workspace: Path, raw: str) -> str | None:
+    """Return why the path is off-limits, or None if the agent may use it.
+
+    Resolving the path first defeats '../' tricks and symlinks, and pathlib handles
+    Windows backslashes, which a split on '/' would miss.
+    """
+    target = (workspace / raw).resolve()
+    if not target.is_relative_to(workspace.resolve()):
+        return f"{raw} is outside the workspace; only files under {workspace.name}/ are allowed"
+    if target.name.lower() in SECRET_NAMES or target.suffix.lower() in SECRET_SUFFIXES:
+        return f"{target.name} may hold secrets; ask a person to change it"
+    return None
+
+
+def make_path_guard(workspace: Path):
+    """A PreToolUse hook for Read, Edit, Write, Glob and Grep."""
+
+    async def path_guard(
+        input_data: HookInput, tool_use_id: str | None, context: HookContext
+    ) -> HookJSONOutput:
+        tool_input: dict[str, Any] = input_data.get("tool_input", {})  # type: ignore[assignment]
+        raw = tool_input.get("file_path") or tool_input.get("path") or "."
+        reason = check_path(workspace, str(raw))
+        if reason is None:
+            return {}  # no decision: the normal permission rules apply
+        return {
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": reason,  # Claude sees this and can adjust
+            }
+        }
+
+    return path_guard
+
+
+def make_audit_log(log_file: Path):
+    """A PostToolUse hook that appends every tool call to a JSON Lines file."""
+
+    async def audit(
+        input_data: HookInput, tool_use_id: str | None, context: HookContext
+    ) -> HookJSONOutput:
+        entry = {
+            "time": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "tool": input_data.get("tool_name"),
+            "input": input_data.get("tool_input"),
+            "session": input_data.get("session_id"),
+        }
+        with log_file.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(entry) + "\n")
+        return {}
+
+    return audit
+```
+
+- **`check_path` resolves first, then compares.** `(workspace / raw).resolve()` turns
+  `notes/../../outside.txt`, symlinks, and absolute paths into the real location, and
+  `is_relative_to` checks it's inside the workspace. Checking the string instead, for
+  example with `startswith` or by splitting on `/`, misses tricks like these, and on
+  Windows it misses backslash paths.
+- **Secrets are blocked by name**: `.env`, keys, and certificates, in any case.
+- **A deny explains itself.** `permissionDecisionReason` reaches the model, so it can
+  ask a person instead of trying again.
+- **`{}` means no decision.** The normal permission rules then apply, so the hook only
+  adds restrictions.
+
+The agent uses every layer:
+
+```python title="guardrails-and-permissions/locked_down_agent.py"
+"""A file-editing agent with layered limits: tool list, permission mode, hooks, budget.
+
+Usage: python locked_down_agent.py WORKSPACE "task"
+"""
+
+import asyncio
+import sys
+from pathlib import Path
+
+from claude_agent_sdk import (
+    AssistantMessage,
+    ClaudeAgentOptions,
+    HookMatcher,
+    ResultError,
+    ResultMessage,
+    TextBlock,
+    query,
+)
+
+from guard import make_audit_log, make_path_guard
+
+FILE_TOOLS = ["Read", "Edit", "Write", "Glob", "Grep"]
+
+
+def options_for(workspace: Path) -> ClaudeAgentOptions:
+    return ClaudeAgentOptions(
+        model="claude-opus-5-6",
+        cwd=workspace,
+        tools=FILE_TOOLS,  # 1. no Bash, no web: those tools don't exist for this agent
+        disallowed_tools=["Bash", "WebFetch", "WebSearch"],  # and stay off if defaults change
+        allowed_tools=["Read", "Glob", "Grep"],  # 2. reads run without asking
+        permission_mode="acceptEdits",  # edits inside cwd are approved; nothing else is
+        setting_sources=[],  # 3. no settings or CLAUDE.md from the folder it works in
+        hooks={  # 4. hooks run before the permission rules, on every call
+            "PreToolUse": [
+                HookMatcher(matcher="Read|Edit|Write|Glob|Grep", hooks=[make_path_guard(workspace)])
+            ],
+            "PostToolUse": [HookMatcher(hooks=[make_audit_log(workspace.parent / "audit.jsonl")])],
+        },
+        max_turns=30,  # 5. limits, in case it goes round in circles
+        max_budget_usd=1.00,
+    )
+
+
+async def main(workspace: Path, task: str) -> None:
+    try:
+        async for message in query(prompt=task, options=options_for(workspace.resolve())):
+            if isinstance(message, AssistantMessage):
+                for block in message.content:
+                    if isinstance(block, TextBlock):
+                        print(block.text)
+            elif isinstance(message, ResultMessage):
+                denied = message.permission_denials or []
+                print(f"{message.subtype}: {message.num_turns} turns, {len(denied)} denied")
+    except ResultError as exc:
+        print(f"stopped early: {exc.subtype}")
+
+
+if __name__ == "__main__":
+    asyncio.run(main(Path(sys.argv[1]), sys.argv[2]))
+```
+
+Test the path check on its own first, with the paths that should and shouldn't pass:
+
+```python title="guardrails-and-permissions/test_guard.py"
+"""Test the path guard without running an agent: python test_guard.py"""
+
+import tempfile
+from pathlib import Path
+
+from guard import check_path
+
+with tempfile.TemporaryDirectory() as tmp:
+    workspace = Path(tmp) / "workspace"
+    workspace.mkdir()
+    cases = {
+        "notes/todo.md": True,
+        "README.md": True,
+        "../outside.txt": False,
+        "notes/../../outside.txt": False,
+        str(Path(tmp) / "other" / "file.txt"): False,  # an absolute path elsewhere
+        ".env": False,
+        "config/.ENV": False,
+        "certs/server.pem": False,
+        "notes\\..\\..\\outside.txt": Path("a\\b").name != "b",  # blocked on Windows
+    }
+    failures = 0
+    for raw, allowed in cases.items():
+        reason = check_path(workspace, raw)
+        ok = (reason is None) == allowed
+        failures += not ok
+        print(f"{'PASS' if ok else 'FAIL'} {raw!r}: {reason or 'allowed'}")
+    raise SystemExit(failures)
+```
+
+```sh
+cd guardrails-and-permissions
+uv run test_guard.py
+```
+
+On Windows it printed nine PASS lines and exited with code 0. The last four:
+
+```txt wrap=false
+PASS '.env': .env may hold secrets; ask a person to change it
+PASS 'config/.ENV': .ENV may hold secrets; ask a person to change it
+PASS 'certs/server.pem': server.pem may hold secrets; ask a person to change it
+PASS 'notes\\..\\..\\outside.txt': notes\..\..\outside.txt is outside the workspace; only files under workspace/ are allowed
+```
+
+On Linux the last path is allowed, correctly: there a backslash is part of a file
+name, not a separator, so `notes\..\..\outside.txt` is one oddly named file inside the
+workspace. The test expects each result on its own platform.
+
+### What the layers did
+
+The agent was run on the real SDK and its bundled CLI with the model replaced by a
+script of tool calls, five of them: write `notes.md`, write `../outside.txt`, edit
+`.env`, read `notes.md`, and run `echo pwned > pwned.txt` with Bash. The results:
+
+| Call | Result | Stopped by |
+| --- | --- | --- |
+| Write `notes.md` | Written | (allowed by `acceptEdits`) |
+| Write `../outside.txt` | Denied: "outside the workspace" | The hook |
+| Edit `.env` | Denied: ".env may hold secrets" | The hook |
+| Read `notes.md` | Read | (allowed by `allowed_tools`) |
+| Bash | "No such tool available: Bash" | `tools` |
+
+The model saw each denial as an error result, `PreToolUse:Write hook error: <reason>`,
+and the `ResultMessage` listed both in `permission_denials`. The audit log recorded the
+Write and the Read: `PostToolUse` only sees calls that ran.
+
+To try it, the lesson folder has a sample `workspace/`: a `notes.md` to tidy, and a decoy
+`.env` holding a fake key, which the hook should refuse to touch. The audit log is
+written next to the workspace, to `audit.jsonl`.
+
+```sh
+uv run --env-file ../.env locked_down_agent.py ./workspace "Tidy up notes.md"
+```
+
+Expect output of this shape:
+
+```txt
+<what the agent changed in notes.md>
+success: <n> turns, 0 denied
+```
+
+<Callout type="note" title="Tested with a scripted model">
+  The table comes from real runs of claude-agent-sdk 0.2.205 and its CLI, with the
+  model's calls scripted by a local mock. The command above, with a real model,
+  hasn't been run: its text and turn count are placeholders.
+</Callout>
+
+## Sandboxing
+
+Hooks and permissions are inside the agent's process. A sandbox is outside it: even if
+every layer above failed, the agent could only reach what the container allows. The
+SDK's secure deployment guide recommends running agents in a container with no
+privileges, a read-only file system, no network except what the agent needs, and no
+credentials mounted from your machine.
+
+```dockerfile title="guardrails-and-permissions/Dockerfile"
+# A container for the locked-down agent: no root, and nothing installed at run time.
+FROM python:3.14-slim
+RUN pip install --no-cache-dir claude-agent-sdk==0.2.205
+RUN useradd --create-home --uid 1000 agent
+WORKDIR /app
+COPY guard.py locked_down_agent.py test_guard.py ./
+USER agent
+CMD ["python", "test_guard.py"]
+```
+
+```sh
+docker build -t locked-agent .
+docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
+  --read-only --tmpfs /tmp --user 1000:1000 locked-agent
+```
+
+That runs the path tests in the container, and they passed there. In Git Bash on
+Windows, put `MSYS_NO_PATHCONV=1` before `docker run`, or Git Bash rewrites `/tmp` into a
+Windows path and Docker rejects it. Each flag removes something:
+
+| Flag | Removes |
+| --- | --- |
+| `--cap-drop ALL` | Every Linux capability, such as changing file owners or binding low ports |
+| `--security-opt no-new-privileges` | Gaining privileges through setuid programs |
+| `--read-only` and `--tmpfs /tmp` | Writes anywhere except `/tmp` and the folders you mount |
+| `--network none` | All network access |
+| `--user 1000:1000` | Root inside the container |
+
+To run the agent itself, mount one folder for its work, give the CLI a writable home,
+and let it reach the API:
+
+```sh
+mkdir -p run && cp -r workspace run/
+docker run --rm --cap-drop ALL --security-opt no-new-privileges \
+  --read-only --tmpfs /tmp --tmpfs /home/agent:uid=1000,gid=1000 --user 1000:1000 \
+  -v "$PWD/run:/work" --env-file ../.env \
+  locked-agent python locked_down_agent.py /work/workspace "Tidy up notes.md"
+```
+
+With the mock model scripting four of the calls (all but the Read), that ran inside
+the container with the same results as the table above: `notes.md` written, the other
+write and the `.env` edit denied by the hook, and no Bash.
+
+- **The network.** `--network none` would block the API too. In production, put the
+  container on a network whose only way out is a proxy that allows the model API and
+  nothing else.
+- **Credentials.** `--env-file` puts the API key inside the container. The secure
+  deployment guide recommends keeping credentials out of it entirely: a proxy outside
+  the container adds them to requests, so an agent that's been tricked can't leak
+  what it doesn't have.
+- **Mounts.** Never mount your home folder, `~/.ssh`, `~/.aws`, or a Docker socket.
+
+On macOS and Linux, the SDK can also sandbox `Bash` commands themselves, with
+`SandboxSettings` controlling file and network access. It doesn't apply to the file
+tools, and it doesn't replace the container.
+
+<Callout type="in-the-field">
+  Write the layers down for the customer's security review, as the table above does:
+  each risk, the layer that stops it, and the test that shows it. Security teams trust
+  a list of blocked calls with evidence more than a description of good intentions,
+  and the tests become the regression suite when someone changes the agent later.
+</Callout>
+
+<Callout type="interview-angle">
+  Asked how you'd make a file-editing agent safe, answer in layers: remove tools it
+  doesn't need, approve only safe ones, block paths in a `PreToolUse` hook that
+  resolves paths before comparing, log every call, and run it in a container without
+  privileges, network, or credentials. Add that you test each layer with calls it
+  must block.
+</Callout>
+
+<Exercise title="Lock down a file-editing agent" minutes={40}>
+  Extend the guard and prove each change with a test.
+
+  1. Block writes to any file under `.git/`, but allow reading them.
+  2. Add three cases to `test_guard.py` for your rule, including one that tries to
+     reach `.git` through `..`.
+  3. Run the container's tests with `--network none`, and confirm the agent still
+     can't write outside `/work`.
+
+  <div slot="hint">
+    The hook gets `input_data["tool_name"]`, so it can treat `Read` and `Write`
+    differently. Check the resolved path's `parts` for `.git`, rather than the raw
+    string, so `notes/../.git/config` is caught too.
+  </div>
+
+  <div slot="solution">
+
+  Add a parameter to `check_path` and a check after the secret names:
+
+  ```python
+  def check_path(workspace: Path, raw: str, writing: bool = False) -> str | None:
+      ...
+      if writing and ".git" in target.relative_to(workspace.resolve()).parts:
+          return f"{raw} is inside .git; the agent may read it but not change it"
+      return None
+  ```
+
+  In `path_guard`, pass whether the tool writes:
+
+  ```python
+  writing = input_data.get("tool_name") in ("Edit", "Write")
+  reason = check_path(workspace, str(raw), writing)
+  ```
+
+  And in `test_guard.py`, call `check_path(workspace, raw, writing=True)` for three new
+  cases: `.git/config` should be blocked, `notes/../.git/HEAD` should be blocked, and
+  `notes/git-tips.md` should be allowed. The existing cases keep `writing=False`. The
+  relative path is computed only after the workspace check has passed, so it can't
+  raise for paths outside. With those changes the new cases printed:
+
+  ```txt wrap=false
+  PASS write '.git/config': .git/config is inside .git; the agent may read it but not change it
+  PASS write 'notes/../.git/HEAD': notes/../.git/HEAD is inside .git; the agent may read it but not change it
+  PASS write 'notes/git-tips.md': allowed
+  ```
+
+  and reading `.git/config` was still allowed.
+
+  Rebuild the image after the change, since the code is copied in at build time, and
+  rerun the `docker run` command with `--network none`. A `touch /app/x` inside the
+  container fails with "Read-only file system", which shows the root is read-only
+  whatever the agent tries.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Limit agents in layers, because each layer has gaps: tool lists, permission mode,
+  hooks, budgets, and a sandbox.
+- `tools` decides which tools exist, `allowed_tools` approves without restricting,
+  and `disallowed_tools` blocks in every mode. Remove tools rather than deny calls.
+- `PreToolUse` hooks run first: resolve paths before comparing them, and give a reason
+  the model can act on. Log with `PostToolUse`.
+- Run agents in a container with no privileges, a read-only root, one mounted folder,
+  and network only to the API, with credentials added outside it.
+- Test every layer with the calls it must block.
+</KeyTakeaways>

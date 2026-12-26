@@ -1,0 +1,138 @@
+---
+title: FDE vs SWE, solutions engineer, and ML engineer
+description: How the forward deployed role compares with software, solutions, and ML engineering, where they overlap, and what each background brings to the job.
+type: lesson
+status: complete
+level: beginner
+estimatedTime: 20
+prerequisites:
+  - start-here/what-is-an-fde
+objectives:
+  - Compare the FDE role with SWE, solutions engineer, and ML engineer roles
+  - Tell the roles apart from a job description, whatever the title says
+  - Name the strengths and gaps each background brings to FDE work
+tags: [orientation, role, career]
+lastUpdated: 2026-12-25
+sidebar:
+  order: 3
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz } from '~/components/mdx';
+
+Forward deployed engineering overlaps with three roles it often gets confused with.
+Knowing the differences helps you read job descriptions, explain your fit in
+interviews, and decide which skills to build first.
+
+## Two questions that separate the roles
+
+Most of the difference comes down to two questions: how much of the day is spent with
+customers, and how much production code the role writes and owns.
+
+```mermaid title="Where each role sits"
+quadrantChart
+    title Customer contact vs production code ownership
+    x-axis Little customer contact --> Constant customer contact
+    y-axis Writes little production code --> Owns production code
+    quadrant-1 Builds with customers
+    quadrant-2 Builds the product
+    quadrant-3 Specialist support
+    quadrant-4 Advises customers
+    Software engineer: [0.18, 0.85]
+    ML engineer: [0.22, 0.68]
+    FDE: [0.8, 0.8]
+    Solutions engineer: [0.82, 0.35]
+    Solutions architect: [0.66, 0.2]
+```
+
+The FDE sits alone in the top right: constant customer contact *and* ownership of the
+production code. That combination is what makes the role hard to hire for.
+
+## Side by side
+
+|                     | Software engineer          | Solutions engineer           | ML engineer                     | Forward deployed engineer           |
+| ------------------- | -------------------------- | ---------------------------- | ------------------------------- | ----------------------------------- |
+| Works for           | The product and its users  | The sales team and prospects | Model quality and ML platforms  | One customer's outcome at a time    |
+| Measured on         | Shipped, reliable features | Deals won, technical wins    | Model and pipeline performance  | Customer results in production      |
+| Time horizon        | Quarters, ongoing          | Weeks, until the deal closes | Months per model or pipeline    | Weeks to months per engagement      |
+| Code it writes      | Product code it maintains  | Demos and proofs of concept  | Training and serving pipelines  | Production systems the customer runs |
+| Typical uncertainty | Technical                  | Commercial                   | Statistical                     | All three, at once                  |
+
+Titles vary a lot between companies. "Solutions engineer" at one company is an FDE
+at another, and "applied AI engineer" can mean either. Read the responsibilities,
+not the title.
+
+## How each background maps to the job
+
+Each neighboring role gives you part of the FDE skill set. Knowing which part you
+already have tells you where to focus.
+
+**From software engineering.** You bring production habits: tests, code review,
+debugging, and building things that stay up. The gap is usually on the customer side.
+That means running discovery, scoping under ambiguity, and explaining trade-offs to
+people who don't write code. You'll also need to get comfortable with systems whose
+output isn't deterministic, which is what [evals](/evals/) are for.
+
+**From solutions engineering.** You bring the hardest part to teach: you're
+comfortable in front of customers, you can find the real problem, and you can run a
+meeting. The gap is depth in production engineering, meaning systems that run for months
+under real load, not demos that run for an hour. Tracks 1 and 8 matter most for you.
+
+**From ML engineering.** You bring rigor about data and measurement, and you already
+know that model output is a distribution, not an answer. The gap is often integration
+work (APIs, auth, webhooks, the customer's existing systems) and the customer side.
+You may also need to unlearn reaching for training first. Most FDE problems are solved
+with prompting, retrieval, and tools on top of an existing model.
+
+<Callout type="in-the-field">
+  On a team, these roles complement each other. A solutions engineer often runs the
+  early commercial conversations and hands a signed customer to an FDE. ML engineers
+  get pulled in when a problem truly needs fine-tuning or custom models. Knowing when to
+  call them in is part of the FDE's job.
+</Callout>
+
+<Callout type="interview-angle">
+  Interviewers often ask "How is this role different from the one you have now?" Answer
+  with the two axes: say which one you're strong on today, and give a concrete example
+  of working on the other. For a software engineer, that might be "the internal tool I
+  built after interviewing the support team about their workflow."
+</Callout>
+
+<Exercise title="Classify the role from the description" minutes={10}>
+  Each snippet comes from a different job description. Decide which role it describes,
+  whatever title it might carry.
+
+  1. "Partner with account executives to run technical evaluations and build
+     compelling demos that show prospects the value of our platform."
+  2. "Own the inference stack, including batching, quantization, and GPU utilization,
+     for our model serving platform."
+  3. "Embed with strategic customers to design, build, and deploy LLM-powered
+     workflows in their environments, and turn what you learn into product
+     requirements."
+  4. "Build and maintain the APIs behind our dashboard, with an emphasis on
+     reliability and performance."
+
+  <div slot="hint">
+    Ask the two questions for each one: how much customer contact, and who owns the code
+    after launch?
+  </div>
+
+  <div slot="solution">
+    1. **Solutions engineer.** Lots of customer contact, demo code, and it's tied to the
+       sales process ("prospects", "account executives").
+    2. **ML engineer.** Model serving infrastructure with no customer contact.
+    3. **Forward deployed engineer.** Embedded with customers, deploys production systems,
+       and closes the loop to product.
+    4. **Software engineer.** Product code it owns and maintains, with no customer contact
+       mentioned.
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- The FDE is the role with both constant customer contact and ownership of production code.
+- Titles are inconsistent across companies, so read the responsibilities instead.
+- Software engineers usually need the customer side, solutions engineers need production
+  depth, and ML engineers need integration work and a prompting-first mindset.
+- Part of the job is knowing when to bring in neighboring roles.
+</KeyTakeaways>

@@ -1,0 +1,33 @@
+questions:
+  - prompt: The first eval showed 89% of tickets routed correctly. What did the confusion matrix show that the accuracy didn't?
+    options:
+      - That the model was too small for the task
+      - That most mistakes were billing and returns swapping refund tickets, a definition problem
+      - That the eval set was too large
+      - That every queue had about the same error rate
+    answer: 1
+    explanation: Accuracy says how often; the matrix says where. Here 40 of 66 mistakes came from one ambiguity that people disagreed on too.
+  - prompt: Two dispatchers labelling the same tickets agree on 93% of them. What does that tell you about the classifier's target?
+    options:
+      - A model is unlikely to beat about 93% reliably until the labels are better defined
+      - The model should reach 100%
+      - The labels can be ignored
+      - It has no bearing on the target
+    answer: 0
+    explanation: Disagreement between people sets a ceiling for what you can measure. Fix the definitions, then set the target.
+  - prompt: Why was the triage "agent" built as a workflow?
+    options:
+      - Workflows are always cheaper than agents
+      - Agents can't use structured outputs
+      - The customer asked for a workflow
+      - Every step was known in advance, so there was no reason to let the model choose what to do next
+    answer: 3
+    explanation: Read, look up, classify, done. When the path is fixed, a workflow is simpler to test and run.
+  - prompt: What went wrong with building the reply drafts in week two?
+    options:
+      - The model chosen for drafts was too slow
+      - The drafts were too long
+      - Routing wasn't reliable yet, so drafts arrived on misrouted tickets, agents ignored them, and the first impression stuck
+      - Nobody had asked for drafts
+    answer: 2
+    explanation: Build the next phase once the first is trusted. First impressions decide adoption, and a relaunch costs more than waiting.

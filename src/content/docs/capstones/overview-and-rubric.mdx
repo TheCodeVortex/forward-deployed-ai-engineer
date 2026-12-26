@@ -1,0 +1,346 @@
+---
+title: Overview and rubric
+description: How the capstones work, how they're graded, and how to turn them into portfolio pieces. Four projects, one rubric with evidence required for every high score, a scorer that says what to improve first, and a write-up structure hiring managers read.
+type: lesson
+status: complete
+level: beginner
+estimatedTime: 25
+prerequisites:
+  - start-here/how-to-use-this-wiki
+objectives:
+  - Choose capstones that fit your goals
+  - Understand the rubric used for every project
+  - Plan your write-up from the start
+tags: [capstones, portfolio, rubric]
+lastUpdated: 2026-12-26
+sidebar:
+  order: 1
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz } from '~/components/mdx';
+
+The capstones are where the tracks turn into evidence. Each one is a project you
+build on your own, end to end, and can show to someone deciding whether to hire you.
+This page explains how they work, how they're judged, and how to plan one so it ends
+as a portfolio piece rather than a folder of half-finished code.
+
+The code for every capstone is in
+[fde-capstones.zip](/downloads/fde-capstones.zip), one folder per project. It needs
+only the standard library: the starter data, the checks for each milestone, and the
+rubric scorer. The system itself is yours to build.
+
+## Why capstones
+
+Lessons teach one skill at a time, with the problem already framed. FDE work is the
+opposite: the problem is vague, the skills come all at once, and nobody tells you
+when you're done. A capstone practices that. You choose the scope, build the system,
+measure it, record your decisions, and explain it to someone who wasn't there.
+
+It's also the most convincing thing you can show. "I built a RAG assistant" is a
+claim. A repository that runs in ten minutes, an eval with numbers, and a page of
+decisions is evidence.
+
+## Choosing projects
+
+Do one or two well rather than four quickly. Pick by the gap you most need to close
+and the work you want:
+
+| Capstone | Time | Shows | Choose it if |
+| --- | --- | --- | --- |
+| [RAG knowledge assistant](/capstones/rag-knowledge-assistant/) | 20–30 hours | Retrieval, citations, measuring quality | You want the most common customer project |
+| [MCP integration agent](/capstones/mcp-integration-agent/) | 25–35 hours | Tools, MCP servers, permissions, approvals | You want to show agent and integration work |
+| [Eval harness](/capstones/eval-harness/) | 15–20 hours | Eval sets, graders, CI, catching regressions | You come from testing or data, or have little time |
+| [End-to-end customer pilot](/capstones/end-to-end-customer-pilot/) | 30–40 hours | The whole engagement, documents, presenting | You're strong technically and need the customer side |
+
+A good pair is one technical build and the customer pilot, because together they
+cover both halves of the role.
+
+## The rubric
+
+Every capstone is judged on the same six criteria, scored from 1 (missing) to 4
+(exceptional). The rubric describes what a 3, "solid", looks like:
+
+```toml title="overview-and-rubric/rubric.toml"
+# The rubric for every capstone. Score each criterion from 1 to 4:
+# 1 missing, 2 partial, 3 solid, 4 exceptional. Weights add up to 100.
+portfolio_ready = 3.0     # weighted score needed
+minimum = 2               # no criterion below this
+must_be_solid = ["evaluation"]
+
+[[criterion]]
+id = "problem"
+weight = 15
+name = "Problem and scope"
+solid = "A named user, the problem in their terms, a measurable goal, and what's out of scope"
+
+[[criterion]]
+id = "system"
+weight = 20
+name = "Working system"
+solid = "Runs from the README in under 10 minutes; handles bad input and API errors"
+
+[[criterion]]
+id = "evaluation"
+weight = 25
+name = "Evaluation"
+solid = "An eval set with a stated source, graders checked against people, a baseline, and results with intervals"
+
+[[criterion]]
+id = "decisions"
+weight = 15
+name = "Decisions and trade-offs"
+solid = "At least three decisions recorded, each with the options, the measurement, and the reason"
+
+[[criterion]]
+id = "safety"
+weight = 10
+name = "Safety and operations"
+solid = "No secrets in the repo, least-privilege access, logs without personal data, a cost estimate"
+
+[[criterion]]
+id = "communication"
+weight = 15
+name = "Communication"
+solid = "A one-page write-up a non-engineer can follow, and a demo of five minutes or less"
+```
+
+Evaluation carries the most weight, and it must be at least solid. That's deliberate:
+most portfolio projects show a system that works on the demo, and very few show how
+well it works. Measuring it is what separates an FDE project from a tutorial.
+
+Score yourself honestly, or ask someone else to. Every 3 or 4 needs evidence a
+reviewer can check, and the scorer counts a high score without evidence as a 2:
+
+```python title="overview-and-rubric/score.py"
+"""Score a capstone against the rubric, and say what to improve first.
+
+  uv run score.py rubric.toml scores_example.toml
+Each score of 3 or 4 needs evidence: a file, a link, or a result someone else can
+check. Scores without evidence count as 2, because a reviewer can't see them.
+"""
+
+import sys
+import tomllib
+
+
+def main(rubric_path: str, scores_path: str) -> int:
+    with open(rubric_path, "rb") as f:
+        rubric = tomllib.load(f)
+    with open(scores_path, "rb") as f:
+        sheet = tomllib.load(f)
+    scores = sheet["scores"]
+
+    print(f"{sheet['project']}\n")
+    print(f"{'criterion':<26}{'weight':>7}{'score':>7}  evidence")
+    total, notes, counted = 0.0, [], {}
+    for c in rubric["criterion"]:
+        entry = scores[c["id"]]
+        score, evidence = entry["score"], entry.get("evidence", "")
+        if score >= 3 and not evidence:
+            notes.append(f"{c['name']}: scored {score} with no evidence, counted as 2")
+            score = 2
+        counted[c["id"]] = score
+        total += score * c["weight"] / 100
+        print(f"{c['name']:<26}{c['weight']:>6}%{score:>7}  {evidence or '-'}")
+
+    print(f"\nweighted score: {total:.2f} of 4 (portfolio-ready at {rubric['portfolio_ready']})")
+    blockers = []
+    for c in rubric["criterion"]:
+        if counted[c["id"]] < rubric["minimum"]:
+            blockers.append(f"{c['name']}: below {rubric['minimum']}")
+        if c["id"] in rubric["must_be_solid"] and counted[c["id"]] < 3:
+            blockers.append(f"{c['name']}: must be at least 3. Solid means: {c['solid']}")
+    for line in notes + blockers:
+        print(f"  - {line}")
+    ready = total >= rubric["portfolio_ready"] and not blockers
+    print("portfolio-ready" if ready else "not portfolio-ready yet")
+
+    # The most valuable improvement: the biggest weight times the room left.
+    gains = sorted(rubric["criterion"], key=lambda c: -(4 - counted[c["id"]]) * c["weight"])
+    best = gains[0]
+    gain = (4 - counted[best["id"]]) * best["weight"] / 100
+    print(f"improve first: {best['name']}, worth up to {gain:.2f}")
+    return 0 if ready else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1], sys.argv[2]))
+```
+
+```sh
+uv run score.py rubric.toml scores_example.toml
+```
+
+```txt wrap=false
+RAG knowledge assistant over the Python documentation, first draft
+
+criterion                  weight  score  evidence
+Problem and scope             15%      3  README.md#the-problem
+Working system                20%      3  README.md#run-it; tested on a clean machine
+Evaluation                    25%      2  -
+Decisions and trade-offs      15%      2  docs/decisions.md (one decision so far)
+Safety and operations         10%      3  .env.example; no keys in git history
+Communication                 15%      2  draft write-up, no demo yet
+
+weighted score: 2.45 of 4 (portfolio-ready at 3.0)
+  - Evaluation: scored 3 with no evidence, counted as 2
+  - Evaluation: must be at least 3. Solid means: An eval set with a stated source, graders checked against people, a baseline, and results with intervals
+not portfolio-ready yet
+improve first: Evaluation, worth up to 0.50
+```
+
+The last line is the useful one. It ranks criteria by what's left to gain times
+their weight, so you spend the next evening on what moves the score most.
+
+## Write-ups that hiring managers read
+
+The repository proves it works; the write-up proves you can explain it. Keep it to
+one page, in this order:
+
+1. **The problem**, for a named user, with the goal as a number.
+2. **What you built**, in a paragraph and one diagram.
+3. **How you measured it**: the eval set, the graders, and how you checked them.
+4. **Results**, with intervals, including what didn't work.
+5. **Decisions**: the three that mattered, each with what you measured.
+6. **What you'd do next**, with a real customer.
+
+Write it for the sponsor, not the engineer. If someone outside engineering can
+follow the first three paragraphs, the rest will work for everyone. Add a demo of
+five minutes or less: start with the problem, show the system once, then show the
+numbers.
+
+## Planning your time
+
+Plan in milestones, each with a "done when" you can check. Every capstone page gives
+three, and a check script for each. Three habits keep a project from stalling:
+
+- **Write the README first.** The problem, the goal, and how to run it. If you can't
+  write it, the scope isn't clear yet.
+- **Build the eval set in the first week**, before the system is good. A baseline
+  measured early is what makes later improvements visible.
+- **Keep a decisions file from day one.** Writing a decision down takes two minutes
+  when you make it, and an hour of guessing a month later.
+
+At five to eight hours a week, a capstone takes four to six weeks. Set the end date
+before you start, and finish with a smaller scope rather than a later date.
+
+<Callout type="in-the-field" title="Your capstone is your first engagement">
+Treat it like one. Write the scope, set success criteria before building, keep the
+decisions, and hand off a repository someone else can run. Hiring managers read
+those habits as clearly as the code.
+</Callout>
+
+<Callout type="interview-angle">
+  For "walk me through a project you're proud of", say: the user and the problem, the
+  goal as a number, what I built, how I measured it and what the numbers were,
+  including what didn't work, the two or three decisions that mattered, and what I'd
+  do next with a real customer.
+</Callout>
+
+<Exercise title="Score a submitted project" minutes={20}>
+Score this project with the rubric, write the score sheet, and run the scorer. Then
+list the changes that would make it portfolio-ready, cheapest first.
+
+```txt title="project_notes.txt"
+Sam's MCP integration agent, as submitted
+
+- README: "An agent that answers customer questions using the helpdesk and billing
+  systems." No user named, no goal with a number. Setup steps work; it ran in about
+  six minutes on a clean machine.
+- If the billing database is missing, it crashes with a stack trace.
+- Evals: 40 scripted conversations with expected tool calls, graded by code, 36 pass.
+  Run once, on the final version. No baseline, no interval.
+- docs/decisions.md: four decisions (MCP over direct SQL, approval threshold of $50,
+  Sonnet for the agent loop, read-only helpdesk server), each with the options and the
+  reason. Two of them cite a measurement.
+- API key read from the environment, .env in .gitignore. The billing server can also
+  delete invoices, though the agent never needs to. Logs include full customer emails.
+- A two-page write-up with a diagram, aimed at engineers. A seven-minute demo video.
+```
+
+  <div slot="hint">
+
+  Read each criterion's "solid" line and ask what's missing. The safety criterion
+  mentions least privilege and personal data in logs.
+
+  </div>
+
+  <div slot="solution">
+
+  ```toml title="scores_sam.toml"
+  project = "Sam's MCP integration agent, as submitted"
+
+  [scores.problem]
+  score = 2
+  evidence = "README: a goal, but no user and no number"
+
+  [scores.system]
+  score = 2
+  evidence = "Runs in 6 minutes; crashes on a missing database"
+
+  [scores.evaluation]
+  score = 2
+  evidence = "40 conversations, 36 pass; no baseline or interval"
+
+  [scores.decisions]
+  score = 3
+  evidence = "docs/decisions.md: four decisions, two measured"
+
+  [scores.safety]
+  score = 2
+  evidence = "Key in env, but delete access and customer emails in logs"
+
+  [scores.communication]
+  score = 2
+  evidence = "Write-up for engineers; demo runs 7 minutes"
+  ```
+
+  ```txt wrap=false
+  Sam's MCP integration agent, as submitted
+
+  criterion                  weight  score  evidence
+  Problem and scope             15%      2  README: a goal, but no user and no number
+  Working system                20%      2  Runs in 6 minutes; crashes on a missing database
+  Evaluation                    25%      2  40 conversations, 36 pass; no baseline or interval
+  Decisions and trade-offs      15%      3  docs/decisions.md: four decisions, two measured
+  Safety and operations         10%      2  Key in env, but delete access and customer emails in logs
+  Communication                 15%      2  Write-up for engineers; demo runs 7 minutes
+
+  weighted score: 2.15 of 4 (portfolio-ready at 3.0)
+    - Evaluation: must be at least 3. Solid means: An eval set with a stated source, graders checked against people, a baseline, and results with intervals
+  not portfolio-ready yet
+  improve first: Evaluation, worth up to 0.50
+  ```
+
+  To reach 3.0 with no blockers, every 2 needs to become a 3. Cheapest first:
+
+  - **Problem** (an hour): name the user, for example "support agents at a small
+    online shop", and set a goal with a number.
+  - **Safety** (an hour): remove delete access from the billing server, and redact
+    emails from the logs.
+  - **System** (an evening): a clear error when the database is missing, and a test
+    for it.
+  - **Communication** (an evening): a one-page version for a non-engineer, and a demo
+    cut to five minutes.
+  - **Evaluation** (a weekend): run the same 40 conversations on an earlier version
+    for a baseline, report 36 of 40 with its interval (about 77% to 96%), and check
+    the code graders against a person on a sample.
+
+  That reaches exactly 3.0. Evaluation is the most work, and it's also the change a
+  reviewer will notice most.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Do one or two capstones well; pair a technical build with the customer pilot.
+- Every project is judged on six criteria, and evaluation carries the most weight and
+  must be solid.
+- High scores need evidence a reviewer can check; without it they count as 2.
+- Write a one-page write-up for the sponsor, with results and intervals, and a demo of
+  five minutes or less.
+- Write the README first, build the eval set in week one, keep a decisions file, and
+  fix the end date.
+</KeyTakeaways>

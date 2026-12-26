@@ -1,0 +1,36 @@
+questions:
+  - prompt: You've followed two RAG tutorials but never built retrieval for a real project. What's your rating?
+    options:
+      - 0, new
+      - 1, aware
+      - 2, working
+      - 3, strong
+    answer: 1
+    explanation: Working level means you've done it on a real project and could do it again without help. Tutorials put you at aware.
+
+  - prompt: What's the target rating for every skill before you go after FDE roles?
+    options:
+      - 3 in everything
+      - 2, working, in everything
+      - 3 in AI skills, the rest doesn't matter
+      - Whatever the job posting lists first
+    answer: 1
+    explanation: The job needs you to work unaided across all areas. Getting to strong happens on real engagements.
+
+  - prompt: The script ranks gaps by distance from the target multiplied by what?
+    options:
+      - How hard the skill is to learn
+      - How much the job relies on the skill
+      - How long the matching track takes
+      - Alphabetical order
+    answer: 1
+    explanation: A small gap in a skill the job uses constantly can matter more than a big gap in one it rarely needs. The weight captures that.
+
+  - prompt: Which proof project is the right size for closing a gap?
+    options:
+      - Build a complete RAG platform with a web UI and user accounts
+      - Answer questions over a team's runbooks, with 30 eval questions
+      - Read three books on retrieval
+      - Contribute to a vector database's core code
+    answer: 1
+    explanation: A proof project should take a weekend or two and show the skill end to end, including how you measured it.

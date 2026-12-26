@@ -1,0 +1,139 @@
+---
+title: "Curated resources"
+description: "Official documentation, courses, papers, and tools worth your time, chosen and kept current. Every link was checked on the date below, and each entry says why it's here and which track uses it."
+type: reference
+lastVerified: 2026-12-26
+sources:
+  - label: "Claude docs"
+    url: https://platform.claude.com/docs/en/about-claude/models/overview
+  - label: "Model Context Protocol"
+    url: https://modelcontextprotocol.io/docs/getting-started/intro
+sidebar:
+  label: "Resources"
+  order: 7
+---
+
+import { Callout } from '~/components/mdx';
+
+A short list, on purpose. Each entry is something the lessons were checked against
+or something worth reading next, with a note on why. Every link was checked on the
+date at the bottom of the page.
+
+<Callout type="tip" title="Official docs first">
+  For anything that changes, such as model IDs, prices, limits and API parameters,
+  the official documentation is the source of truth. Use this page to find it.
+</Callout>
+
+## Official documentation and SDKs
+
+**Claude**
+
+- [Models overview](https://platform.claude.com/docs/en/about-claude/models/overview)
+  and [pricing](https://platform.claude.com/docs/en/about-claude/pricing): model IDs,
+  context windows and prices. Check before quoting any number.
+- [Prompting best practices](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices):
+  the official guide behind the [Prompt and context engineering](/prompt-engineering/) track.
+- [Tool use](https://platform.claude.com/docs/en/agents-and-tools/tool-use/overview),
+  [structured outputs](https://platform.claude.com/docs/en/build-with-claude/structured-outputs),
+  [prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching)
+  and [citations](https://platform.claude.com/docs/en/build-with-claude/citations): the
+  features most customer projects use.
+- [Define success criteria and build evaluations](https://platform.claude.com/docs/en/test-and-evaluate/develop-tests):
+  the official guide to evals, used in the [Evals](/evals/) track.
+- [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/overview): the agent
+  harness used in the [Agents](/agents/) track.
+- [Claude Cookbook](https://platform.claude.com/cookbook): practical, runnable recipes
+  for common patterns.
+- SDKs: [Python](https://github.com/anthropics/anthropic-sdk-python) and
+  [TypeScript](https://github.com/anthropics/anthropic-sdk-typescript).
+
+**Model Context Protocol**
+
+- [What is MCP?](https://modelcontextprotocol.io/docs/getting-started/intro) and the
+  [specification](https://modelcontextprotocol.io/specification/latest).
+- SDKs: [Python](https://github.com/modelcontextprotocol/python-sdk) and
+  [TypeScript](https://github.com/modelcontextprotocol/typescript-sdk).
+
+**Python and tooling**
+
+- [uv](https://docs.astral.sh/uv/), [Ruff](https://docs.astral.sh/ruff/) and
+  [ty](https://docs.astral.sh/ty/): the project, lint and type tools used in every
+  download.
+- [pytest](https://docs.pytest.org/en/stable/) and
+  [Pydantic](https://docs.pydantic.dev/latest/): testing and validation.
+- [The Python documentation](https://docs.python.org/3/download.html), downloadable as
+  plain text, makes a good corpus for the
+  [RAG capstone](/capstones/rag-knowledge-assistant/).
+
+## Courses and books
+
+- [Anthropic's courses](https://github.com/anthropics/courses): API fundamentals,
+  prompt engineering, real-world prompting, prompt evaluations and tool use, as
+  notebooks. The repository was archived in September 2026, so check details
+  against the current docs.
+- [Pro Git](https://git-scm.com/book/en/v2): the free Git book, for the
+  [Engineering foundations](/foundations/) track.
+- Google's [SRE book](https://sre.google/sre-book/postmortem-culture/) and
+  [workbook](https://sre.google/workbook/incident-response/), free online: incident
+  response, alerting and postmortems, used in the [Production](/production/) track.
+
+## Papers and engineering blogs
+
+**Papers**
+
+- [Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks](https://arxiv.org/abs/2005.11401)
+  (Lewis and others, 2020): the paper that named RAG.
+- [Judging LLM-as-a-Judge with MT-Bench and Chatbot Arena](https://arxiv.org/abs/2306.05685)
+  (Zheng and others, 2023): where model judges agree with people, and their biases.
+- [Reciprocal Rank Fusion](https://dl.acm.org/doi/10.1145/1571941.1572114) (Cormack,
+  Clarke and Büttcher, SIGIR 2009): the fusion method behind
+  [hybrid search](/rag/better-retrieval/hybrid-search/).
+
+**Engineering blogs**
+
+- [Anthropic Engineering](https://www.anthropic.com/engineering), especially
+  [Building effective agents](https://www.anthropic.com/engineering/building-effective-agents),
+  [Writing tools for agents](https://www.anthropic.com/engineering/writing-tools-for-agents),
+  [Effective context engineering](https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents),
+  [Contextual retrieval](https://www.anthropic.com/engineering/contextual-retrieval) and
+  [Demystifying evals for AI agents](https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents).
+- [The lethal trifecta for AI agents](https://simonwillison.net/2025/Jun/16/the-lethal-trifecta/)
+  (Simon Willison): why private data, untrusted content and a way out together are
+  dangerous.
+- [OWASP Top 10 for LLM Applications](https://genai.owasp.org/llm-top-10/): the common
+  risk list, used in the [Security](/security/) track.
+
+## Tools
+
+**Evals** (compared in [The eval tooling landscape](/evals/eval-operations/the-eval-tooling-landscape/))
+
+- Open source: [Inspect](https://inspect.aisi.org.uk/),
+  [promptfoo](https://www.promptfoo.dev/docs/intro/),
+  [DeepEval](https://deepeval.com/docs/getting-started) and
+  [Ragas](https://docs.ragas.io/).
+- Platforms: [Braintrust](https://www.braintrust.dev/docs),
+  [LangSmith](https://docs.langchain.com/langsmith/evaluation),
+  [Langfuse](https://langfuse.com/docs) and [Phoenix](https://arize.com/docs/phoenix).
+
+**Retrieval**
+
+- [pgvector](https://github.com/pgvector/pgvector): vector search in Postgres, used in
+  the [RAG](/rag/) track.
+- [FastEmbed](https://github.com/qdrant/fastembed): local embedding and reranking
+  models, with no API key.
+
+**Production and security**
+
+- [OpenTelemetry for Python](https://opentelemetry.io/docs/languages/python/exporters/)
+  and the [GenAI semantic conventions](https://github.com/open-telemetry/semantic-conventions-genai):
+  tracing model calls.
+- [Presidio](https://data-privacy-stack.github.io/presidio/): open-source detection and
+  redaction of personal data.
+- [Gitleaks](https://github.com/gitleaks/gitleaks): finds secrets committed to a
+  repository.
+
+<Callout type="note" title="What gets on this list">
+  The bar for this page: free or official, current, and better than the docs it
+  links. Products here change hands and licences; check before recommending one to a
+  customer.
+</Callout>

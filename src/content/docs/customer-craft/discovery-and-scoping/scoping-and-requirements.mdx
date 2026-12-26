@@ -1,0 +1,447 @@
+---
+title: Scoping and requirements
+description: Turn discovery into a scope the customer can sign. In and out lists, requirements with acceptance tests, owned assumptions and dependencies, risks with mitigations, and three-point estimates with a P80, checked by a script before it's sent.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 45
+prerequisites:
+  - customer-craft/discovery-and-scoping/mapping-workflows
+objectives:
+  - Write a scope with clear in and out lists
+  - State assumptions and dependencies
+  - Size work and flag risks
+tags: [customer-craft, scoping, requirements, estimation]
+lastUpdated: 2026-12-26
+sidebar:
+  order: 3
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz, Term } from '~/components/mdx';
+
+<Term id="scoping">Scoping</Term> turns what you learned in discovery into an
+agreement: what you'll build, what you won't, what has to be true for the plan to
+work, and how long it will take. A good scope is short, specific, and testable. It's
+also the document you'll point to in week five, when someone asks whether the
+assistant can also handle motor claims.
+
+The code is in the `scoping-and-requirements` folder of
+[fde-customer-craft.zip](/downloads/fde-customer-craft.zip). It needs only the
+standard library.
+
+## From findings to scope
+
+Start from the discovery write-up and the workflow map. The map said the hours are in
+reading claim history and writing replies, and that most of the delay is the queue
+and the adjuster loop. The scope picks a first slice from that: drafts for
+policyholder emails on existing home claims, with handlers sending every reply.
+
+Write the scope as data. It's easy to review, easy to diff when it changes, and a
+script can check it before anyone else reads it:
+
+```toml title="scoping-and-requirements/scope_claims.toml"
+# Scope: first-reply assistant for Example Insurance home claims. Draft 1, 2026-11-12.
+
+goal = "Handlers send a first reply within one working day for 90% of policyholder emails."
+
+in_scope = [
+  "Drafts for policyholder emails about existing home claims, in English",
+  "A draft panel in the shared inbox, with the claim history it used",
+  "Read-only access to ClaimsHub claim records and notes",
+  "An eval set of 200 past emails with handler-rated replies",
+  "A 4-week pilot with 6 handlers",
+]
+out_of_scope = [
+  "Sending replies without a handler",
+  "New claims (first notice of loss) and motor claims",
+  "Writing anything back to ClaimsHub",
+  "Emails in languages other than English",
+]
+
+[[requirement]]
+text = "Drafts appear fast enough not to slow handlers down"
+acceptance = ""
+
+[[requirement]]
+text = "Every draft shows the claim notes it used"
+acceptance = "In the eval set, 100% of drafts list at least one source note"
+
+[[requirement]]
+text = "Handlers rate drafts usable as is or with light edits"
+acceptance = "At least 70% of drafts on the eval set, rated by two handlers"
+
+[[assumption]]
+text = "ClaimsHub has a read-only API we can use from the customer's cloud"
+owner = "Example Insurance IT"
+confirm_by = "2026-11-19"
+
+[[assumption]]
+text = "The 1,200 emails a week figure is close to real"
+owner = ""
+confirm_by = ""
+
+[[dependency]]
+what = "50 anonymised emails with the replies sent"
+owner = "Sam Okafor"
+needed_by = "2026-11-10"
+
+[[dependency]]
+what = "Security review of the data flow"
+owner = "Example Insurance security"
+needed_by = "2026-12-01"
+
+[[risk]]
+text = "ClaimsHub notes are inconsistent, so drafts cite the wrong status"
+likelihood = 2
+impact = 3
+mitigation = "Eval set includes 40 emails with messy notes; drafts say when status is unclear"
+
+[[risk]]
+text = "Security review takes longer than four weeks"
+likelihood = 3
+impact = 2
+mitigation = ""
+
+[[work]]
+name = "Access and data: API, sample, eval set"
+days = [4, 6, 10]
+
+[[work]]
+name = "Drafting prompt, retrieval of claim notes, evals"
+days = [6, 9, 15]
+
+[[work]]
+name = "Inbox panel and logging"
+days = [3, 5, 8]
+
+[[work]]
+name = "Security review answers and fixes"
+days = [2, 4, 9]
+
+[[work]]
+name = "Pilot support and reporting"
+days = [5, 6, 8]
+```
+
+## In scope, out of scope
+
+The out list matters more than the in list. Everything in it is a conversation you
+won't have to have again:
+
+- **Name the obvious extensions.** Motor claims, new claims, other languages, and
+  auto-send will all be asked for. Saying "not in this phase" now is easy. Saying it
+  in week five, after a demo went well, is hard.
+- **Name what you won't touch.** "Writing anything back to ClaimsHub" tells IT and
+  security the risk is read-only, and that changes the review.
+- **Keep the goal in the customer's words.** "A first reply within one working day
+  for 90% of emails" is from the discovery call. Every item in scope should help
+  reach it.
+
+Requirements need acceptance tests. "Handlers rate drafts usable" is a hope. "At
+least 70% of drafts on the eval set, rated by two handlers" is something you can
+pass or fail.
+
+## Assumptions and dependencies
+
+An assumption is something you believe that would change the plan if it's false.
+A dependency is something you need from someone else. Both need an owner and a
+date, or they're wishes:
+
+- **ClaimsHub has a read-only API.** If it doesn't, the integration is a different
+  project. The customer's IT confirms by a date, before you commit to the timeline.
+- **The volume figure is real.** It came from an estimate on the call. If it's 600 a
+  week, the business case halves.
+- **The sample emails arrive.** Without them you can't build the eval set, and every
+  later date moves.
+
+## Sizing and risks
+
+Single-number estimates are wrong in a predictable direction: things overrun more
+often than they finish early. Give each work item three numbers, optimistic, most
+likely, and pessimistic, and combine them with the PERT formula, `(O + 4M + P) / 6`:
+
+```python title="scoping-and-requirements/scope_check.py"
+"""Check a scope before it goes to the customer, and estimate it from three-point ranges.
+
+  uv run scope_check.py scope_claims.toml
+PROBLEM blocks sending: a requirement with no test, an assumption or dependency with no
+owner or date, a serious risk with no mitigation, nothing out of scope. VAGUE flags words
+that two people will read differently. Estimates use the PERT formula per work item.
+"""
+
+import math
+import re
+import sys
+import tomllib
+
+VAGUE = re.compile(
+    r"\b(fast|quickly|accurate|user-friendly|seamless|robust|scalable|intuitive|"
+    r"as needed|etc|and so on|tbd|best possible|easy)\b",
+    re.I,
+)
+Z80 = 0.84  # one-sided 80% point of a normal distribution
+
+
+def main(path: str) -> int:
+    with open(path, "rb") as f:
+        s = tomllib.load(f)
+    problems: list[str] = []
+    if not s.get("out_of_scope"):
+        problems.append("nothing out of scope: list what you won't do")
+    for r in s.get("requirement", []):
+        if not r.get("acceptance"):
+            problems.append(f"no acceptance test: {r['text']}")
+        for text in (r["text"], r.get("acceptance", "")):
+            for word in sorted({m.group().lower() for m in VAGUE.finditer(text)}):
+                problems.append(f"VAGUE '{word}': {text}")
+    for kind, key, date in (
+        ("assumption", "text", "confirm_by"),
+        ("dependency", "what", "needed_by"),
+    ):
+        for a in s.get(kind, []):
+            if not a.get("owner") or not a.get(date):
+                problems.append(f"{kind} with no owner or date: {a[key]}")
+    for r in s.get("risk", []):
+        if r["likelihood"] * r["impact"] >= 6 and not r.get("mitigation"):
+            problems.append(f"serious risk with no mitigation: {r['text']}")
+
+    print(f"{'work':52}{'O':>4}{'M':>4}{'P':>4}{'PERT':>7}")
+    mean = var = 0.0
+    for w in s["work"]:
+        o, m, p = w["days"]
+        e, sd = (o + 4 * m + p) / 6, (p - o) / 6
+        mean, var = mean + e, var + sd**2
+        print(f"{w['name'][:51]:52}{o:>4}{m:>4}{p:>4}{e:>7.1f}")
+    likely = sum(w["days"][1] for w in s["work"])
+    print(f"\nsum of most likely: {likely} days")
+    print(f"P50 about {mean:.0f} days, P80 about {mean + Z80 * math.sqrt(var):.0f} days")
+    print("(assumes the items' overruns are independent; correlated risks make P80 later)\n")
+
+    for msg in problems:
+        print(("" if msg.startswith("VAGUE") else "PROBLEM ") + msg)
+    print(("\n" if problems else "") + f"{len(problems)} to fix before sending")
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1]))
+```
+
+```sh
+uv run scope_check.py scope_claims.toml
+```
+
+```txt wrap=false
+work                                                   O   M   P   PERT
+Access and data: API, sample, eval set                 4   6  10    6.3
+Drafting prompt, retrieval of claim notes, evals       6   9  15    9.5
+Inbox panel and logging                                3   5   8    5.2
+Security review answers and fixes                      2   4   9    4.5
+Pilot support and reporting                            5   6   8    6.2
+
+sum of most likely: 30 days
+P50 about 32 days, P80 about 34 days
+(assumes the items' overruns are independent; correlated risks make P80 later)
+
+PROBLEM no acceptance test: Drafts appear fast enough not to slow handlers down
+VAGUE 'fast': Drafts appear fast enough not to slow handlers down
+PROBLEM assumption with no owner or date: The 1,200 emails a week figure is close to real
+PROBLEM serious risk with no mitigation: Security review takes longer than four weeks
+
+4 to fix before sending
+```
+
+The estimate first. Adding the most likely values gives 30 days, but the expected
+total is 32, and you'd finish within 34 on four projects out of five. Commit to the
+P80, not the sum, and say what it assumes. The formula treats overruns as
+independent. They're not: if the API is late, everything after it is late too. So
+the P80 is optimistic when one risk drives several items.
+
+Then the problems, each a real conversation. The first two lines are the same requirement:
+
+1. **"Fast enough"** means different things to a handler and to an engineer. Ask:
+   how long can a handler wait before they start typing themselves? If the answer is
+   "a few seconds", the requirement is "draft visible within 5 seconds for 95% of
+   emails, measured in the pilot".
+2. **The volume figure** needs an owner. Sam can export last month's inbox count by
+   Friday.
+3. **The security review risk** is likely and serious, so it needs a mitigation:
+   send the data flow diagram in week one, and book the review before the build
+   finishes.
+
+Rate risks by likelihood and impact, 1 to 3 each, and give every one scoring 6 or
+more a mitigation and an owner. Risks you can't mitigate go to the sponsor as a
+decision, not into a footnote.
+
+<Callout type="in-the-field" title="Get the scope signed">
+Send the scope as a short document, walk the sponsor through the out list on a call,
+and ask for a reply that says "agreed". When a request arrives in week five, answer
+with the scope: "That's out of scope for this phase. Do you want to swap it for
+something in scope, or add it to phase two?" A scope nobody agreed to doesn't
+protect anyone.
+</Callout>
+
+<Callout type="interview-angle">
+  For "how do you scope an AI project?", say: start from the customer's goal in their
+  words, list what's in and explicitly out, give every requirement an acceptance
+  test, give every assumption and dependency an owner and a date, estimate with
+  ranges and commit to a P80, and get it agreed in writing.
+</Callout>
+
+<Exercise title="Scope a document-extraction project" minutes={40}>
+After the motor claims call, Priya sends this brief. Write a scope as a TOML file in
+the same format and get `scope_check.py` to zero problems. Decide what to do about
+"fully automated", "accurate", and the handwritten invoices.
+
+```txt title="brief.txt"
+From: Priya, head of motor claims, Example Insurance
+
+Garages send us about 400 repair invoices a week as PDF attachments. Someone in the
+payments team types the garage, VAT number, invoice number, date, each part and
+labour line, and the totals into PayHub, then we pay. It takes about 6 minutes an
+invoice and mistakes mean overpayments we chase for weeks. We'd like this fully
+automated, accurate, and live before the end of Q1. About 1 in 10 invoices are
+scanned paper, sometimes handwritten. Finance owns PayHub; they're stretched.
+```
+
+  <div slot="hint">
+  "Fully automated" and "accurate" are goals to turn into numbers, not requirements
+  to accept. A first phase can keep a person reviewing each invoice and still cut
+  most of the 6 minutes. Decide where handwritten invoices go. Finance being
+  stretched is a dependency and a risk.
+  </div>
+
+  <div slot="solution">
+
+  ```toml title="scope_extraction.toml"
+  # Scope: garage invoice extraction for Example Insurance motor claims. Draft 1.
+
+  goal = "Cut payments-team time on garage invoices from 6 minutes to under 2, with no rise in overpayments."
+
+  in_scope = [
+    "Extracting header fields and line items from emailed PDF invoices",
+    "A review screen where staff check and correct each extraction before it goes to PayHub",
+    "Field-level checks: line items add up to the totals, VAT number format, duplicate invoice numbers",
+    "An eval set of 300 past invoices with the values typed into PayHub",
+    "A 4-week pilot with 2 payments staff",
+  ]
+  out_of_scope = [
+    "Paying without a person reviewing the extraction (revisit after the pilot)",
+    "Handwritten invoices: routed to manual entry",
+    "Writing to PayHub automatically: staff submit from the review screen",
+    "Checking that the repair matched the damage",
+  ]
+
+  [[requirement]]
+  text = "Header fields are extracted correctly"
+  acceptance = "At least 98% of header fields match PayHub on the 300-invoice eval set"
+
+  [[requirement]]
+  text = "Line items are extracted correctly"
+  acceptance = "At least 95% of invoices have every line item correct on the eval set"
+
+  [[requirement]]
+  text = "Mismatched totals are always flagged"
+  acceptance = "100% of eval invoices whose lines don't add up are flagged for review"
+
+  [[requirement]]
+  text = "Review time per invoice"
+  acceptance = "Median under 2 minutes over the pilot, measured from the review screen's logs"
+
+  [[assumption]]
+  text = "Most invoices are digital PDFs; about 10% are scans"
+  owner = "Payments team lead"
+  confirm_by = "2026-11-26"
+
+  [[assumption]]
+  text = "PayHub accepts a CSV import that staff can submit"
+  owner = "Finance systems"
+  confirm_by = "2026-11-26"
+
+  [[dependency]]
+  what = "300 past invoices with their PayHub entries"
+  owner = "Payments team lead"
+  needed_by = "2026-12-03"
+
+  [[dependency]]
+  what = "Security review of the data flow"
+  owner = "Example Insurance security"
+  needed_by = "2026-12-17"
+
+  [[risk]]
+  text = "Finance has no time to support the PayHub import"
+  likelihood = 3
+  impact = 2
+  mitigation = "Agree two half-days with finance systems in week 1; CSV import needs no PayHub changes"
+
+  [[risk]]
+  text = "Scanned invoices are much less accurate"
+  likelihood = 2
+  impact = 2
+  mitigation = "Measure scans separately in the eval; route low-confidence scans to manual entry"
+
+  [[work]]
+  name = "Data: invoices, PayHub values, eval set"
+  days = [3, 5, 9]
+
+  [[work]]
+  name = "Extraction with structured outputs, checks, evals"
+  days = [6, 8, 14]
+
+  [[work]]
+  name = "Review screen and CSV export"
+  days = [4, 6, 10]
+
+  [[work]]
+  name = "Security review answers and fixes"
+  days = [2, 3, 7]
+
+  [[work]]
+  name = "Pilot support and reporting"
+  days = [4, 5, 7]
+  ```
+
+  ```txt wrap=false
+  work                                                   O   M   P   PERT
+  Data: invoices, PayHub values, eval set                3   5   9    5.3
+  Extraction with structured outputs, checks, evals      6   8  14    8.7
+  Review screen and CSV export                           4   6  10    6.3
+  Security review answers and fixes                      2   3   7    3.5
+  Pilot support and reporting                            4   5   7    5.2
+
+  sum of most likely: 27 days
+  P50 about 29 days, P80 about 31 days
+  (assumes the items' overruns are independent; correlated risks make P80 later)
+
+  0 to fix before sending
+  ```
+
+  The decisions:
+
+  - **"Fully automated"** becomes a person reviewing each extraction in phase one,
+    with paying without review explicitly out of scope until the pilot shows the
+    accuracy. The goal still names the outcome Priya cares about: time saved, with
+    no rise in overpayments.
+  - **"Accurate"** becomes three tests: header fields, line items, and flagged
+    totals, each with a threshold on a 300-invoice eval set.
+  - **Handwritten invoices** go to manual entry. They're about 1 in 10 and the
+    hardest case; leaving them out keeps phase one honest.
+  - **Finance** owns PayHub and has no time. The scope avoids changing PayHub (a CSV
+    import staff submit), books two half-days in week one, and lists the risk with
+    that mitigation.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- A scope is an agreement: goal, in, out, requirements, assumptions, dependencies,
+  risks, and estimates.
+- The out list prevents the arguments you'd otherwise have in week five.
+- Every requirement needs an acceptance test; every assumption and dependency needs
+  an owner and a date.
+- Estimate with three-point ranges and commit to a P80, noting that correlated risks
+  make it later.
+- Check the scope with a script before sending, then get it agreed in writing.
+</KeyTakeaways>

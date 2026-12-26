@@ -1,0 +1,167 @@
+---
+title: A day in the life
+description: What a week on an engagement actually looks like, where the time goes, the parts nobody warns you about, and the habits that keep a project on track.
+type: lesson
+status: complete
+level: beginner
+estimatedTime: 25
+prerequisites:
+  - start-here/what-is-an-fde
+objectives:
+  - Describe how an FDE's time splits across building, customer work, and internal work
+  - Anticipate the non-technical blockers that slow engagements down
+  - Write a short, useful status update for a customer
+tags: [orientation, role, communication]
+lastUpdated: 2026-12-25
+sidebar:
+  order: 4
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz } from '~/components/mdx';
+
+There's no typical day, but there is a typical rhythm. This lesson follows one
+composite week in the middle of an engagement. It's put together from common patterns,
+not from one person's calendar, so treat it as a realistic example rather than a rule.
+
+## The setup
+
+You're three weeks into an eight-week engagement with a mid-sized insurance company.
+The goal is an assistant that drafts first responses to policyholder emails for the
+claims team, using their policy documents and claim history. The prototype works on
+real emails. This week you're getting ready for a pilot with six claims handlers.
+
+## The week
+
+| Day       | Morning                                                               | Afternoon                                                                  |
+| --------- | --------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| Monday    | Stand-up with the customer's engineering lead. Plan the week.         | Build: connect the assistant to the claims system's read-only API.          |
+| Tuesday   | Sit with two claims handlers and watch them work through their queue. | Fix the three problems you saw. Add 20 new cases to the eval set.          |
+| Wednesday | Security review call: data flows, retention, and who can see what.    | Write the answers you promised. Build: redact policy numbers in logs.      |
+| Thursday  | Build: run evals, fix a retrieval miss on older policy formats.       | Demo to the claims director. Agree the pilot's success metric.             |
+| Friday    | Write the weekly summary and the decision log.                        | Internal: a feedback write-up for your product team. Plan next week.       |
+
+Look at where the time went. About half of it was building. The rest went to
+watching users, answering security questions, agreeing on metrics, and writing. That
+split is normal, and the non-building half is usually what decides whether the pilot
+happens on time.
+
+## What nobody warns you about
+
+**Waiting on access.** VPN accounts, API credentials, sample data approvals, and
+security sign-off can take longer than the build. Ask for access in the first
+meeting, list everything you'll need, and follow up every few days.
+
+**Context switching.** Many FDEs work on two or three engagements at once. Keep
+running notes per customer so switching back costs minutes, not an hour.
+
+**The demo that becomes production.** A prototype that impresses people tends to get
+used right away, before it's ready. Say clearly what's prototype quality, and don't
+connect it to anything that writes data until it's hardened.
+
+**Being the messenger.** You'll carry bad news in both directions: telling the
+customer a feature isn't possible yet, and telling your product team their product
+fell short. Do it early and with specifics.
+
+<Callout type="in-the-field">
+  Watching people do their job beats any requirements document. In one afternoon of
+  sitting with claims handlers, you'll see the copy-paste between three systems, the
+  sticky note of exceptions, and the step they skip when they're busy. None of that was
+  in the spec, and all of it decides whether your assistant gets used.
+</Callout>
+
+## Habits that keep a project on track
+
+### A weekly status update
+
+Send one every week, on the same day, even when nothing dramatic happened. It builds
+trust, and it puts risks on record before they turn into surprises. Keep it short
+enough to read on a phone.
+
+```md title="weekly-update.md"
+**Claims assistant: week 3 of 8**
+
+**Status:** On track for pilot on Mon 12 Jan.
+
+**This week**
+- Connected to the claims API (read-only). Drafts now cite the claim's history.
+- Eval set grown from 40 to 60 real emails. 52/60 drafts rated "usable as is
+  or with light edits" (target for pilot: 48/60).
+- Security review: answered 11 of 13 questions. Two open (below).
+
+**Next week**
+- Pilot onboarding for 6 handlers (Tue). Usage tracking turned on.
+
+**Risks and asks**
+- Need: final answer on log retention from your security team by Fri 9 Jan,
+  or the pilot slips.
+- Older policy formats (before 2015) retrieve poorly. Fix in progress, and
+  these are under 5% of emails.
+```
+
+### A decision log
+
+Keep a running list of decisions with the date, who agreed, and why. Months later,
+when someone asks "why does it work this way?", the answer takes a minute to find
+instead of an argument to reconstruct.
+
+```md title="decisions.md"
+| Date       | Decision                                         | Why                                        | Agreed by        |
+| ---------- | ------------------------------------------------ | ------------------------------------------ | ---------------- |
+| 2026-12-08 | Drafts only, no auto-send in the pilot           | Handlers must review every reply in pilot  | Claims director  |
+| 2026-12-10 | Redact policy numbers from logs                  | Security review, question 7                | Security lead    |
+| 2026-12-11 | Pilot metric: share of drafts sent with light edits | Matches how handlers judge usefulness   | Claims director  |
+```
+
+<Exercise title="Write the status update" minutes={15}>
+  You're in week 5 of a 10-week engagement building a document-extraction pipeline
+  for an accounts payable team. Here's your week:
+
+  - Extraction accuracy on the 200-invoice eval set went from 81% to 89%.
+  - The customer's ERP sandbox was down for three days, so the write-back integration
+    is two days behind.
+  - The AP manager asked whether the system can also handle credit notes. It
+    wasn't scoped.
+  - The pilot is planned to start in week 7.
+
+  Write the weekly update. Keep it under 150 words, and make the asks impossible to miss.
+
+  <div slot="hint">
+    Use the same sections as the example: status, this week, next week, risks and
+    asks. Credit notes are a scoping decision for the customer, so present it as a
+    choice with consequences, not a yes or no.
+  </div>
+
+  <div slot="solution">
+
+  ```md title="weekly-update.md"
+  **AP extraction: week 5 of 10**
+
+  **Status:** At risk (2 days behind) for pilot start in week 7.
+
+  **This week**
+  - Extraction accuracy up from 81% to 89% on the 200-invoice eval set
+    (pilot target: 90%).
+  - ERP sandbox was down Tue–Thu, so write-back integration slipped 2 days.
+
+  **Next week**
+  - Finish write-back and close the gap to 90% accuracy.
+
+  **Risks and asks**
+  - Need: a stable ERP sandbox. Who can we call when it's down?
+  - Decision needed by Fri: credit notes aren't in scope. Options:
+    (a) add them after the pilot, (b) add them now and move the pilot
+    1 week. We recommend (a).
+  ```
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Expect roughly half your time on building, and the rest on users, reviews, metrics,
+  and writing.
+- Ask for every access you'll need in the first meeting, then follow up often.
+- Send a short weekly update on a fixed day, with risks and asks made obvious.
+- Keep a decision log: date, decision, why, and who agreed.
+</KeyTakeaways>

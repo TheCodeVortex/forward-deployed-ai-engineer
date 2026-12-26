@@ -1,0 +1,411 @@
+---
+title: Typing and Pydantic
+description: Use type hints that catch real bugs, and Pydantic models to validate data at the edges of your system, including configuration, webhook bodies, and model output.
+type: lesson
+status: complete
+level: beginner
+estimatedTime: 40
+prerequisites:
+  - foundations/production-python/project-setup-and-tooling
+objectives:
+  - Write type hints that catch real bugs
+  - Validate external data with Pydantic models
+  - Load configuration and secrets with Pydantic settings
+  - Parse and validate structured model output
+tags: [foundations, python, pydantic, validation]
+lastUpdated: 2026-12-25
+lastVerified: 2026-12-25
+sources:
+  - label: Pydantic documentation
+    url: https://docs.pydantic.dev/latest/
+  - label: Pydantic settings
+    url: https://docs.pydantic.dev/latest/concepts/pydantic_settings/
+  - label: Structured outputs (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/structured-outputs
+sidebar:
+  order: 2
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz } from '~/components/mdx';
+
+Most bugs in integration code come from data that isn't shaped the way you assumed:
+a field that's sometimes missing, a number sent as a string, a status value nobody
+documented. FDE work is mostly gluing systems together, so you'll meet a lot of it.
+
+There are two tools for this. **Type hints** check your own code before it runs.
+**Pydantic** checks data from outside, like API responses, webhooks, config, and
+model output, at the moment it enters your system. Use both, and you'll know any
+value that gets past the edge has the shape you expect.
+
+## Type hints that pay for themselves
+
+You don't need to type everything. Type the places where a mistake is likely and
+expensive: function signatures, return values, and anything that can be `None`.
+
+```python title="routing.py"
+from typing import Literal
+
+Priority = Literal["low", "normal", "urgent"]
+
+
+def find_owner(team: str, owners: dict[str, str]) -> str | None:
+    return owners.get(team)
+
+
+def route(team: str, priority: Priority, owners: dict[str, str]) -> str:
+    owner = find_owner(team, owners)
+    if owner is None:
+        return "triage@example.com"
+    if priority == "urgent":
+        return f"{owner} (paged)"
+    return owner
+```
+
+The type checker now catches three kinds of bugs:
+
+- Calling `.upper()` on `find_owner(...)` without checking for `None` first.
+- Passing `priority="high"`, which isn't one of the allowed values.
+- Returning `None` from `route`, which promises a `str`.
+
+A few habits get most of the value:
+
+- Write `str | None` whenever a value can be missing, and handle the `None` case.
+- Use `Literal` for small fixed sets of strings, like statuses and priorities.
+- Use built-in generics: `list[str]`, `dict[str, int]`, not `List` and `Dict`.
+- Avoid `Any`. It switches checking off for everything it touches.
+
+<Callout type="note">
+  Type hints do nothing at runtime. `route("support", "high", {})` runs without
+  complaint, even though the checker flags it. That's why data from outside your code
+  needs runtime validation as well.
+</Callout>
+
+## Pydantic models
+
+A Pydantic model is a class with typed fields. Creating one checks every field,
+converts values where it's safe to, and raises a clear error otherwise.
+
+```python title="ticket.py"
+from datetime import datetime
+from typing import Literal
+
+from pydantic import BaseModel, EmailStr, Field, ValidationError
+
+
+class Ticket(BaseModel):
+    id: int
+    subject: str = Field(min_length=1, max_length=200)
+    requester: EmailStr
+    priority: Literal["low", "normal", "urgent"] = "normal"
+    tags: list[str] = []
+    created_at: datetime
+
+
+raw = {
+    "id": "4812",  # a string, but clearly a number: converted
+    "subject": "Export button does nothing",
+    "requester": "dana@example.com",
+    "created_at": "2026-12-01T09:30:00Z",
+}
+ticket = Ticket.model_validate(raw)
+print(ticket.id + 1, ticket.created_at.year, ticket.priority)  # 4813 2026 normal
+
+try:
+    Ticket.model_validate({"id": "abc", "subject": "", "requester": "dana"})
+except ValidationError as error:
+    print(error)
+```
+
+```text
+4 validation errors for Ticket
+id
+  Input should be a valid integer, unable to parse string as an integer [type=int_parsing, input_value='abc', input_type=str]
+subject
+  String should have at least 1 character [type=string_too_short, input_value='', input_type=str]
+requester
+  value is not a valid email address: An email address must have an @-sign. [type=value_error, input_value='dana', input_type=str]
+created_at
+  Field required [type=missing, input_value={'id': 'abc', 'subject': '', 'requester': 'dana'}, input_type=dict]
+```
+
+Each error also links to its page in the Pydantic docs (left out here).
+
+The error lists every problem at once, with the field name. When a customer's API
+sends something unexpected, that message tells you exactly what changed.
+
+`EmailStr` needs one extra package: `uv add "pydantic[email]"`.
+
+The methods you'll use most:
+
+| Method | Does |
+| ------ | ---- |
+| `Model.model_validate(data)` | Validate a dict, such as parsed JSON |
+| `Model.model_validate_json(text)` | Parse and validate a JSON string in one fast step |
+| `obj.model_dump()` | Back to a dict |
+| `obj.model_dump_json()` | Back to a JSON string |
+| `Model.model_json_schema()` | The JSON Schema for the model |
+
+### Custom rules with validators
+
+When a rule doesn't fit a type, write a validator:
+
+```python title="validators.py"
+from pydantic import BaseModel, field_validator
+
+
+class Customer(BaseModel):
+    name: str
+    domain: str
+
+    @field_validator("domain")
+    @classmethod
+    def normalize_domain(cls, value: str) -> str:
+        value = value.strip().lower().removeprefix("https://").removeprefix("www.")
+        if "." not in value:
+            raise ValueError("domain must look like example.com")
+        return value
+
+
+print(Customer(name="Northwind", domain="https://www.Northwind.com").domain)  # northwind.com
+```
+
+A validator can clean the value up, as this one does, or reject it by raising
+`ValueError`.
+
+## Validating webhook bodies
+
+Webhook senders usually post several event types to the same URL. Model each one,
+and let Pydantic pick the right one with a **discriminated union** on the field that
+names the type:
+
+```python title="events.py"
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, Field, TypeAdapter
+
+
+class TicketCreated(BaseModel):
+    type: Literal["ticket.created"]
+    ticket_id: int
+    subject: str
+
+
+class TicketClosed(BaseModel):
+    type: Literal["ticket.closed"]
+    ticket_id: int
+    resolution: str
+
+
+Event = Annotated[TicketCreated | TicketClosed, Field(discriminator="type")]
+event_adapter = TypeAdapter(Event)
+
+event = event_adapter.validate_json(
+    '{"type": "ticket.closed", "ticket_id": 7, "resolution": "refunded"}'
+)
+match event:
+    case TicketCreated():
+        print(f"new ticket: {event.subject}")
+    case TicketClosed():
+        print(f"closed {event.ticket_id}: {event.resolution}")
+```
+
+With the discriminator, a body with `"type": "ticket.closed"` is checked only
+against `TicketClosed`, so the error messages stay short. The type checker also knows
+which fields exist inside each `case`. [Webhooks](/foundations/apis-and-integration/webhooks/)
+covers receiving these safely.
+
+<Callout type="in-the-field">
+  Decide early what happens to a payload that fails validation. Rejecting it with a
+  `400` is right for your own API. For a customer's webhook, it's usually better to
+  accept it, store the raw body, and alert, because their system may not retry, and
+  the payload is your only record of what happened.
+</Callout>
+
+## Settings and secrets
+
+`pydantic-settings` loads configuration from environment variables and `.env` files,
+and validates it at startup. A missing or malformed setting stops the app
+immediately, instead of failing on the first request an hour later.
+
+```python title="settings.py"
+from pydantic import HttpUrl, SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_prefix="SUPPORT_BOT_")
+
+    helpdesk_url: HttpUrl
+    helpdesk_token: SecretStr
+    max_concurrency: int = 8
+    debug: bool = False
+
+
+settings = Settings()  # reads SUPPORT_BOT_HELPDESK_URL, SUPPORT_BOT_HELPDESK_TOKEN, ...
+print(settings)  # the token prints as '**********'
+token = settings.helpdesk_token.get_secret_value()  # only where it's actually needed
+```
+
+```bash title=".env.example"
+# Copy to .env and fill in. Never commit .env.
+SUPPORT_BOT_HELPDESK_URL=https://helpdesk.example.com
+SUPPORT_BOT_HELPDESK_TOKEN=your-token-here
+SUPPORT_BOT_MAX_CONCURRENCY=8
+```
+
+`SecretStr` hides the value in `print`, logs, and error messages, so a stray
+`log.info(settings)` doesn't leak a credential. Install it with
+`uv add pydantic-settings`. [Secrets and configuration](/foundations/data-and-infrastructure/secrets-and-configuration/)
+covers where secrets should live in production.
+
+## Validating JSON from an LLM
+
+Model output is external data too. When you ask a model for JSON, validate it like
+any other payload. With the Claude API, the SDK can do both steps: pass a Pydantic
+model as `output_format`, and the API constrains the output to its schema.
+
+```python title="extract.py"
+from typing import Literal
+
+import anthropic
+from pydantic import BaseModel
+
+
+class TicketTriage(BaseModel):
+    category: Literal["billing", "bug", "how_to", "other"]
+    summary: str
+    needs_human: bool
+
+
+client = anthropic.Anthropic()
+
+response = client.messages.parse(
+    model="claude-opus-5-6",
+    max_tokens=16000,
+    output_config={"effort": "low"},
+    output_format=TicketTriage,
+    messages=[
+        {
+            "role": "user",
+            "content": "Triage this ticket: 'I was charged twice this month and "
+            "nobody answers the phone. I want a refund today.'",
+        }
+    ],
+)
+
+triage = response.parsed_output  # a validated TicketTriage, or None
+if triage is None:
+    raise RuntimeError(f"No structured output (stop reason: {response.stop_reason})")
+print(triage.category, triage.needs_human)
+```
+
+The `None` check matters: if the response was cut off or refused, there's nothing to
+parse. In rare cases the model's output doesn't match the schema: the stop reason is
+then `schema_enforcement_failed`, and `parse()` can raise a `ValidationError` instead
+of returning, so code that runs unattended should catch it and retry once. [Structured outputs](/claude-api/tool-use/structured-outputs/) covers this
+feature in depth, and [Setup and authentication](/claude-api/api-essentials/setup-and-authentication/)
+covers credentials.
+
+When a model or provider can't constrain output, validate the text yourself with
+`TicketTriage.model_validate_json(text)` and catch `ValidationError`. Retrying once
+with the error message in the prompt fixes most failures.
+
+<Callout type="interview-angle">
+  "How do you make sure model output doesn't break downstream systems?" Talk about
+  validating at the boundary with a schema, constrained output where the API supports
+  it, checking the stop reason, and what you do on failure: retry with the error,
+  fall back to a person, or reject. Then mention measuring the failure rate in evals.
+</Callout>
+
+<Exercise title="A validated config and request model" minutes={25}>
+  You're building a small service that receives refund requests from a customer's
+  helpdesk.
+
+  1. Write a `Settings` class that loads `REFUNDS_HELPDESK_TOKEN` (secret),
+     `REFUNDS_MAX_AMOUNT` (a positive number, default `500`), and `REFUNDS_CURRENCY`
+     (one of `USD`, `EUR`, `GBP`).
+  2. Write a `RefundRequest` model with `ticket_id` (positive integer), `amount`
+     (greater than zero), `currency`, `reason` (1 to 500 characters), and `requester`
+     (an email).
+  3. Write `check(request, settings) -> list[str]` that returns problems a validator
+     can't know: a currency that doesn't match the settings, or an amount over the
+     maximum.
+  4. Validate this JSON, and print the problems:
+     `{"ticket_id": 991, "amount": "750.00", "currency": "USD", "reason": "Charged twice", "requester": "sam@example.com"}`
+
+  <div slot="hint">
+    Use `Field(gt=0)` for positive numbers and `Literal["USD", "EUR", "GBP"]` for the
+    currency. Use `Decimal` for money, never `float`. Set the environment variables
+    in your shell, or in a `.env` file loaded through `SettingsConfigDict`.
+  </div>
+
+  <div slot="solution">
+
+  ```python title="refunds.py"
+  import os
+  from decimal import Decimal
+  from typing import Literal
+
+  from pydantic import BaseModel, EmailStr, Field, SecretStr
+  from pydantic_settings import BaseSettings, SettingsConfigDict
+
+  Currency = Literal["USD", "EUR", "GBP"]
+
+
+  class Settings(BaseSettings):
+      model_config = SettingsConfigDict(env_file=".env", env_prefix="REFUNDS_")
+
+      helpdesk_token: SecretStr
+      max_amount: Decimal = Field(default=Decimal("500"), gt=0)
+      currency: Currency = "USD"
+
+
+  class RefundRequest(BaseModel):
+      ticket_id: int = Field(gt=0)
+      amount: Decimal = Field(gt=0)
+      currency: Currency
+      reason: str = Field(min_length=1, max_length=500)
+      requester: EmailStr
+
+
+  def check(request: RefundRequest, settings: Settings) -> list[str]:
+      problems = []
+      if request.currency != settings.currency:
+          problems.append(f"currency {request.currency} isn't {settings.currency}")
+      if request.amount > settings.max_amount:
+          problems.append(f"amount {request.amount} is over the {settings.max_amount} limit")
+      return problems
+
+
+  if __name__ == "__main__":
+      os.environ.setdefault("REFUNDS_HELPDESK_TOKEN", "demo-token")  # for this demo only
+      settings = Settings()
+      body = (
+          '{"ticket_id": 991, "amount": "750.00", "currency": "USD", '
+          '"reason": "Charged twice", "requester": "sam@example.com"}'
+      )
+      request = RefundRequest.model_validate_json(body)
+      print(check(request, settings) or "ok")
+  ```
+
+  ```text
+  ['amount 750.00 is over the 500 limit']
+  ```
+
+  The shape of the request is checked by the model. The business rules depend on
+  settings, so they live in a separate function you can test on its own.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Type hints catch bugs in your own code before it runs. Type signatures, return
+  values, and anything that can be `None`, and avoid `Any`.
+- Hints do nothing at runtime. Validate external data with Pydantic at the edge.
+- Use discriminated unions for payloads with several event types.
+- Load configuration with `pydantic-settings`, and keep secrets in `SecretStr`.
+- Treat model output as external data: constrain it with a schema where you can,
+  validate it either way, and check for `None` when the output is missing.
+</KeyTakeaways>

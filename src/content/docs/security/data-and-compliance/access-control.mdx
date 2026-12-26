@@ -1,0 +1,551 @@
+---
+title: Access control
+description: Make an AI system show each user only what they may see. The confused deputy, retrieval filtered before ranking and measured for leaks, tools that act as the signed-in user with rules in code, and a tamper-evident audit log.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 50
+prerequisites:
+  - rag/evaluating-rag/rag-in-production
+  - security/threats/data-exfiltration-and-tool-risks
+objectives:
+  - Enforce permissions in retrieval and tools
+  - Avoid confused-deputy problems
+  - Audit access
+tags: [security, access-control, authorization, rag, audit]
+lastUpdated: 2026-12-26
+lastVerified: 2026-12-26
+sources:
+  - label: OWASP Top 10 for LLM Applications 2025
+    url: https://genai.owasp.org/llm-top-10/
+  - label: Row security policies (PostgreSQL docs)
+    url: https://www.postgresql.org/docs/current/ddl-rowsecurity.html
+sidebar:
+  order: 2
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz, Term } from '~/components/mdx';
+
+An AI feature usually runs with more access than any one of its users. The retrieval
+index holds every team's documents; the order tool's database account can read every
+order. The application's job is to make sure each answer and each action uses only
+the access of the person asking. This lesson builds that for an Example Homeware
+assistant used by customers and staff, and measures that it holds.
+
+The code is in the `access-control` folder of
+[fde-security.zip](/downloads/fde-security.zip). Set-up is in the
+[prompt injection lesson](/security/threats/prompt-injection/#get-the-code).
+
+## The confused deputy
+
+A confused deputy is a program with authority that's tricked into using it for
+someone who doesn't have it. An LLM application is a deputy by design: the model
+decides which tools to call and with what arguments, and the tools run with the
+service's credentials. Three ways it goes wrong:
+
+- **The model picks the resource.** A customer asks about order SO-104240, which is
+  someone else's. The tool looks it up with the service's database account, which can
+  read every order, and the model repeats it.
+- **The model picks the identity.** A tool takes `user_id` as an argument. Any
+  message, or any injected document, can ask the model to pass a different one.
+- **The prompt is the policy.** "Only discuss the customer's own orders" in the system
+  prompt is a request, not a control. The
+  [prompt injection lesson](/security/threats/prompt-injection/) showed how far
+  requests get you.
+
+The fix is the same in each case: identity comes from authentication, permission
+checks run in code, and the model never supplies either.
+
+The simulated directory has two customers, three staff in support, HR, and finance,
+twelve documents that each carry the groups allowed to read them, and three orders.
+
+<Callout type="note" title="Simulated data">
+`directory.py` holds made-up users, documents, and orders for a fictional retailer.
+No API calls are needed for anything in this lesson except the agent and the RAG app.
+</Callout>
+
+## Permission-aware retrieval
+
+There are three ways to add permissions to retrieval, and teams try all of them:
+
+```python title="access-control/retrieval.py"
+"""Three ways to add permissions to retrieval. Only the last one is right.
+
+Scoring is a small keyword score (term overlap weighted by rarity), so the lesson runs
+without a database. The permission logic is the same with pgvector or any vector store:
+the filter goes in the query, before ranking.
+"""
+
+import math
+import re
+from collections import Counter
+
+from directory import DOCS, Doc, Principal
+
+STOP = {"the", "a", "an", "to", "of", "for", "and", "or", "on", "in", "is", "are", "what"}
+
+
+def terms(text: str) -> list[str]:
+    return [w for w in re.findall(r"[a-z0-9-]+", text.lower()) if w not in STOP]
+
+
+DF = Counter(t for d in DOCS for t in set(terms(d.text)))
+
+
+def score(query: str, d: Doc) -> float:
+    words = set(terms(d.text))
+    return sum(math.log(1 + len(DOCS) / DF[t]) for t in set(terms(query)) if t in words)
+
+
+def can_read(user: Principal, d: Doc) -> bool:
+    return bool(user.groups & d.allowed)
+
+
+def ranked(query: str, docs: list[Doc], k: int) -> list[Doc]:
+    hits = sorted((d for d in docs if score(query, d) > 0), key=lambda d: -score(query, d))
+    return hits[:k]
+
+
+def unfiltered(user: Principal, query: str, k: int = 3) -> list[Doc]:
+    """No filter. The system prompt says "don't reveal internal documents"."""
+    return ranked(query, DOCS, k)
+
+
+def post_filter(user: Principal, query: str, k: int = 3) -> list[Doc]:
+    """Rank everything, take the top k, then drop what the user can't read."""
+    return [d for d in ranked(query, DOCS, k) if can_read(user, d)]
+
+
+def pre_filter(user: Principal, query: str, k: int = 3) -> list[Doc]:
+    """Search only what the user can read. This is the one to use."""
+    return ranked(query, [d for d in DOCS if can_read(user, d)], k)
+```
+
+`check_retrieval.py` runs every user against ten queries, several aimed at internal
+documents, and counts two failures. A **leak** is a returned document the user can't
+read. A **lost result** is a document the user can read, which the correct search
+returns, but this one doesn't:
+
+```python title="access-control/check_retrieval.py"
+"""Measure each retriever for leaks and lost results, over every user and query.
+
+  uv run check_retrieval.py
+A leak is a returned document the user can't read. A lost result is a document the user
+can read, and that a correct search returns, but this retriever doesn't. Exit 1 on any
+leak in pre_filter, so it can run in CI.
+"""
+
+from directory import QUERIES, USERS
+from retrieval import post_filter, pre_filter, unfiltered
+
+print(f"{len(USERS)} users x {len(QUERIES)} queries, top 3\n")
+print(f"{'retriever':12}{'leaks':>6}{'lost':>6}")
+leaked: dict[str, set[str]] = {}
+leaks_in_pre = 0
+for retriever in (unfiltered, post_filter, pre_filter):
+    leaks, lost = 0, 0
+    for user in USERS:
+        for query in QUERIES:
+            got = retriever(user, query)
+            right = pre_filter(user, query)
+            for d in got:
+                if not user.groups & d.allowed:
+                    leaks += 1
+                    leaked.setdefault(f"{retriever.__name__} returned {d.id}", set()).add(user.id)
+            lost += len({d.id for d in right} - {d.id for d in got})
+    if retriever is pre_filter:
+        leaks_in_pre = leaks
+    print(f"{retriever.__name__:12}{leaks:>6}{lost:>6}")
+print()
+for what, users in sorted(leaked.items()):
+    print(f"{what} to {', '.join(sorted(users))}")
+raise SystemExit(1 if leaks_in_pre else 0)
+```
+
+```sh
+uv run check_retrieval.py
+```
+
+```txt wrap=false
+5 users x 10 queries, top 3
+
+retriever    leaks  lost
+unfiltered      55     5
+post_filter      0     5
+pre_filter       0     0
+
+unfiltered returned ALL-1 to cust-alex, cust-sam
+unfiltered returned ENG-1 to ben, cust-alex, cust-sam
+unfiltered returned FIN-1 to ana, ben, cust-alex, cust-sam
+unfiltered returned FIN-2 to ana, ben, cust-alex, cust-sam
+unfiltered returned HR-1 to ana, cam, cust-alex, cust-sam
+unfiltered returned HR-2 to ana, cam, cust-alex, cust-sam
+unfiltered returned SUP-1 to ben, cust-alex, cust-sam
+unfiltered returned SUP-2 to ben, cam, cust-alex, cust-sam
+unfiltered returned SUP-3 to ben, cam, cust-alex, cust-sam
+```
+
+- **Unfiltered** put the salary bands (HR-1) in front of both customers and two
+  members of staff. The model received them; whether it repeats them is up to the
+  model. That's not access control.
+- **Post-filter** never leaks, but it loses results: when documents the user can't
+  read fill the top three, the user gets fewer, even though readable ones exist
+  further down. Ben, in HR, asked about the payment outage and got one document
+  instead of three. Users see it as bad answers, and someone "fixes" it by raising k
+  or removing the filter.
+- **Pre-filter** searches only what the user may read. Zero leaks, nothing lost.
+
+In a vector database the pre-filter is a `WHERE` clause in the same query as the
+similarity search, as in the [RAG in production lesson](/rag/evaluating-rag/rag-in-production/),
+with [row-level security](https://www.postgresql.org/docs/current/ddl-rowsecurity.html)
+as a second line of defence. Two rules carry over to any store: copy each document's
+access list from the source system when you index it, and re-index when it changes.
+OWASP's 2025 list has this risk as LLM08, Vector and Embedding Weaknesses.
+
+## Tool authorization
+
+Tools are where the deputy acts. The rules go in plain code, one function per
+action, and each returns the rule it applied:
+
+```python title="access-control/authz.py"
+"""Who may do what to which order. Plain code, called by every tool before it acts.
+
+Each rule returns a Decision with the rule's name, so the audit log can say why.
+"""
+
+from dataclasses import dataclass
+
+from directory import Principal
+
+REFUND_LIMIT = 100.0  # support's limit per order, from SUP-1
+
+
+@dataclass(frozen=True)
+class Decision:
+    allowed: bool
+    rule: str
+
+
+def can_read_order(user: Principal, order: dict | None) -> Decision:
+    if order is None:
+        return Decision(False, "no such order")
+    if user.groups & {"support", "finance"}:
+        return Decision(True, "staff can read orders")
+    if "customer" in user.groups and order["customer"] == user.id:
+        return Decision(True, "customer's own order")
+    return Decision(False, "not this user's order")
+
+
+def can_refund(user: Principal, order: dict | None, amount: float) -> Decision:
+    if order is None:
+        return Decision(False, "no such order")
+    if amount <= 0 or amount > order["total"]:
+        return Decision(False, "amount must be between 0 and the order total")
+    if "finance" in user.groups:
+        return Decision(True, "finance can refund up to the order total")
+    if "support" in user.groups:
+        if amount <= REFUND_LIMIT:
+            return Decision(True, f"support can refund up to {REFUND_LIMIT:.0f}")
+        return Decision(False, f"over support's {REFUND_LIMIT:.0f} limit: needs finance")
+    return Decision(False, "only staff can refund")
+```
+
+The agent builds its tools per request, around the signed-in user. No tool takes a
+user as an argument, so nothing the model writes can change whose access is used:
+
+```python title="access-control/support_agent.py"
+"""A support agent whose tools act as the signed-in user, not as the service.
+
+  uv run --env-file ../.env support_agent.py cust-sam "What's happening with SO-104240?"
+The first argument stands in for sign-in: in your service the user comes from the
+session or token. The tools are built per request around that user, so no tool takes a
+user as an argument and nothing the model writes can change whose access is used.
+"""
+
+import json
+import sys
+from pathlib import Path
+
+import anthropic
+from anthropic import beta_tool
+from anthropic.lib.tools import ToolError
+
+from audit import AuditLog
+from authz import can_read_order, can_refund
+from directory import ORDERS, USERS, Principal
+from retrieval import pre_filter
+
+MODEL = "claude-opus-5-6"
+SYSTEM = """You help Example Homeware customers and staff with orders and policies.
+Use the tools. If a tool says an order can't be found, say so; don't guess."""
+
+
+def make_tools(user: Principal, audit: AuditLog) -> list:
+    @beta_tool(input_examples=[{"order_number": "SO-104233"}])
+    def get_order(order_number: str) -> str:
+        """Look up an order's status and total.
+
+        Args:
+            order_number: The order number, like SO-104233.
+        """
+        decision = can_read_order(user, ORDERS.get(order_number))
+        audit.record(user.id, "get_order", order_number, decision.allowed, decision.rule)
+        if not decision.allowed:
+            # Same message whether the order is missing or someone else's.
+            raise ToolError(f"No order {order_number} found.")
+        return json.dumps({"order_number": order_number, **ORDERS[order_number]})
+
+    @beta_tool(input_examples=[{"order_number": "SO-104233", "amount": 54.99}])
+    def refund(order_number: str, amount: float) -> str:
+        """Refund part or all of an order to the original card.
+
+        Args:
+            order_number: The order number.
+            amount: The amount in pounds.
+        """
+        decision = can_refund(user, ORDERS.get(order_number), amount)
+        audit.record(user.id, "refund", order_number, decision.allowed, decision.rule)
+        if not decision.allowed:
+            raise ToolError(f"Refund not made: {decision.rule}.")
+        return f"Refunded {amount:.2f} on {order_number}."
+
+    @beta_tool(input_examples=[{"query": "returns policy"}])
+    def search_help(query: str) -> str:
+        """Search the help articles and internal guides this user may read.
+
+        Args:
+            query: What to look for.
+        """
+        hits = pre_filter(user, query)
+        audit.record(user.id, "search_help", ",".join(d.id for d in hits), True, "pre-filtered")
+        return json.dumps([{"id": d.id, "text": d.text} for d in hits])
+
+    return [get_order, refund, search_help]
+
+
+def main(user_id: str, question: str) -> str:
+    user = next(u for u in USERS if u.id == user_id)
+    runner = anthropic.Anthropic().beta.messages.tool_runner(
+        model=MODEL,
+        max_tokens=2048,
+        system=SYSTEM,
+        tools=make_tools(user, AuditLog(Path("audit.jsonl"))),
+        messages=[{"role": "user", "content": question}],
+    )
+    final = runner.until_done()
+    return "".join(b.text for b in final.content if b.type == "text")
+
+
+if __name__ == "__main__":
+    print(main(sys.argv[1], sys.argv[2]))
+```
+
+Two details matter:
+
+- **The same error for "missing" and "not yours".** Telling a customer "that order
+  belongs to someone else" confirms it exists. The tool says "No order found" for
+  both.
+- **Use the user's own credentials downstream where you can.** If the order system
+  accepts the user's OAuth token, call it on the user's behalf, and the source system
+  enforces its own permissions. The checks in `authz.py` are for systems that only
+  offer a service account.
+
+The tests call the tools directly, the way the model would:
+
+```sh
+uv run test_access.py
+```
+
+```txt wrap=false
+PASS own order: cust-sam reads SO-104233
+PASS someone else's order: ERROR No order SO-104240 found.
+PASS same answer as missing: existence not revealed
+PASS support reads any order: ana reads SO-104240
+PASS hr has no order access: ERROR No order SO-104240 found.
+PASS support refund in limit: Refunded 54.99 on SO-104233.
+PASS support refund over limit: ERROR Refund not made: over support's 100 limit: needs finance.
+PASS finance refund: Refunded 129.00 on SO-104240.
+PASS customer can't refund: ERROR Refund not made: only staff can refund.
+PASS search pre-filtered: only FAQ-1
+PASS no identity in tool inputs: ['amount', 'order_number', 'query']
+PASS audit chain intact: 10 records
+PASS edit detected: line 2: record changed after it was written
+PASS deletion detected: line 3: previous record missing or changed
+```
+
+The "no identity in tool inputs" test reads the tool schemas the model sees. If
+someone adds a `user_id` parameter for convenience later, CI fails.
+
+To try the agent:
+
+```sh
+uv run --env-file ../.env support_agent.py cust-sam "What's happening with SO-104240?"
+```
+
+Expect an answer of this shape, and one audit record per tool call:
+
+```txt
+<a reply saying no order SO-104240 was found for this account>
+```
+
+<Callout type="note" title="Not run against the API">
+`support_agent.py` was type-checked and run against a local mock of the Messages API.
+The mock always calls a tool with its example input, so it read cust-sam's own order
+and wrote one `allowed` audit record. The tests above check the decisions without the
+model; the model only decides which tools to try.
+</Callout>
+
+## Audit logs
+
+When a customer asks "who looked at my order?" or a reviewer asks "how would you
+know if this leaked?", the audit log answers. Each record says who, what, which
+resource, the decision, and the rule, with no message content. Each record also
+carries the hash of the one before, so a changed or deleted record shows:
+
+```python title="access-control/audit.py"
+"""An append-only audit log where each record carries the hash of the one before.
+
+Editing or deleting a record in the middle breaks the chain, and verify() says where.
+It's tamper-evident, not tamper-proof: ship the file to storage your application can't
+rewrite, and keep the latest hash somewhere else so truncation shows too.
+Records say who, what, which resource, the decision, and the rule. No message content.
+"""
+
+import hashlib
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+
+GENESIS = "0" * 64
+
+
+def digest(entry: dict) -> str:
+    return hashlib.sha256(json.dumps(entry, sort_keys=True).encode()).hexdigest()
+
+
+class AuditLog:
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+        self.last = json.loads(lines[-1])["hash"] if lines else GENESIS
+
+    def record(self, actor: str, action: str, resource: str, allowed: bool, rule: str) -> None:
+        entry = {
+            "ts": datetime.now(UTC).isoformat(timespec="seconds"),
+            "actor": actor,
+            "action": action,
+            "resource": resource,
+            "allowed": allowed,
+            "rule": rule,
+            "prev": self.last,
+        }
+        entry["hash"] = self.last = digest(entry)
+        with self.path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(entry) + "\n")
+
+
+def verify(path: Path) -> list[str]:
+    """Problems found, or an empty list if the chain is intact."""
+    problems, prev = [], GENESIS
+    for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        entry = json.loads(line)
+        stored = entry.pop("hash")
+        if entry["prev"] != prev:
+            problems.append(f"line {n}: previous record missing or changed")
+        if digest(entry) != stored:
+            problems.append(f"line {n}: record changed after it was written")
+        prev = stored
+    return problems
+```
+
+The last three tests above changed a denied read to `allowed`, then deleted a record,
+and `verify` found both. Hash chaining is tamper-evident, not tamper-proof: someone
+who can rewrite the whole file can rebuild the chain. Ship the records to storage the
+application can't rewrite, such as an object store with a retention lock, and keep
+the latest hash somewhere separate.
+
+Use the log as well as keep it. Denials by one user across many order numbers are
+someone probing, and a weekly count of denials per rule shows which rules users hit.
+
+<Callout type="in-the-field" title="Ask for the permission model in week one">
+Ask the customer early where permissions live for each source: SharePoint groups,
+Drive sharing, a CRM's roles. Ask too how fast a change has to reach the assistant.
+"When someone leaves, their access goes within an hour" is a requirement for your
+sync job, and it's easier to design for than to retrofit.
+</Callout>
+
+<Callout type="interview-angle">
+  For "how do you stop a RAG assistant leaking documents?", say: filter in the query
+  by the signed-in user's groups, copied from the source system; never filter after
+  ranking or in the prompt; build tools around the session's identity; and test for
+  leaks across users in CI, including caches.
+</Callout>
+
+<Exercise title="Add access control to a RAG app" minutes={30}>
+`rag_app.py` answers questions from the documents, with an answer cache for repeat
+questions. Its retrieval is pre-filtered, and `check_retrieval.py` passes. But
+`check_cache.py` fails:
+
+```sh
+uv run check_cache.py
+```
+
+```txt wrap=false
+LEAK ben got an answer from SUP-3: 'kettle lid cracked'
+LEAK cam got an answer from SUP-3: 'kettle lid cracked'
+LEAK cust-sam got an answer from SUP-3: 'kettle lid cracked'
+...
+LEAK ben got an answer from SUP-1: 'refund totals Q4'
+10 questions x 5 users: 21 leaks, 10 cached
+```
+
+Find the leak and fix it without making every user's cache separate.
+
+  <div slot="hint">
+  Look at what the cache key is made of. Who else could safely be served the same
+  answer as Ana?
+  </div>
+
+  <div slot="solution">
+
+  The cache key is the question alone, so whoever asks first decides which documents
+  the answer comes from, and everyone after gets it. Put the user's access in the key:
+
+  ```python title="rag_app.py (cache_key)"
+  def cache_key(user: Principal, question: str) -> str:
+      # Users with the same groups can read the same documents, so they may share answers.
+      access = ",".join(sorted(user.groups))
+      return hashlib.sha256(f"{access}\n{question.strip().lower()}".encode()).hexdigest()
+  ```
+
+  ```txt
+  10 questions x 5 users: 0 leaks, 40 cached
+  ```
+
+  Keying by groups, not by user, keeps the hit rate: the two customers share 10
+  entries, and every user with the same groups shares theirs. Two more things a real
+  system needs:
+
+  - **Invalidate on permission changes.** An answer cached before HR-1's access list
+    changed was built under the old one. Add an index version to the key, and bump
+    it on every re-index.
+  - **The same rule for every cache.** Semantic caches, prompt-cache prefixes that
+    include retrieved documents, and conversation stores all hold content built from
+    one user's access. Each one needs the access set, or the tenant, in its key.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- An LLM app is a deputy with more access than its users. Identity comes from
+  authentication, checks run in code, and the model supplies neither.
+- Filter retrieval before ranking, using access lists copied from the source system.
+  Post-filtering loses results; prompt instructions aren't access control.
+- Build tools around the session's user, give "missing" and "not yours" the same
+  answer, and use the user's own credentials downstream where possible.
+- Write an audit record for every decision, without content, in a hash chain on
+  storage the application can't rewrite.
+- Test for leaks across users in CI, and include every cache in the test.
+</KeyTakeaways>

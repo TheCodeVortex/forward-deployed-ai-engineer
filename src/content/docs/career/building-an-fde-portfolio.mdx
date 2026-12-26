@@ -1,0 +1,318 @@
+---
+title: "Building an FDE portfolio"
+description: "Choose, build, and write up portfolio projects that show both engineering and customer skills. What reviewers check first, how to pick two or three projects, a project page structure, and a checker for it."
+type: lesson
+status: complete
+level: beginner
+estimatedTime: 40
+prerequisites:
+  - capstones/overview-and-rubric
+objectives:
+  - "Choose projects that show FDE skills"
+  - "Write project pages hiring managers read"
+  - "Present your portfolio in interviews"
+tags: [career, portfolio]
+lastUpdated: 2026-12-26
+sidebar:
+  order: 1
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz } from '~/components/mdx';
+
+A portfolio is the evidence behind your resume. For FDE roles it has to show two
+things at once: that you can build a working AI system, and that you can work out
+what a customer needs and prove you delivered it. Most portfolios show only the
+first. This lesson is about showing both, in a form a busy reviewer will actually
+read.
+
+The scripts for the whole Career track are in
+[fde-career.zip](/downloads/fde-career.zip). Everything but the role-play script
+needs only the standard library.
+
+## What hiring managers look for
+
+A reviewer opens your project page with a few questions and little time. In
+roughly the order they ask them:
+
+1. **What problem, for whom?** A named user and a goal, not a technology.
+2. **Does it work?** A demo, or commands that run.
+3. **How do you know?** An eval, with numbers and their uncertainty.
+4. **What did you decide?** The choices that mattered, and why.
+5. **Can you explain it?** Is the page clear to someone who wasn't there?
+
+The third question is where most portfolios lose. "It works well" is a claim;
+"89% of answers pass on 60 questions, 78% to 95%" is evidence. The fourth shows
+judgement, which is most of the job.
+
+## Choosing projects
+
+Two or three strong projects beat ten small ones. Choose them to cover the role:
+
+- **One retrieval or document project**, the most common customer request. The
+  [RAG knowledge assistant](/capstones/rag-knowledge-assistant/) capstone fits.
+- **One agent or integration project**, showing tools, permissions and approvals,
+  such as the [MCP integration agent](/capstones/mcp-integration-agent/).
+- **One project that shows the customer side**: discovery, scope, a pilot, a
+  handoff. The [end-to-end customer pilot](/capstones/end-to-end-customer-pilot/)
+  is built for this.
+
+Real users beat any capstone. If you've built something people used at work, even
+small, write it up, keeping only what you're allowed to share. Never publish a
+customer's or employer's data or code without written permission; a fictional
+company with the same shape of problem is fine.
+
+## Writing project pages
+
+Use the same structure for every project, so a reviewer learns it once:
+
+- A **summary under the title**: what it does, for whom, and the headline number,
+  in under 60 words.
+- **The problem**, with a goal as a number.
+- **What I built**, in a paragraph and one diagram.
+- **How I measured it**: the eval set and the graders.
+- **Results**, with intervals, including what didn't work.
+- **Decisions**: at least three, each with what you measured.
+- **Run it**: the commands, in a code block.
+
+`check_project_page.py` checks a page for exactly these, and for length: keep it to about
+two screens, because a reviewer comparing many candidates won't scroll far.
+
+```python title="building-an-fde-portfolio/check_project_page.py"
+"""Check a portfolio project page (a README.md) for what reviewers look for first.
+
+  uv run check_project_page.py sample_project.md
+Exits 1 if anything is missing. It checks structure and evidence, not writing quality.
+"""
+
+import re
+import sys
+
+SECTIONS = ["The problem", "What I built", "How I measured it", "Results", "Decisions", "Run it"]
+MAX_WORDS = 900  # about two screens: longer pages go unread
+INTERVAL = re.compile(r"\d+(?:\.\d+)?%\s*(?:to|–|-)\s*\d+(?:\.\d+)?%")
+DIDNT_WORK = re.compile(r"didn't|did not|worse|failed|miss", re.IGNORECASE)
+SECRET = re.compile(r"sk-ant-\w+|ANTHROPIC_API_KEY\s*=\s*\S+")
+
+
+def main(path: str) -> int:
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    parts = re.split(r"^## +(.+?)\s*$", text, flags=re.MULTILINE)
+    intro = re.sub(r"^# .*$", "", parts[0], flags=re.MULTILINE).strip()
+    body = {parts[i].strip(): parts[i + 1].strip() for i in range(1, len(parts) - 1, 2)}
+    words = len(re.sub(r"```.*?```", "", text, flags=re.DOTALL).split())
+
+    checks = [
+        (
+            f"a summary under the title ({len(intro.split())} words, at most 60)",
+            0 < len(intro.split()) <= 60,
+        )
+    ]
+    checks += [(f"section '{s}'", bool(body.get(s))) for s in SECTIONS]
+    problem, results = body.get("The problem", ""), body.get("Results", "")
+    decisions = [line for line in body.get("Decisions", "").splitlines() if line.startswith("- ")]
+    checks += [
+        ("the problem has a goal with a number", bool(re.search(r"\d", problem))),
+        ("results have an interval, such as 81% to 92%", bool(INTERVAL.search(results))),
+        ("results say what didn't work", bool(DIDNT_WORK.search(results))),
+        ("decisions: at least three", len(decisions) >= 3),
+        ("run it has commands in a code block", "```" in body.get("Run it", "")),
+        (f"{words} words, at most {MAX_WORDS}", words <= MAX_WORDS),
+        ("no API keys", not SECRET.search(text)),
+    ]  # fmt: skip
+    for label, ok in checks:
+        print(f"{'pass' if ok else 'FAIL'}  {label}")
+    failed = sum(not ok for _, ok in checks)
+    print("\nready to share" if not failed else f"\n{failed} to fix")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1]))
+```
+
+Here is a typical first draft:
+
+```md title="sample_project.md"
+# Docs assistant
+
+A RAG chatbot I built with Claude, pgvector and FastAPI. It uses hybrid search and
+reranking, and it's really accurate. I learned a lot building it and I'm happy with
+how it turned out, especially the retrieval part, which took a few weekends to get
+right after trying several approaches.
+
+## The problem
+
+People can't find things in documentation.
+
+## What I built
+
+A FastAPI service that indexes the Python documentation into Postgres with pgvector,
+retrieves passages with hybrid search and a reranker, and answers with citations.
+
+## Results
+
+It answers most questions correctly and the citations are good.
+
+## Decisions
+
+- Hybrid search instead of vector search alone.
+
+## Run it
+
+Clone the repo, install the dependencies, set your API key and run the server.
+```
+
+```sh
+uv run check_project_page.py sample_project.md
+```
+
+```txt wrap=false
+pass  a summary under the title (50 words, at most 60)
+pass  section 'The problem'
+pass  section 'What I built'
+FAIL  section 'How I measured it'
+pass  section 'Results'
+pass  section 'Decisions'
+pass  section 'Run it'
+FAIL  the problem has a goal with a number
+FAIL  results have an interval, such as 81% to 92%
+FAIL  results say what didn't work
+FAIL  decisions: at least three
+FAIL  run it has commands in a code block
+pass  129 words, at most 900
+pass  no API keys
+
+6 to fix
+```
+
+The script can't judge the writing. "It's really accurate" passes as a sentence,
+but a reviewer reads it as "I didn't measure it". Every adjective about quality
+should become a number.
+
+## Using the portfolio in interviews
+
+Expect to be asked to walk through one project in depth. Prepare one for ten
+minutes and one for two:
+
+- **Two minutes**: the user, the problem, what you built, the headline number, and
+  the decision you're proudest of.
+- **Ten minutes**: add how you measured it, what didn't work, and what you'd do with
+  a real customer next.
+
+Have the page open and share it rather than slides. Interviewers will interrupt with
+"why not X?"; the decisions section is your answer, so know each one's numbers.
+
+<Callout type="in-the-field" title="The project page is a customer deliverable in disguise">
+The same page structure works for a pilot report: the problem, the goal, what you
+built, how you measured it, the results with their range, and the decisions. Writing
+three of them for your portfolio is practice for the job.
+</Callout>
+
+<Callout type="interview-angle">
+  For "walk me through your portfolio?", say: pick the project closest to the role,
+  give the two-minute version first, then ask which part they'd like to go deeper
+  on. Lead with the user and the number, not the stack.
+</Callout>
+
+<Exercise title="Write up one project" minutes={30}>
+Rewrite `sample_project.md` so the checker passes, or better, write up one of your
+own projects. Use real numbers only; for this sample, invent plausible ones and
+label them.
+
+  <div slot="hint">
+
+  Start with the summary: who it's for and the headline number. Then turn every
+  quality word ("accurate", "good") into a measurement, and add what didn't work.
+
+  </div>
+
+  <div slot="solution">
+
+  One rewrite. The numbers are made up for the example.
+
+  ```md title="improved_project.md"
+  # Docs assistant
+
+  Answers questions about the Python documentation for developers new to Python,
+  with a citation for every claim. 89% of answers pass on a 60-question eval, up from
+  72% with plain vector search.
+
+  ## The problem
+
+  Developers new to Python lose time searching the docs for things like "how do I
+  read a file line by line". Goal: at least 85% of answers correct and cited, and the
+  assistant declines when the docs don't say.
+
+  ## What I built
+
+  A FastAPI service that indexes the Python 3.15 documentation (plain-text download)
+  into Postgres with pgvector, retrieves passages with hybrid search and a reranker,
+  and answers with Claude, citing the passages it used. One diagram: `docs/arch.png`.
+
+  ## How I measured it
+
+  60 questions written before tuning: 30 factual, 15 how-to, 9 multi-part and 6 the
+  docs can't answer. Retrieval: hit@5 and citation precision. Answers: a model judge
+  that agreed with my own grades on 26 of 30.
+
+  ## Results
+
+  - hit@5: 64% with vector search, 91% with hybrid search and reranking.
+  - Answers passed: 48 of 54, 89% (95% interval 78% to 95%).
+  - What didn't work: contextual chunks added cost and no measurable gain, so I removed
+    them. Multi-part questions are still the weakest, at 6 of 9.
+
+  ## Decisions
+
+  - Hybrid search: function names and error messages are exact terms, and keyword
+    search finds them; hit@5 rose 19 points.
+  - A reranker on the top 30: 8 more points of hit@5 for 120 ms per question.
+  - No contextual chunks: no gain on this set, at about twice the indexing cost.
+
+  ## Run it
+
+  ```sh
+  cp .env.example .env   # then run `ant auth login`, or set ANTHROPIC_API_KEY in .env
+  docker compose up -d
+  uv run --env-file .env index.py
+  uv run --env-file .env evaluate.py
+  ```
+
+  Demo (4 minutes): `docs/demo.mp4`.
+  ```
+
+  ```txt wrap=false
+  pass  a summary under the title (32 words, at most 60)
+  pass  section 'The problem'
+  pass  section 'What I built'
+  pass  section 'How I measured it'
+  pass  section 'Results'
+  pass  section 'Decisions'
+  pass  section 'Run it'
+  pass  the problem has a goal with a number
+  pass  results have an interval, such as 81% to 92%
+  pass  results say what didn't work
+  pass  decisions: at least three
+  pass  run it has commands in a code block
+  pass  270 words, at most 900
+  pass  no API keys
+
+  ready to share
+  ```
+
+  The biggest change isn't the sections; it's that every claim now has a number a
+  reviewer can check, including the one that didn't help.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Show both halves of the role: a working system, and a measured result for a user.
+- Two or three strong projects: retrieval, agents, and the customer side.
+- Use one page structure for every project, with a summary under 60 words.
+- Turn every quality word into a number, with its interval, and say what didn't work.
+- Prepare a two-minute and a ten-minute version of one project.
+</KeyTakeaways>

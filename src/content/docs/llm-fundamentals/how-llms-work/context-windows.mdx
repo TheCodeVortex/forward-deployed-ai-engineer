@@ -1,0 +1,257 @@
+---
+title: Context windows
+description: What fits in a context window, what happens near the limit, and how to choose between long context, retrieval, and summarizing.
+type: lesson
+status: complete
+level: beginner
+estimatedTime: 35
+prerequisites:
+  - llm-fundamentals/how-llms-work/tokens-and-tokenization
+objectives:
+  - Explain what counts toward the context window
+  - Plan prompt, history, documents, and output within the limit
+  - Arrange long inputs so the model uses them well
+  - Choose between long context, retrieval, and summarizing
+tags: [llm-fundamentals, context-window, long-context, cost]
+lastUpdated: 2026-12-25
+lastVerified: 2026-12-25
+sources:
+  - label: Context windows
+    url: https://platform.claude.com/docs/en/build-with-claude/context-windows
+  - label: Token counting
+    url: https://platform.claude.com/docs/en/build-with-claude/token-counting
+  - label: Prompt caching
+    url: https://platform.claude.com/docs/en/build-with-claude/prompt-caching
+  - label: Models overview
+    url: https://platform.claude.com/docs/en/about-claude/models/overview
+sidebar:
+  order: 2
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz, Term } from '~/components/mdx';
+
+The <Term id="context-window" /> is everything the model can see in one request:
+your instructions, the conversation so far, any documents, and the answer it
+writes. The model has no other memory. If something isn't in the context window,
+for that request it doesn't exist.
+
+Current Claude models have large windows: Claude Fable 5.2, Opus 5.6 and 5.5,
+Sonnet 5.6 and 5.5, and Haiku 5.5 each take up to 1 million tokens of input and
+write up to 128,000 tokens of output per request. That's several long books. On most projects, the question isn't
+whether something fits, but whether it's worth sending.
+
+## What counts toward the window
+
+Every request is built from scratch. All of this is sent each time, and all of it
+counts:
+
+- The **system prompt**.
+- **Tool definitions**, which can be thousands of tokens for an agent with many
+  tools.
+- **Every message** in the conversation, including tool calls and tool results.
+- **Documents and images** you attach.
+- **The output**: thinking and the answer.
+
+Because the whole conversation is re-sent each turn, a chat's input grows with
+every exchange, and so do cost and latency. Turn 30 of a support conversation can
+cost ten times what turn 1 did.
+
+## Input and output limits
+
+Two limits apply to every request, and they fail differently:
+
+- **Too much input** is rejected before the model runs: a 400
+  `invalid_request_error` saying the prompt is too long. Check with token counting
+  before you send, instead of waiting for the error.
+- **Output** stops at the `max_tokens` you set, with `stop_reason: "max_tokens"`,
+  and the answer is cut off. If the model runs into the context window itself
+  while writing, the stop reason is `model_context_window_exceeded`. Check
+  `stop_reason` on every response, and stream long outputs.
+
+Check a request's size against the model's real limit, which the Models API
+reports, instead of hardcoding it:
+
+```python title="context_budget.py"
+"""Check how much of the context window a request will use, before sending it."""
+
+from pathlib import Path
+
+import anthropic
+from anthropic.types import MessageParam
+
+MODEL = "claude-opus-5-6"
+client = anthropic.Anthropic()
+
+SYSTEM = "You answer questions about the customer's contracts. Quote the clause you rely on."
+contract = Path("contract.txt").read_text(encoding="utf-8")
+messages: list[MessageParam] = [
+    {
+        "role": "user",
+        "content": f"<contract>\n{contract}\n</contract>\n\nWhat is the notice period?",
+    }
+]
+max_output = 8_000
+
+window = client.models.retrieve(MODEL).max_input_tokens or 0
+used = client.messages.count_tokens(model=MODEL, system=SYSTEM, messages=messages).input_tokens
+
+print(f"input: {used:,} tokens, reserved for output: {max_output:,}")
+print(f"window: {window:,} tokens, {100 * (used + max_output) / window:.1f}% used")
+```
+
+For conversations, keep the newest turns and drop the oldest ones once the
+history passes a budget you choose:
+
+```python title="trim_history.py"
+import anthropic
+from anthropic.types import MessageParam
+
+MODEL = "claude-opus-5-6"
+client = anthropic.Anthropic()
+
+
+def count(system: str, messages: list[MessageParam]) -> int:
+    return client.messages.count_tokens(model=MODEL, system=system, messages=messages).input_tokens
+
+
+def trim_history(system: str, messages: list[MessageParam], budget: int) -> list[MessageParam]:
+    """Drop the oldest exchanges until the request fits in `budget` input tokens.
+
+    Messages alternate user, assistant, user, ... and the last one is the new
+    user message. Dropping two at a time keeps that order valid.
+    """
+    trimmed = list(messages)
+    while len(trimmed) > 1 and count(system, trimmed) > budget:
+        trimmed = trimmed[2:]
+    return trimmed
+```
+
+This makes one token-count call per loop, which is fine for occasional trimming.
+For a long-running agent, the API can summarize old context for you with
+server-side **compaction** (a beta feature), which [Track 6](/agents/) covers.
+
+## Quality across long contexts
+
+A model that accepts a million tokens doesn't use every token equally well. As
+contexts grow, it gets harder for the model to find one detail among many, or to
+combine facts spread across far-apart passages, and irrelevant material can
+distract it. Long context works well, but not for free, and three habits make
+it work better:
+
+- **Put long documents first and the question last.** Anthropic's prompting
+  guidance recommends placing long inputs at the top of the prompt, with your
+  instructions and question after them.
+- **Wrap each document in tags with its metadata**, so the model can tell them
+  apart and cite them:
+
+  ```xml
+  <documents>
+    <document index="1">
+      <source>MSA-2026-Acme.pdf</source>
+      <document_content>...</document_content>
+    </document>
+  </documents>
+  ```
+
+- **Ask for quotes first.** For questions over long documents, asking the model to
+  extract the relevant passages before answering keeps the answer grounded in the
+  text.
+
+Cost and latency grow with input too. A request with 500,000 tokens of input costs
+$2 on Claude Opus 5.6 before the model writes a word, and takes noticeably longer
+to start answering. If the same documents are sent repeatedly,
+[prompt caching](/claude-api/optimizing/prompt-caching/) makes the repeated part
+much cheaper and faster.
+
+## Long context, retrieval, or summarizing
+
+Three ways to handle more text than you want to send:
+
+| Approach | How it works | Use it when | Weak spots |
+| -------- | ------------ | ----------- | ---------- |
+| **Long context** | Send the whole document or set of documents | The material fits comfortably, the questions need the whole picture (compare two contracts, find inconsistencies), and volume is low or the content can be cached | Cost and latency per request; diluted attention on very long inputs |
+| **Retrieval (<Term id="rag" />)** | Search a large collection and send only the relevant passages | The collection is far larger than the window, or questions only need a few passages | Answers are only as good as the search; questions that need everything at once |
+| **Summarizing** | Condense old conversation turns or documents, and send the summary | Long conversations, or background that matters only in outline | Details are lost, and you can't know in advance which ones will matter |
+
+Many systems combine them: retrieval picks the documents, long context reads
+them whole, and summarizing keeps the conversation history short. [Track 5](/rag/)
+covers retrieval in depth.
+
+<Callout type="in-the-field">
+  "Can't we just put everything in the prompt?" comes up in every engagement once
+  people hear about million-token windows. Answer with the customer's own numbers:
+  how big the corpus is, what one question would cost with all of it, and how long
+  it would take. It usually settles the design in one meeting.
+</Callout>
+
+<Exercise title="Budget the context for a document assistant" minutes={20}>
+  A customer wants an assistant that answers employee questions about their
+  policies. The facts:
+
+  - 400 policy documents, averaging 6,000 tokens each.
+  - A 1,500-token system prompt and 2,000 tokens of tool definitions.
+  - Conversations up to 20 turns, about 300 tokens per turn.
+  - Answers up to 1,500 tokens.
+  - About 2,000 questions a day, on Claude Opus 5.6 ($4 per million input tokens,
+    $20 per million output tokens).
+
+  Work out:
+
+  1. Whether the whole library fits in one request, and what a question would cost
+     if you sent all of it.
+  2. A budget for a retrieval design that sends the 10 most relevant 800-token
+     passages, and its cost per question and per month (30 days).
+  3. When you'd send a whole document instead.
+
+  <div slot="hint">
+    Add up every part of a request: system prompt, tools, documents or passages,
+    history, the new question, and the output. Price input and output separately.
+  </div>
+
+  <div slot="solution">
+
+  **1. Everything in context.** 400 × 6,000 = 2.4 million tokens, more than twice
+  the 1-million-token window, so it doesn't fit. Even half the library would be
+  1 million tokens, or $4.00 of input per question: $8,000 a day at 2,000
+  questions, before caching, and slow.
+
+  **2. Retrieval.** A request at the end of a long conversation:
+
+  | Part | Tokens |
+  | ---- | -----: |
+  | System prompt | 1,500 |
+  | Tool definitions | 2,000 |
+  | 10 retrieved passages × 800 | 8,000 |
+  | Conversation history, 20 turns × 300 | 6,000 |
+  | New question | 100 |
+  | **Input total** | **17,600** |
+  | Output (answer, plus thinking) | about 1,500 |
+
+  Input: 17,600 × $4 / 1M = $0.070. Output: 1,500 × $20 / 1M = $0.030. That's
+  about $0.10 per question at the longest, so at most $200 a day, or $6,000 a
+  month. Most questions come earlier in a conversation and cost less. Caching the
+  system prompt and tools, which never change, cuts the input cost further. Use
+  `trim_history` or summarizing to keep the history from growing past your budget.
+
+  **3. A whole document** makes sense when the question is about one document:
+  "summarize the travel policy", or "what changed between these two versions?"
+  At 6,000 tokens, one policy costs $0.024 of input, and the model sees the full
+  text instead of fragments. A good design routes between the two.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- The context window holds everything the model sees in one request: system
+  prompt, tools, every message, documents, and the output.
+- Conversations are re-sent in full each turn, so input, cost, and latency grow
+  with every exchange.
+- Too much input is rejected with a 400; output stops at `max_tokens`. Count
+  tokens before sending, and check `stop_reason` after.
+- Put long documents first and the question last, wrap documents in tags, and ask
+  for relevant quotes before the answer.
+- Choose long context for whole-picture questions on material that fits,
+  retrieval for large collections, and summarizing for long histories.
+</KeyTakeaways>

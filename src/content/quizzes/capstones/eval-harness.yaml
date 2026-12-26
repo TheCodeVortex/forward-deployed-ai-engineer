@@ -1,0 +1,33 @@
+questions:
+  - prompt: In this capstone, what are you mainly judged on?
+    options:
+      - How good the email assistant's replies are
+      - The harness, meaning the eval set, the graders, the judge's calibration and the gate in CI
+      - How many categories the assistant supports
+      - The cost of each run
+    answer: 1
+    explanation: The assistant is a stand-in. The harness is what shows you can tell whether a change made things better or worse.
+  - prompt: 80% of replies pass. A judge that says "pass" every time agrees with you 80% of the time. What does kappa add?
+    options:
+      - Nothing; agreement is enough
+      - It measures how fast the judge is
+      - It corrects for the agreement you'd get by chance, so that judge scores about 0
+      - It counts only the replies the judge failed
+    answer: 2
+    explanation: Cohen's kappa subtracts chance agreement. A judge that always says pass knows nothing, and kappa shows it.
+  - prompt: One damage claim breaks out of 60 cases. The pass rate stays above the floor and drops under 3 points. What can still block the change?
+    options:
+      - The critical-case rule, if that case is tagged critical
+      - McNemar's test
+      - The floor
+      - Nothing; one case is always noise
+    answer: 0
+    explanation: On small sets, a single important failure is invisible to any rate. Tagging critical cases is what catches it.
+  - prompt: The gate lets your fix merge, but one case that passed on main now fails. What should you do?
+    options:
+      - Merge; the gate passed
+      - Lower the floor
+      - Remove the case from the set
+      - Read the failing case, decide whether it's a real regression, and say so in the pull request
+    answer: 3
+    explanation: A gate decides what's allowed; it doesn't replace reading what changed.

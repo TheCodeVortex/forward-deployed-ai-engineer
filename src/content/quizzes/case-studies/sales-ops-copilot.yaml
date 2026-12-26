@@ -1,0 +1,33 @@
+questions:
+  - prompt: How could the copilot change the CRM?
+    options:
+      - Directly, through a write tool on the CRM server
+      - Only through a proposal tool, which creates a pending update a person approves
+      - By editing records at night in a batch
+      - It couldn't change the CRM at all
+    answer: 1
+    explanation: Read-only tools plus one write that only proposes means a wrong call costs a click to reject, not a corrupted forecast.
+  - prompt: The contacts field has a 97% approved-as-is rate over 600 proposals, with the low end of the interval at 95.1%. What happens to it?
+    options:
+      - It moves to applying without approval, because it clears the 95% bar and isn't a forecast field
+      - It is dropped
+      - It keeps approval forever
+      - It needs a larger model
+    answer: 0
+    explanation: Autonomy is earned per field from the interval, not the point estimate. Forecast fields keep approval whatever their numbers.
+  - prompt: Why measure the copilot's impact against a comparison group rather than before and after?
+    options:
+      - It's required by the CRM
+      - Before-and-after needs more data
+      - Comparison groups are always larger
+      - Over the same weeks, both groups face the same quarter's-end rush, so the difference is the copilot's effect
+    answer: 3
+    explanation: Seasonality makes before-and-after misleading in sales. Running both groups over the same weeks separates the copilot from the calendar.
+  - prompt: Support ticket text written by customers reaches the model. What limited the risk?
+    options:
+      - Tickets were translated first
+      - The model was told to ignore all instructions
+      - Ticket text was marked as untrusted customer content, and the agent could only read and propose, so nothing happened without approval
+      - Tickets were left out of the brief
+    answer: 2
+    explanation: Prompt injection is contained by what the agent can do. With read-only tools and approved proposals, a hostile instruction has no way to act.

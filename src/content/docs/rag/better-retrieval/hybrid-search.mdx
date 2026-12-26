@@ -1,0 +1,441 @@
+---
+title: Hybrid search
+description: Combine keyword and vector search so retrieval handles exact terms and meaning. Postgres full-text search, reciprocal rank fusion, and tuning without fooling yourself.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 50
+prerequisites:
+  - rag/retrieval-basics/vector-databases-with-pgvector
+objectives:
+  - Explain where vector search misses and keyword search helps
+  - Add keyword search with Postgres full-text search
+  - Combine keyword and vector results with reciprocal rank fusion
+  - Tune the combination on real queries, and check it on held-out ones
+tags: [rag, hybrid-search, postgres, full-text-search]
+lastUpdated: 2026-12-26
+lastVerified: 2026-12-26
+sources:
+  - label: Contextual Retrieval (Anthropic engineering blog)
+    url: https://www.anthropic.com/engineering/contextual-retrieval
+  - label: pgvector README, hybrid search
+    url: https://github.com/pgvector/pgvector#hybrid-search
+  - label: PostgreSQL full-text search
+    url: https://www.postgresql.org/docs/current/textsearch.html
+  - label: Reciprocal Rank Fusion (Cormack, Clarke, and Büttcher, SIGIR 2009)
+    url: https://dl.acm.org/doi/10.1145/1571941.1572114
+sidebar:
+  order: 1
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz, Term } from '~/components/mdx';
+
+Embeddings are good at meaning and bad at exact strings. Ask for "LD-2041", a
+replacement kettle lid, and vector search returns toasters, because to a small
+embedding model one product code looks much like another. Keyword search has the
+opposite profile: it finds "LD-2041" instantly, and finds nothing for "How long do I
+have to send something back?" when the document says "return".
+
+<Term id="hybrid-search" /> runs both and merges the results. In Anthropic's
+Contextual Retrieval study, adding BM25 keyword search to embeddings cut the share of
+queries whose answer wasn't retrieved from 3.7% to 2.9%, and hybrid search is a
+standard part of production RAG. This lesson adds it to the help centre and measures what it fixes
+and what it breaks.
+
+## Where vector search fails
+
+Run vector search on a part code:
+
+```sh
+uv run --env-file .env search.py "LD-2041"
+```
+
+```txt wrap=false
+0.521  toasters:0             TS-200 and TS-400 toasters > Which model do I have?
+0.514  recall-notice:0        Safety notice for some KT-300 kettles > Which kettles are affected
+0.513  toasters:4             TS-200 and TS-400 toasters > Guarantee
+0.512  spare-parts:1          Spare parts and accessories > Kettle parts
+0.500  contact:4              Contacting us > Complaints
+```
+
+The right chunk is fourth, and every score is within 0.02 of the others: the model
+has no idea which chunk contains the code. Vector search struggles with:
+
+- **Identifiers**: part numbers, order numbers, error codes, SKUs, ticket IDs.
+- **Rare names**: product names, people, internal project names the model never saw.
+- **Very short queries**, where there's little meaning to embed.
+
+On the track's 67 questions, vector search gets 88% of the paraphrased questions
+right at rank 1, and 67% of the exact-term ones.
+
+## Keyword search in Postgres
+
+Search engines rank keyword matches with BM25, which scores a document higher when
+it contains the query's words often (with diminishing returns), when those words are
+rare across the collection, and when the document is short. Elasticsearch and
+OpenSearch use it by default.
+
+Postgres has full-text search built in. It isn't BM25: its ranking functions count
+how often the words appear, without weighting rare words more. It's still useful,
+and needs nothing new. The `search_tsv` column in `store.py` already holds each
+chunk's words, stemmed so that "returns", "returned", and "returning" all match
+"return", with a GIN index:
+
+```python title="keyword_search.py"
+"""Find chunks that share words with the query, using Postgres full-text search.
+
+Usage: uv run --env-file .env keyword_search.py "E4 error"
+"""
+
+import sys
+
+import psycopg
+from psycopg.rows import class_row
+
+from search import Hit
+from store import connect
+
+
+def keyword_search(
+    conn: psycopg.Connection, query: str, k: int = 5, audiences: tuple[str, ...] = ("public",)
+) -> list[Hit]:
+    """Chunks containing any of the query's words, ranked by how often they appear."""
+    with conn.cursor(row_factory=class_row(Hit)) as cur:
+        cur.execute(
+            """
+            SELECT id, doc, title, headings, content, ts_rank(search_tsv, q) AS score
+            FROM chunks,
+                 -- plainto_tsquery requires every word; swap AND for OR to match any of them.
+                 to_tsquery('english',
+                            replace(plainto_tsquery('english', %(query)s)::text, ' & ', ' | ')) q
+            WHERE search_tsv @@ q AND audience = ANY(%(audiences)s)
+            ORDER BY score DESC
+            LIMIT %(k)s
+            """,
+            {"query": query, "audiences": list(audiences), "k": k},
+        )
+        return cur.fetchall()
+
+
+def main() -> None:
+    with connect() as conn:
+        for hit in keyword_search(conn, sys.argv[1]):
+            print(f"{hit.score:.3f}  {hit.id:<22} {' > '.join([hit.title, *hit.headings])}")
+
+
+if __name__ == "__main__":
+    main()
+```
+
+`plainto_tsquery` turns the query into words joined by AND, so every word must
+appear. For a search box that's too strict: "my kettle shows E4" would need a chunk
+containing "my" (a stop word, dropped) and "kettle", "show", and "e4". Swapping AND
+for OR matches any of them, and the ranking puts chunks with more matches first.
+
+```sh
+uv run --env-file .env keyword_search.py "LD-2041"
+```
+
+```txt wrap=false
+0.068  spare-parts:1          Spare parts and accessories > Kettle parts
+```
+
+One result, and it's the right one. Now a query a customer might really type:
+
+```sh
+uv run --env-file .env keyword_search.py "kt200 e4"
+```
+
+```txt wrap=false
+0.030  blenders:1             BL-700 blender > Error codes
+0.030  coffee-machines:1      CM-500 and CM-700 coffee machines > Error codes
+0.030  coffee-machines:2      CM-500 and CM-700 coffee machines > Descaling
+0.030  kettles:1              KT-200 and KT-300 kettles > Error codes
+0.030  kettles:2              KT-200 and KT-300 kettles > Descaling
+```
+
+Five chunks tied. The documents write "KT-200", which Postgres splits into the
+tokens `kt` and `-200`, and the query's `kt200` matches neither. Only `e4` matched,
+and it's in all five. You can see the tokens with
+`SELECT to_tsvector('english', 'KT-200 kettle')`. Tokenization decides what keyword
+search can find, so look at it whenever identifiers matter.
+
+## Fusing results
+
+Vector scores here run from about 0.4 to 0.8, and keyword scores from 0.01 to 0.1.
+Adding them would let one dominate. Reciprocal rank fusion (RRF) ignores the scores
+and uses only the ranks: each list gives a chunk `1 / (60 + rank)`, and the chunk's
+score is the sum over the lists it appears in. A chunk ranked well by both beats a
+chunk ranked first by one and missing from the other. The constant 60 comes from
+the original paper and stops the top few ranks from dominating.
+
+```python title="hybrid.py"
+"""Combine vector and keyword search with reciprocal rank fusion.
+
+Usage: uv run --env-file .env hybrid.py "kt200 e4"
+"""
+
+import sys
+from dataclasses import replace
+
+import psycopg
+
+from keyword_search import keyword_search
+from search import Hit, vector_search
+from store import connect
+
+CANDIDATES = 20  # how many results each retriever contributes before fusion
+RRF_K = 60  # the usual constant: it stops the top few ranks from dominating
+
+
+def rrf(rankings: list[list[Hit]], weights: list[float] | None = None) -> list[Hit]:
+    """Score each chunk by the sum of weight / (RRF_K + rank) over the lists it appears in."""
+    weights = weights or [1.0] * len(rankings)
+    scores: dict[str, float] = {}
+    hits: dict[str, Hit] = {}
+    for ranking, weight in zip(rankings, weights, strict=True):
+        for rank, hit in enumerate(ranking, start=1):
+            scores[hit.id] = scores.get(hit.id, 0.0) + weight / (RRF_K + rank)
+            hits.setdefault(hit.id, hit)
+    ordered = sorted(scores, key=lambda chunk_id: scores[chunk_id], reverse=True)
+    return [replace(hits[i], score=scores[i]) for i in ordered]
+
+
+def hybrid_search(
+    conn: psycopg.Connection,
+    query: str,
+    k: int = 5,
+    audiences: tuple[str, ...] = ("public",),
+    keyword_weight: float = 1.0,
+) -> list[Hit]:
+    vector = vector_search(conn, query, CANDIDATES, audiences)
+    keyword = keyword_search(conn, query, CANDIDATES, audiences)
+    return rrf([vector, keyword], [1.0, keyword_weight])[:k]
+
+
+def main() -> None:
+    with connect() as conn:
+        for hit in hybrid_search(conn, sys.argv[1]):
+            print(f"{hit.score:.4f}  {hit.id:<22} {' > '.join([hit.title, *hit.headings])}")
+
+
+if __name__ == "__main__":
+    main()
+```
+
+Each retriever contributes 20 candidates, so a chunk that one of them ranks 15th can
+still rise to the top.
+
+```sh
+uv run --env-file .env hybrid.py "LD-2041"
+```
+
+```txt wrap=false
+0.0320  spare-parts:1          Spare parts and accessories > Kettle parts
+0.0164  toasters:0             TS-200 and TS-400 toasters > Which model do I have?
+0.0161  recall-notice:0        Safety notice for some KT-300 kettles > Which kettles are affected
+0.0159  toasters:4             TS-200 and TS-400 toasters > Guarantee
+0.0154  contact:4              Contacting us > Complaints
+```
+
+The part's chunk was fourth by meaning and first by keyword, so it comes first. RRF
+is simple and hard to beat; the alternative, a model that reorders candidates, is
+the next lesson.
+
+## Measuring it
+
+`evaluate.py` runs every labeled question through one or more retrievers and reports
+recall at 1, 3, and 5, mean reciprocal rank (MRR), time per query, and R@1 for each
+kind of question. [Retrieval metrics](/rag/evaluating-rag/retrieval-metrics/)
+explains it in detail; it's in the download.
+
+```sh
+uv run --env-file .env evaluate.py search:vector_search keyword_search:keyword_search hybrid:hybrid_search
+```
+
+Measured on a laptop, against the Docker database:
+
+```txt wrap=false
+retriever                      R@1   R@3   R@5   MRR    ms   R@1 by kind:
+                                                             context  exact-term  paraphrase  short  staff
+search:vector_search           81%   96%   99%  0.88     8       88%         67%         88%    69%    67%
+  missed at 5: q05
+keyword_search:keyword_search   70%   82%   94%  0.78     1       50%         78%         71%    69%   100%
+  missed at 5: q01, q05, q55, q57
+hybrid:hybrid_search           87%   97%   99%  0.91     9      100%         78%         88%    85%    67%
+  missed at 5: q05
+```
+
+Hybrid search did best at rank 1, and kept vector search's 99% in the top five.
+Keyword search alone missed four questions entirely, all vocabulary mismatches:
+"send something back" (the document says "return"), "swap ... for a different
+colour", "toaster warranty" (the document says "guarantee"), and "giftcard" (the
+document says "gift card"). Some groups are tiny: "staff" is three questions, so 67%
+and 100% differ by one question.
+
+Averages hide what changed. `compare_pair.py` pairs the two retrievers question by
+question:
+
+```sh
+uv run --env-file .env compare_pair.py search:vector_search hybrid:hybrid_search
+```
+
+```txt
+better on 7, worse on 1: p = 0.07 (could be noise)
+  better: q21 'How long is the guarantee on cast iron pans?': rank 2 -> 1
+  better: q39 'A customer says their kettle caught fire. What d': rank 5 -> 3
+  better: q51 'kt200 e4': rank 3 -> 2
+  better: q53 'bl700 e1': rank 2 -> 1
+  better: q61 'LD-2041': rank 4 -> 1
+  better: q62 'How much is part WT-5010?': rank 2 -> 1
+  better: q67 'BS-3000': rank 2 -> 1
+  worse: q55 'toaster warranty': rank 1 -> 4
+```
+
+The wins are mostly codes, as expected. The one loss is instructive: for "toaster
+warranty", keyword search ranks every chunk that mentions toasters, plus a chunk
+about warranties for damaged items, above the toaster guarantee, and fusion pulls
+those up. Seven wins against one loss is suggestive, but on this many questions it
+isn't conclusive (the p-value is explained in
+[Retrieval metrics](/rag/evaluating-rag/retrieval-metrics/)).
+
+## Tuning with real queries
+
+`hybrid_search` takes a `keyword_weight`: 0 is vector search alone, 1 weighs both
+lists equally, and 2 favours keywords. It's tempting to try every weight and keep
+the best. Do that on all your questions and you've fitted the weight to them, with
+no idea how it does on the next question. Tune on one half and check on the other:
+
+```python title="tune_hybrid.py"
+"""Tune the keyword weight in hybrid search on half the questions, and check it on the other half.
+
+Usage: uv run --env-file .env tune_hybrid.py
+"""
+
+from functools import partial
+
+from evaluate import load_questions, mrr, recall_at, run
+from hybrid import hybrid_search
+from store import connect
+
+WEIGHTS = [0.0, 0.25, 0.5, 1.0, 2.0]  # 0 is vector search alone
+
+
+def main() -> None:
+    questions = load_questions()
+    # Tune on one half and report on the other, or the "best" weight just fits these questions.
+    # Split within each kind of question, so both halves have the same mix.
+    tune, test = [], []
+    for kind in sorted({q["kind"] for q in questions}):
+        group = [q for q in questions if q["kind"] == kind]
+        tune += group[0::2]
+        test += group[1::2]
+    with connect() as conn:
+        print(f"{'keyword weight':<16}{'tune R@1':>9}{'tune MRR':>9}")
+        scores = {}
+        for weight in WEIGHTS:
+            retriever = partial(hybrid_search, keyword_weight=weight)
+            results = run(conn, retriever, tune)
+            scores[weight] = mrr(results)
+            print(f"{weight:<16}{recall_at(results, 1):>9.0%}{scores[weight]:>9.2f}")
+
+        best = max(scores, key=lambda w: scores[w])
+        # Report the tuned weight on the held-out half, next to vector only and the default.
+        checks = {"vector only": 0.0, "default 1.0": 1.0, f"tuned {best}": best}
+        for label, weight in checks.items():
+            results = run(conn, partial(hybrid_search, keyword_weight=weight), test)
+            print(f"held-out, {label:<14} R@1 {recall_at(results, 1):.0%}  MRR {mrr(results):.2f}")
+
+
+if __name__ == "__main__":
+    main()
+```
+
+```sh
+uv run --env-file .env tune_hybrid.py
+```
+
+```txt wrap=false
+keyword weight   tune R@1 tune MRR
+0.0                   74%     0.84
+0.25                  83%     0.90
+0.5                   80%     0.88
+1.0                   83%     0.89
+2.0                   77%     0.85
+held-out, vector only    R@1 88%  MRR 0.92
+held-out, default 1.0    R@1 91%  MRR 0.94
+held-out, tuned 0.25     R@1 88%  MRR 0.92
+```
+
+On the tuning half, 0.25 won by a hair. On the held-out half, it was no better than
+vector search alone, while the untuned default of 1.0 was. The "best" weight was
+fitted to 33 questions. With a few dozen questions, keep defaults like RRF's equal
+weights and spend the effort on more labeled questions; tune when you have hundreds.
+
+<Callout type="in-the-field">
+  Collect the customer's identifiers early: part numbers, SKUs, error codes, policy
+  numbers, and how people actually type them ("kt200", "KT 200", "KT-200"). Then
+  check how the keyword index tokenizes them. Identifier queries are where support
+  agents lose trust in a search tool fastest, and where hybrid search earns its place.
+</Callout>
+
+<Callout type="interview-angle">
+  Asked why you'd add keyword search to a vector pipeline, say what each misses:
+  embeddings blur identifiers and rare names, keywords miss paraphrases. Explain RRF
+  in one sentence (sum of 1 / (k + rank) across lists, so score scales don't matter),
+  and say you'd measure it per question type and check any tuning on held-out
+  questions.
+</Callout>
+
+<Exercise title="Choose the keyword ranking function" minutes={20}>
+  `keyword_search.py` ranks with `ts_rank`, which counts how often the query's words
+  appear. Postgres has a second function, `ts_rank_cd` ("cover density"), which also
+  rewards query words that appear close together, and pgvector's README uses it in
+  its hybrid search example.
+
+  1. Change `ts_rank` to `ts_rank_cd` in `keyword_search.py`.
+  2. Measure keyword search and hybrid search with each function.
+  3. Explain the difference, and decide which to keep.
+
+  <div slot="hint">
+    Copy `keyword_search.py` to `keyword_search_cd.py` and `hybrid.py` to
+    `hybrid_cd.py` (importing the copy), so `evaluate.py` can compare all four in one
+    run. Then look at what kind of query the OR-joined tsquery produces.
+  </div>
+
+  <div slot="solution">
+
+  Measured, with `ts_rank_cd`:
+
+  ```txt wrap=false
+  retriever                      R@1   R@3   R@5   MRR    ms   R@1 by kind:
+                                                               context  exact-term  paraphrase  short  staff
+  keyword_search:keyword_search   48%   81%   94%  0.66     1       25%         22%         50%    69%    67%
+  hybrid:hybrid_search           85%   94%   99%  0.90    10       88%         67%         91%    85%    67%
+  ```
+
+  Keyword search alone fell from 70% to 48% at rank 1, and its exact-term score from
+  78% to 22%. Hybrid search fell from 87% to 85%. Cover density rewards chunks where
+  the query's words appear near one another, which suits an AND query, where every
+  word must appear. With the OR query here, most chunks match only one or two words,
+  and cover density barely separates them: many chunks tie on the same score. Keep
+  `ts_rank` for this query style. The wider lesson is that an example from a README
+  is a starting point, and the eval set decides.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Vector search blurs identifiers, rare names, and very short queries; keyword
+  search misses paraphrases. Hybrid search runs both.
+- Postgres full-text search is a capable keyword retriever with no new
+  infrastructure, though its ranking isn't BM25. Check how it tokenizes identifiers.
+- Reciprocal rank fusion combines lists by rank, not score, so the two retrievers'
+  score scales don't matter.
+- Here hybrid search raised R@1 from 81% to 87%, winning on codes and losing on one
+  vocabulary mismatch. Read the per-question changes, not just the average.
+- Tune weights on one half of the questions and check them on the other. With a few
+  dozen questions, defaults usually beat tuned values.
+</KeyTakeaways>

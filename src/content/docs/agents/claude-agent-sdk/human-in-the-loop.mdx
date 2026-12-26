@@ -1,0 +1,481 @@
+---
+title: Human-in-the-loop
+description: Decide in code which agent actions a person must approve, implement approvals with the Agent SDK's permission callback, and design them so people read before they click.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 45
+prerequisites:
+  - agents/claude-agent-sdk/guardrails-and-permissions
+  - agents/agent-fundamentals/tool-design
+objectives:
+  - Decide which actions need approval
+  - Implement approval steps
+  - Design approval UX people won't rubber-stamp
+tags: [agents, agent-sdk, human-in-the-loop, approvals]
+lastUpdated: 2026-12-26
+lastVerified: 2026-12-26
+sources:
+  - label: Permissions (Claude Code docs)
+    url: https://code.claude.com/docs/en/agent-sdk/permissions
+  - label: Custom tools (Claude Code docs)
+    url: https://code.claude.com/docs/en/agent-sdk/custom-tools
+  - label: Agent SDK Python reference (Claude Code docs)
+    url: https://code.claude.com/docs/en/agent-sdk/python
+  - label: Building effective agents (Anthropic engineering)
+    url: https://www.anthropic.com/engineering/building-effective-agents
+sidebar:
+  order: 4
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz, Term } from '~/components/mdx';
+
+Some actions shouldn't happen until a person says yes: money leaving the company,
+messages to customers that can't be recalled, changes to someone's account. A
+<Term id="human-in-the-loop">human-in-the-loop</Term> design puts that yes in the
+right place. Too few approvals and the agent can do real harm; too many and people
+approve without reading, which is worse, because everyone believes there's a check
+that isn't happening. This lesson builds a refund agent where code decides who
+approves what, and measures whether the approvals are real.
+
+## Where people must decide
+
+Ask for approval when an action is any of these:
+
+- **Irreversible**: refunds, payments, deletions, sent emails.
+- **High value or high risk**: above an amount, or on an account flagged for fraud.
+- **Unusual**: outside policy, or a pattern, such as a fourth refund on one account.
+- **Accountable**: a decision someone must be able to explain later, like a refused
+  claim.
+
+Make the rule code, not a sentence in the prompt. The model can be wrong or be talked
+round; a function gives the same answer every time and can be tested. Example
+Homeware's staff policy says support agents approve refunds up to £150 and team leads
+above that, and the team agreed that refunds of £20 or less need nobody:
+
+```python title="human-in-the-loop/policy.py"
+"""Who approves a refund. Plain code, so it's testable and the same for every conversation."""
+
+from typing import Literal
+
+Decision = Literal["auto", "agent", "team_lead"]
+
+AUTO_LIMIT = 20.00  # small refunds: approve and log, no person needed
+AGENT_LIMIT = 150.00  # support agents can approve up to here (the staff policy)
+
+
+def who_approves(amount_gbp: float, order_total_gbp: float, refunds_so_far: int) -> Decision:
+    if amount_gbp > order_total_gbp:
+        return "team_lead"  # more than was paid: always a person with authority
+    if refunds_so_far >= 3:
+        return "team_lead"  # a pattern worth a second look, whatever the amount
+    if amount_gbp <= AUTO_LIMIT:
+        return "auto"
+    if amount_gbp <= AGENT_LIMIT:
+        return "agent"
+    return "team_lead"
+```
+
+```python title="human-in-the-loop/test_policy.py"
+"""python test_policy.py"""
+
+from policy import who_approves
+
+CASES = [  # amount, order total, refunds so far, expected
+    (12.50, 40.00, 0, "auto"),
+    (20.00, 40.00, 0, "auto"),
+    (20.01, 40.00, 0, "agent"),
+    (150.00, 300.00, 1, "agent"),
+    (150.01, 300.00, 0, "team_lead"),
+    (45.00, 40.00, 0, "team_lead"),  # more than the order cost
+    (5.00, 40.00, 3, "team_lead"),  # fourth refund
+]
+failures = 0
+for amount, total, previous, expected in CASES:
+    got = who_approves(amount, total, previous)
+    failures += got != expected
+    print(
+        f"{'PASS' if got == expected else 'FAIL'} £{amount:.2f} of £{total:.2f}, "
+        f"{previous} before -> {got}"
+    )
+raise SystemExit(failures)
+```
+
+```sh
+cd human-in-the-loop
+uv run test_policy.py
+```
+
+It printed seven PASS lines, including the boundaries, and exited with code 0:
+
+```txt
+PASS £12.50 of £40.00, 0 before -> auto
+PASS £20.00 of £40.00, 0 before -> auto
+PASS £20.01 of £40.00, 0 before -> agent
+PASS £150.00 of £300.00, 1 before -> agent
+PASS £150.01 of £300.00, 0 before -> team_lead
+PASS £45.00 of £40.00, 0 before -> team_lead
+PASS £5.00 of £40.00, 3 before -> team_lead
+```
+
+## Approval patterns
+
+| Pattern | How it works | Use when |
+| --- | --- | --- |
+| Approve the action | The agent pauses before a tool call until a person decides | The person is there, such as a support agent handling the chat |
+| Queue it | The call is refused with a ticket, and someone decides later | The approver isn't there: a team lead, finance, legal |
+| Approve the plan | The agent proposes all its steps, and a person approves them once | Several related actions, like a bulk account change |
+| Review afterwards | Actions run, and a person reviews a sample | Low risk and high volume, where waiting costs more than an occasional mistake |
+| Hand over the case | The agent stops and passes everything it found to a person | It can't settle the case, or the customer asks for a person |
+
+## Implementing approvals
+
+The Agent SDK calls a `can_use_tool` function before any tool call that no rule has
+already allowed or denied. It returns `PermissionResultAllow`, optionally with changed
+inputs, or `PermissionResultDeny` with a message the model reads.
+
+```python title="human-in-the-loop/refund_agent.py"
+"""A refund agent where code, not the model, decides which refunds a person must approve.
+
+Usage: python refund_agent.py "customer message"
+"""
+
+import asyncio
+import json
+import sys
+import time
+import uuid
+from pathlib import Path
+from typing import Any, TypedDict
+
+from claude_agent_sdk import (
+    AssistantMessage,
+    ClaudeAgentOptions,
+    PermissionResultAllow,
+    PermissionResultDeny,
+    ResultMessage,
+    TextBlock,
+    ToolPermissionContext,
+    create_sdk_mcp_server,
+    query,
+    tool,
+)
+
+from policy import who_approves
+
+
+class Order(TypedDict):
+    total_gbp: float
+    status: str
+    refunds_so_far: int
+    items: dict[str, float]
+
+
+ORDERS: dict[str, Order] = {
+    "SO-104233": {
+        "total_gbp": 93.99,
+        "status": "delivered",
+        "refunds_so_far": 0,
+        "items": {"Toaster TS-4": 54.00, "Kettle KT-200": 39.99},
+    },
+}
+LOG = Path("approvals.jsonl")
+PENDING = Path("pending_approvals.jsonl")
+
+
+@tool("orders_get", "Get an order's items, total, status, and refund count.", {"order_number": str})
+async def orders_get(args: dict[str, Any]) -> dict[str, Any]:
+    order = ORDERS.get(args["order_number"])
+    if order is None:
+        return {"content": [{"type": "text", "text": "No such order."}], "is_error": True}
+    return {"content": [{"type": "text", "text": json.dumps(order)}]}
+
+
+@tool(
+    "refunds_issue",
+    "Refund an amount to the original payment method. Can't be undone. "
+    "Larger refunds need a person's approval; if one is refused, tell the customer why.",
+    {"order_number": str, "amount_gbp": float, "reason": str},
+)
+async def refunds_issue(args: dict[str, Any]) -> dict[str, Any]:
+    ORDERS[args["order_number"]]["refunds_so_far"] += 1  # your payment API goes here
+    return {"content": [{"type": "text", "text": f"Refunded £{args['amount_gbp']:.2f}."}]}
+
+
+def same_amount(typed: str, amount: float) -> bool:
+    """True if the reviewer typed the refund amount, like '54', '54.00' or '£54'."""
+    try:
+        return abs(float(typed.strip().lstrip("£")) - amount) < 0.005
+    except ValueError:
+        return False  # they typed a reason, not a number
+
+
+def log(entry: dict[str, Any]) -> None:
+    with LOG.open("a", encoding="utf-8") as f:
+        f.write(json.dumps({"time": time.time(), **entry}) + "\n")
+
+
+async def approve(
+    tool_name: str, tool_input: dict[str, Any], context: ToolPermissionContext
+) -> PermissionResultAllow | PermissionResultDeny:
+    """Called before every tool call. Anything not handled here is refused."""
+    if tool_name == "mcp__shop__orders_get":
+        return PermissionResultAllow()  # reading is safe: no approval
+    if tool_name != "mcp__shop__refunds_issue":
+        return PermissionResultDeny(message=f"{tool_name} isn't available to this agent.")
+    order = ORDERS.get(tool_input.get("order_number", ""))
+    if order is None:
+        return PermissionResultDeny(message="Unknown order number.")
+    amount = float(tool_input["amount_gbp"])
+    who = who_approves(amount, order["total_gbp"], order["refunds_so_far"])
+    entry = {"order": tool_input["order_number"], "amount": amount, "route": who}
+
+    if who == "auto":
+        log({**entry, "decision": "approved", "by": "policy"})
+        return PermissionResultAllow()
+    if who == "team_lead":
+        # Don't block the conversation on someone who isn't here: queue it and say so.
+        ticket = f"APR-{uuid.uuid4().hex[:6].upper()}"
+        with PENDING.open("a", encoding="utf-8") as f:
+            f.write(json.dumps({"ticket": ticket, **tool_input}) + "\n")
+        log({**entry, "decision": "queued", "ticket": ticket})
+        return PermissionResultDeny(
+            message=f"Needs a team lead's approval. Queued as {ticket}; "
+            "tell the customer they'll hear back within one working day."
+        )
+
+    # A support agent decides now. Show what they need to judge, not just "allow?".
+    print(
+        f"\nRefund £{amount:.2f} on {entry['order']} (order total £{order['total_gbp']:.2f}, "
+        f"{order['refunds_so_far']} refunds before). Reason given: {tool_input['reason']}"
+    )
+    started = time.monotonic()
+    typed = await asyncio.to_thread(input, "Type the amount to approve, or a reason to refuse: ")
+    seconds = round(time.monotonic() - started, 1)
+    if same_amount(typed, amount):
+        log({**entry, "decision": "approved", "by": "agent", "seconds": seconds})
+        return PermissionResultAllow()
+    log({**entry, "decision": "refused", "by": "agent", "seconds": seconds, "why": typed})
+    return PermissionResultDeny(message=f"The support agent refused: {typed}")
+
+
+async def main(customer_message: str) -> None:
+    options = ClaudeAgentOptions(
+        model="claude-opus-5-6",
+        system_prompt="You handle refund requests for Example Homeware. Check the order, "
+        "work out a fair refund under the returns policy, then issue it.",
+        tools=[],  # no built-in tools: only the shop's
+        mcp_servers={"shop": create_sdk_mcp_server("shop", tools=[orders_get, refunds_issue])},
+        can_use_tool=approve,  # nothing is pre-approved, so every call comes here first
+        setting_sources=[],
+        max_turns=12,
+    )
+    async for message in query(prompt=customer_message, options=options):
+        if isinstance(message, AssistantMessage):
+            for block in message.content:
+                if isinstance(block, TextBlock):
+                    print(block.text)
+        elif isinstance(message, ResultMessage):
+            print(f"[{message.subtype}, {message.num_turns} turns]")
+
+
+if __name__ == "__main__":
+    asyncio.run(main(sys.argv[1]))
+```
+
+How it fits together:
+
+- **The shop's tools are SDK tools.** `@tool` defines `orders_get` and `refunds_issue`
+  in Python, and `create_sdk_mcp_server` serves them in-process. The agent sees them as
+  `mcp__shop__orders_get` and `mcp__shop__refunds_issue`.
+- **Nothing is pre-approved.** `tools=[]` removes the built-in tools, and there's no
+  `allowed_tools`, so every call reaches `approve`. If you list a tool in
+  `allowed_tools`, it's approved before your callback runs, and the SDK warns you that
+  the callback is being skipped.
+- **The policy decides the route.** `approve` reads the order, calls `who_approves`,
+  and handles each route: auto-approve and log, queue for a team lead with a ticket
+  number, or ask the support agent now.
+- **Queued refunds don't block the chat.** The team lead isn't waiting at a terminal.
+  The call is denied with a message that tells the model what to say: "Queued as
+  APR-…; tell the customer they'll hear back within one working day."
+- **Everything is logged** to `approvals.jsonl`: the amount, the route, the decision,
+  who made it, and how long they took.
+
+```sh
+uv run --env-file ../.env refund_agent.py "My toaster on SO-104233 arrived with a cracked case."
+```
+
+Expect output of this shape:
+
+```txt
+Refund £54.00 on SO-104233 (order total £93.99, 0 refunds before). Reason given: damaged
+Type the amount to approve, or a reason to refuse: 54
+<a reply confirming the £54.00 refund to the original payment method>
+[success, <n> turns]
+```
+
+<Callout type="note" title="Tested with a scripted model">
+  `refund_agent.py` ran on claude-agent-sdk 0.2.205 and its CLI with the model's tool
+  calls scripted by a local mock. Each route worked: £12 was approved by policy, £54
+  asked the support agent (typing `54` approved it, typing a reason refused it), and
+  £200 was queued with an APR ticket and never paid. The reply text above is a
+  placeholder.
+</Callout>
+
+## Avoiding approval fatigue
+
+People approve what they're shown hundreds of times a day without reading it. Design
+against that:
+
+- **Ask only when it matters.** Refunds of £20 or less are approved by policy, so the
+  approvals people see are the ones worth their attention.
+- **Show what they need to judge**: the amount, the order total, previous refunds, and
+  the reason, not "Allow refunds_issue? (y/n)".
+- **Make the action match the decision.** Typing the amount takes a second more than
+  pressing `y`, and it can't be done without looking at the amount.
+- **Make refusing easy.** Any text that isn't the amount is a refusal with a reason,
+  which goes back to the model and into the log.
+
+Then measure whether it works. `approval_stats.py` summarizes the log by route:
+
+```python title="human-in-the-loop/approval_stats.py"
+"""Summarize the approvals log: are people really deciding, or rubber-stamping?
+
+Usage: python approval_stats.py approvals.jsonl
+"""
+
+import json
+import statistics
+import sys
+from collections import defaultdict
+
+FAST_SECONDS = 3  # faster than anyone can read the request
+
+rows = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8")]
+by_route: dict[str, list[dict]] = defaultdict(list)
+for row in rows:
+    by_route[row["route"]].append(row)
+
+print(f"{'route':10} {'requests':>8} {'approved':>9} {'median s':>9} {'under 3 s':>10}")
+for route, items in sorted(by_route.items()):
+    approved = sum(r["decision"] == "approved" for r in items)
+    timed = [r["seconds"] for r in items if "seconds" in r]
+    median = f"{statistics.median(timed):.0f}" if timed else "-"
+    fast = f"{sum(s < FAST_SECONDS for s in timed) / len(timed):.0%}" if timed else "-"
+    print(f"{route:10} {len(items):>8} {approved / len(items):>9.0%} {median:>9} {fast:>10}")
+```
+
+<Callout type="note" title="Sample data">
+  `approvals_sample.jsonl` is 60 rows of generated sample data, made with a fixed
+  seed to show what the report looks like. It isn't from real reviewers.
+</Callout>
+
+```sh
+uv run approval_stats.py approvals_sample.jsonl
+```
+
+It printed:
+
+```txt wrap=false
+route      requests  approved  median s  under 3 s
+agent            24       92%         2        75%
+auto             29      100%         -          -
+team_lead         7        0%         -          -
+```
+
+Read it as a warning. Support agents approved 92% of the refunds they were shown, with
+a median of 2 seconds, and 75% of decisions came in under 3 seconds, faster than anyone
+can read the request. Either the policy sends them too many easy cases, or they've
+stopped reading. The team lead row shows 0% approved because those refunds were
+queued, not decided here; their outcomes belong in the same report once the queue is
+worked.
+
+What to do with numbers like these: raise the auto limit if the approved cases are
+all small and routine, sample a few fast approvals and check them, and watch whether
+the rate changes. An approval rate near 100% with no refusals in a month means the
+approval step isn't doing anything.
+
+<Callout type="in-the-field">
+  Before launch, agree the approval rules with the person who'll be accountable for
+  them, usually the support or finance lead, and show them the first week's report.
+  They often move the thresholds once they see the volumes, and that's the point: the
+  thresholds are a business decision, and the report gives them the data to make it.
+</Callout>
+
+<Callout type="interview-angle">
+  Asked where to put a human in the loop, list the criteria: irreversible, high value,
+  unusual, accountable. Then say the rule lives in code, approvers see the context
+  they need, absent approvers get a queue, not a blocked conversation, and you measure
+  approval rate and time to decide to catch rubber-stamping.
+</Callout>
+
+<Exercise title="Add approvals to a refund agent" minutes={35}>
+  Support agents want to approve a smaller refund than the model proposed, for
+  example £40 instead of £54 when only part of the toaster's value is affected.
+
+  1. Change `approve` so typing a lower amount approves that amount instead.
+  2. Log the decision as `reduced`, with the amount approved.
+  3. Run it and type a lower amount. Check the tool really received it.
+
+  <div slot="hint">
+    `PermissionResultAllow` takes `updated_input`, a replacement for the tool's
+    arguments. Pass the same input with `amount_gbp` changed. Split `same_amount` into a
+    function that parses the number, so you can compare it both ways.
+  </div>
+
+  <div slot="solution">
+
+  Replace `same_amount` with a parser:
+
+  ```python
+  def typed_amount(typed: str) -> float | None:
+      """The amount the reviewer typed, like '54', '54.00' or '£54', or None for a reason."""
+      try:
+          return float(typed.strip().lstrip("£"))
+      except ValueError:
+          return None
+  ```
+
+  and the approval check at the end of `approve` with:
+
+  ```python
+  value = typed_amount(typed)
+  if value is not None and abs(value - amount) < 0.005:
+      log({**entry, "decision": "approved", "by": "agent", "seconds": seconds})
+      return PermissionResultAllow()
+  if value is not None and 0 < value < amount:  # approve less than was asked
+      log({**entry, "decision": "reduced", "by": "agent", "seconds": seconds, "to": value})
+      return PermissionResultAllow(updated_input={**tool_input, "amount_gbp": value})
+  ```
+
+  The refusal lines after it stay as they are. A higher amount isn't accepted: it
+  falls through to a refusal, so a typo can't refund more than the model proposed.
+
+  With a scripted £54 refund and `40` typed at the prompt, the tool returned
+  `Refunded £40.00.` and the log recorded:
+
+  ```txt
+  {"order": "SO-104233", "amount": 54.0, "route": "agent", "decision": "reduced", "by": "agent", "seconds": 0.0, "to": 40.0}
+  ```
+
+  (The log line also has a timestamp.) The model sees the tool's result, so it tells
+  the customer £40, not £54. Add `reduced` to your report: a high reduction rate on
+  one reason, such as "damaged", tells you the prompt's refund rules don't match what
+  your support agents think is fair.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Ask for approval on actions that are irreversible, high value, unusual, or need
+  someone accountable.
+- Put the approval rule in code and test it, including the boundaries.
+- In the Agent SDK, `can_use_tool` sees every call no rule has decided: allow, allow
+  with changed inputs, or deny with a message the model reads.
+- Queue approvals for people who aren't there, and don't pre-approve tools you mean to
+  gate.
+- Show approvers what they need, ask only when it matters, and measure approval rate
+  and time to decide.
+</KeyTakeaways>

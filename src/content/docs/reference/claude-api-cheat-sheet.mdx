@@ -1,0 +1,228 @@
+---
+title: Claude API cheat sheet
+description: Setup, request and response shapes, stop reasons, models, errors, and SDK helpers for the Claude API on one page, in Python and TypeScript.
+type: reference
+lastVerified: 2026-12-25
+sources:
+  - label: Create a Message (API reference)
+    url: https://platform.claude.com/docs/en/api/messages/create
+  - label: Models overview (Claude docs)
+    url: https://platform.claude.com/docs/en/about-claude/models/overview
+  - label: Errors (Claude docs)
+    url: https://platform.claude.com/docs/en/api/errors
+  - label: Rate limits (Claude docs)
+    url: https://platform.claude.com/docs/en/api/rate-limits
+sidebar:
+  label: Claude API cheat sheet
+  order: 2
+---
+
+import { Callout, TabItem, Tabs } from '~/components/mdx';
+
+A summary of the [API essentials](/claude-api/api-essentials/) module. Each section
+links back to the lesson that explains it.
+
+<Callout type="warning" title="Check fast-changing facts">
+  Model IDs, prices, and limits change. Everything here was checked on the date at
+  the bottom of the page. Confirm in the linked docs before you rely on it.
+</Callout>
+
+## Setup
+
+[Lesson: Setup and authentication](/claude-api/api-essentials/setup-and-authentication/)
+
+| Task                         | Python                          | TypeScript                       |
+| ---------------------------- | ------------------------------- | -------------------------------- |
+| Install                      | `pip install anthropic`         | `npm install @anthropic-ai/sdk`  |
+| Runtime                      | Python 3.10+                    | Node.js 20+                      |
+| Client (reads credentials)   | `anthropic.Anthropic()`         | `new Anthropic()`                |
+| Async client                 | `anthropic.AsyncAnthropic()`    | The client is already async      |
+
+| Credential                   | How                                                                 |
+| ---------------------------- | ------------------------------------------------------------------- |
+| On your machine              | `ant auth login`, then check with `ant auth status`                 |
+| API key                      | `ANTHROPIC_API_KEY` in the environment. It overrides an `ant` sign-in |
+| CI, servers, containers      | A key from the platform's secret store, or workload identity        |
+| Free credential check        | `ant models list`, or list models from the SDK                      |
+
+## A complete request
+
+[Lesson: The Messages API](/claude-api/api-essentials/messages-api/)
+
+<Tabs syncKey="lang">
+  <TabItem label="Python">
+
+  ```python
+  import anthropic
+
+  client = anthropic.Anthropic()
+
+  message = client.messages.create(
+      model="claude-opus-5-6",
+      max_tokens=16000,
+      output_config={"effort": "medium"},
+      system="You are a concise assistant for an engineering team.",
+      messages=[{"role": "user", "content": "What's an idempotency key?"}],
+  )
+
+  if message.stop_reason in ("max_tokens", "refusal"):
+      raise RuntimeError(f"Unusable answer: {message.stop_reason}")
+  print("".join(b.text for b in message.content if b.type == "text"))
+  ```
+
+  </TabItem>
+  <TabItem label="TypeScript">
+
+  ```ts
+  import Anthropic from "@anthropic-ai/sdk";
+
+  const client = new Anthropic();
+
+  const message = await client.messages.create({
+    model: "claude-opus-5-6",
+    max_tokens: 16000,
+    output_config: { effort: "medium" },
+    system: "You are a concise assistant for an engineering team.",
+    messages: [{ role: "user", content: "What's an idempotency key?" }],
+  });
+
+  if (message.stop_reason === "max_tokens" || message.stop_reason === "refusal") {
+    throw new Error(`Unusable answer: ${message.stop_reason}`);
+  }
+  console.log(message.content.map((b) => (b.type === "text" ? b.text : "")).join(""));
+  ```
+
+  </TabItem>
+</Tabs>
+
+## Request parameters
+
+| Parameter               | Required | Notes                                                                             |
+| ----------------------- | -------- | --------------------------------------------------------------------------------- |
+| `model`                 | Yes      | An exact model ID, such as `claude-opus-5-6`. No date suffixes                    |
+| `max_tokens`            | Yes      | Ceiling on output, including thinking. You pay only for what's generated          |
+| `messages`              | Yes      | The conversation so far, starting with a `user` turn                              |
+| `system`                | No       | Operator instructions. Keep it identical across requests so it can be cached      |
+| `output_config.effort`  | No       | `low`, `medium`, `high`, `xhigh`, or `max`. Defaults to `medium` on Opus 5.6       |
+| `thinking.display`      | No       | `"summarized"` returns readable thinking summaries. The default returns none      |
+| `stream`                | No       | Use the SDK's `stream()` helper instead of setting it by hand                     |
+| `stop_sequences`        | No       | Strings that end generation, with `stop_reason: "stop_sequence"`                  |
+| `tools`, `tool_choice`  | No       | Covered in the Tool use module                                                    |
+
+Not accepted on current models: `temperature`, `top_p`, `top_k`, and thinking token
+budgets. Each returns a 400.
+
+## Response fields
+
+| Field          | What it holds                                                               |
+| -------------- | --------------------------------------------------------------------------- |
+| `id`           | The message ID                                                              |
+| `model`        | The model that answered (a fallback model, if one was used)                 |
+| `content`      | A list of typed blocks: `thinking`, `text`, `tool_use`, … Filter by `type`  |
+| `stop_reason`  | Why it stopped. Check it before using the output                            |
+| `stop_details` | Extra detail for some stop reasons, such as a refusal's category           |
+| `usage`        | `input_tokens`, `output_tokens`, and cache token counts                     |
+
+## Stop reasons
+
+| `stop_reason`   | Meaning                         | Action                                   |
+| --------------- | ------------------------------- | ---------------------------------------- |
+| `end_turn`      | Finished                        | Use the output                           |
+| `max_tokens`    | Cut off at your ceiling         | Raise `max_tokens` or stream. Don't use as complete |
+| `stop_sequence` | Hit one of your stop sequences  | Use the output                           |
+| `tool_use`      | Wants a tool called             | Run it and return a `tool_result`        |
+| `pause_turn`    | Paused a long server-side turn  | Send the conversation back to continue   |
+| `refusal`       | Declined                        | Not an answer. Consider `fallbacks`      |
+| `model_context_window_exceeded` | Context window filled while writing | Send less input |
+| `schema_enforcement_failed` | Output didn't match your schema (rare) | Discard and retry once |
+
+## Models
+
+| Model             | ID                  | Input / output, per million tokens        |
+| ----------------- | ------------------- | ----------------------------------------- |
+| Claude Opus 5.6   | `claude-opus-5-6`   | $4 / $20                                  |
+| Claude Sonnet 5.6 | `claude-sonnet-5-6` | $2 / $10                                  |
+| Claude Haiku 5.5  | `claude-haiku-5-5`  | $0.10 / $0.50 (prompts up to 100K tokens) |
+
+Start with Opus 5.6, then test cheaper models on your evals.
+
+## Streaming
+
+[Lesson: Streaming responses](/claude-api/api-essentials/streaming/)
+
+<Tabs syncKey="lang">
+  <TabItem label="Python">
+
+  ```python
+  with client.messages.stream(
+      model="claude-opus-5-6",
+      max_tokens=64000,
+      messages=[{"role": "user", "content": "Write the release notes."}],
+  ) as stream:
+      for text in stream.text_stream:
+          print(text, end="", flush=True)
+      final = stream.get_final_message()
+  ```
+
+  </TabItem>
+  <TabItem label="TypeScript">
+
+  ```ts
+  const stream = client.messages.stream({
+    model: "claude-opus-5-6",
+    max_tokens: 64000,
+    messages: [{ role: "user", content: "Write the release notes." }],
+  });
+  stream.on("text", (text) => process.stdout.write(text));
+  const final = await stream.finalMessage();
+  ```
+
+  </TabItem>
+</Tabs>
+
+Event order: `message_start`, then per block `content_block_start`,
+`content_block_delta`…, `content_block_stop`, then `message_delta` (stop reason and
+usage) and `message_stop`.
+
+## Multi-turn
+
+- The API is stateless: send the whole history every time.
+- Append `content` exactly as received, thinking blocks included. Never edit earlier turns.
+- For instructions that change mid-conversation, append `{"role": "system", ...}` after
+  the latest user turn instead of editing `system`.
+
+## Errors
+
+[Lesson: Errors and rate limits](/claude-api/api-essentials/errors-and-rate-limits/)
+
+| Status | Python / TypeScript class        | SDK retries | Usual fix                              |
+| ------ | -------------------------------- | ----------- | -------------------------------------- |
+| 400    | `BadRequestError`                | No          | Fix the request                        |
+| 401    | `AuthenticationError`            | No          | Sign in again, or check the key        |
+| 403    | `PermissionDeniedError`          | No          | Check the workspace's permissions      |
+| 404    | `NotFoundError`                  | No          | Check the model ID                     |
+| 413    | `ContentTooLargeError`           | No          | Send less                              |
+| 429    | `RateLimitError`                 | Yes         | Lower concurrency, or wait             |
+| 5xx    | `InternalServerError`            | Yes         | Wait. Check status.anthropic.com       |
+| 529    | `OverloadedError`                | Yes         | Wait, or spread the load               |
+| —      | `APIConnectionError`             | Yes         | No response arrived. Check the network |
+
+| Setting               | Python                                       | TypeScript                                    |
+| --------------------- | -------------------------------------------- | --------------------------------------------- |
+| Retries (default 2)   | `Anthropic(max_retries=4)`                   | `new Anthropic({ maxRetries: 4 })`            |
+| Timeout (default 10 min) | `Anthropic(timeout=60.0)`                 | `new Anthropic({ timeout: 60_000 })`          |
+| One request           | `client.with_options(max_retries=0)`         | second argument: `{ maxRetries: 0 }`          |
+| Request ID            | `message._request_id`, `error.request_id`    | `message._request_id`, `error.requestID`      |
+
+## Common mistakes
+
+| Mistake                                           | Fix                                                        |
+| ------------------------------------------------- | ---------------------------------------------------------- |
+| Reading `content[0].text`                         | Filter blocks by `type == "text"`                          |
+| Ignoring `stop_reason`                            | Check for `max_tokens` and `refusal` on every response      |
+| Sending `temperature` to a current model          | Remove it, and use `effort` to control depth               |
+| Rebuilding history from text, or editing it       | Append `content` unchanged                                 |
+| A retry loop around the SDK                       | Raise `max_retries` instead                                |
+| A timestamp or user ID in the system prompt       | Move it into the messages, so the prompt can be cached     |
+| An API key in code or Git                         | Use the environment or a secret store, and commit `.env.example` |
+| An old `ANTHROPIC_API_KEY` hiding your sign-in    | `unset ANTHROPIC_API_KEY`                                  |

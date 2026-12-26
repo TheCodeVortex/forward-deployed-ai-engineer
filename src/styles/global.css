@@ -1,0 +1,554 @@
+/*
+ * FDE Path theme (PLAN.md §7).
+ *
+ * Layer order: Starlight's layers come first, then Tailwind's theme, our component
+ * styles, and utilities. Design tokens and the Starlight variable mapping are
+ * unlayered on purpose: unlayered CSS beats every layer, so our palette always wins
+ * over Starlight's defaults and the Tailwind bridge's mapping.
+ */
+@layer base, starlight, theme, components, utilities;
+
+@import '@astrojs/starlight-tailwind';
+@import 'tailwindcss/theme.css' layer(theme);
+@import 'tailwindcss/utilities.css' layer(utilities);
+
+/* `hidden` must win even over components that set `display` (e.g. .sl-link-button). */
+@layer base {
+  [hidden] {
+    display: none !important;
+  }
+}
+
+/* Tailwind tokens: fonts and the orange accent scale for utility classes. */
+@theme {
+  --font-sans: 'Geist Variable', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'Geist Mono Variable', ui-monospace, 'SFMono-Regular', monospace;
+  --color-accent-50: var(--color-orange-50);
+  --color-accent-100: var(--color-orange-100);
+  --color-accent-200: var(--color-orange-200);
+  --color-accent-300: var(--color-orange-300);
+  --color-accent-400: var(--color-orange-400);
+  --color-accent-500: var(--color-orange-500);
+  --color-accent-600: var(--color-orange-600);
+  --color-accent-700: var(--color-orange-700);
+  --color-accent-800: var(--color-orange-800);
+  --color-accent-900: var(--color-orange-900);
+  --color-accent-950: var(--color-orange-950);
+}
+
+/* ─────────────────────────────────────────────────────────────────────────────
+ * Design tokens. Dark is the :root default, matching Starlight's convention.
+ * Contrast ratios (WCAG 2.2) were checked against --fp-bg; see PLAN.md §7.
+ * ──────────────────────────────────────────────────────────────────────────── */
+:root {
+  color-scheme: dark;
+
+  /* Surfaces */
+  --fp-bg: #0b0b0f;
+  --fp-surface: #16161c;
+  --fp-surface-2: #1e1e26;
+  /* Text */
+  --fp-text-strong: #ededef; /* 16.80:1 */
+  --fp-text: #c9c9cf; /* 11.92:1 */
+  --fp-text-muted: #a1a1aa; /* 7.66:1 */
+  --fp-text-subtle: #8b8b94; /* 5.82:1 */
+  /* Lines */
+  --fp-border: #27272a; /* decorative */
+  --fp-border-strong: #6b6b76; /* form controls, 3.73:1 */
+  /* Accent */
+  --fp-accent: #fb923c; /* 8.68:1 */
+  --fp-accent-strong: #fdba74;
+  --fp-accent-soft: #2a1408;
+  --fp-on-accent: #0b0b0f; /* 8.68:1 on accent */
+  /* Callout hues (used in Phase 3) */
+  --fp-note: #60a5fa;
+  --fp-tip: #4ade80;
+  --fp-warning: #fbbf24;
+  --fp-field: var(--fp-accent);
+  --fp-interview: #a78bfa;
+
+  /* Shape and motion */
+  --fp-radius-sm: 6px;
+  --fp-radius: 10px;
+  --fp-ease: cubic-bezier(0.2, 0, 0, 1);
+  --fp-duration: 180ms;
+  --fp-focus-ring: 0 0 0 2px var(--fp-bg), 0 0 0 4px var(--fp-accent);
+
+  /* Type scale (1.25 ratio, 17px body) */
+  --fp-text-xs: 0.8125rem; /* 13 */
+  --fp-text-sm: 0.875rem; /* 14 */
+  --fp-text-base: 1.0625rem; /* 17 */
+  --fp-text-lg: 1.3125rem; /* 21 */
+  --fp-text-xl: 1.625rem; /* 26 */
+  --fp-text-2xl: 2.0625rem; /* 33 */
+  --fp-text-3xl: 2.5625rem; /* 41 */
+  --fp-text-4xl: 3.25rem; /* 52 */
+
+  /* ── Starlight mapping (dark) ── */
+  --sl-font: var(--font-sans);
+  --sl-font-mono: var(--font-mono);
+
+  --sl-color-white: var(--fp-text-strong);
+  --sl-color-gray-1: #dcdce0;
+  --sl-color-gray-2: var(--fp-text);
+  --sl-color-gray-3: var(--fp-text-muted);
+  --sl-color-gray-4: #52525b;
+  --sl-color-gray-5: #2e2e35;
+  --sl-color-gray-6: var(--fp-surface);
+  --sl-color-black: var(--fp-bg);
+
+  --sl-color-accent-low: var(--fp-accent-soft);
+  --sl-color-accent: var(--fp-accent);
+  --sl-color-accent-high: var(--fp-accent-strong);
+
+  --sl-color-text: var(--fp-text);
+  --sl-color-text-accent: var(--fp-accent);
+  --sl-color-text-invert: var(--fp-on-accent);
+  --sl-color-bg: var(--fp-bg);
+  --sl-color-bg-nav: color-mix(in srgb, var(--fp-bg) 82%, transparent);
+  --sl-color-bg-sidebar: var(--fp-bg);
+  --sl-color-bg-inline-code: var(--fp-surface-2);
+  --sl-color-bg-accent: var(--fp-accent);
+  --sl-color-hairline-light: var(--fp-border);
+  --sl-color-hairline: var(--fp-border);
+  --sl-color-hairline-shade: var(--fp-border);
+  --sl-color-backdrop-overlay: rgb(11 11 15 / 0.72);
+
+  /* Starlight typography and layout */
+  --sl-text-body: var(--fp-text-base);
+  --sl-text-body-sm: var(--fp-text-sm);
+  --sl-text-code: 0.90625rem; /* 14.5 */
+  --sl-text-code-sm: var(--fp-text-xs);
+  --sl-text-h1: var(--fp-text-2xl);
+  --sl-text-h2: var(--fp-text-xl);
+  --sl-text-h3: var(--fp-text-lg);
+  --sl-text-h4: var(--fp-text-base);
+  --sl-text-h5: var(--fp-text-base);
+  --sl-line-height: 1.7;
+  --sl-line-height-headings: 1.2;
+  --sl-sidebar-width: 17.5rem;
+  --sl-content-width: 46rem;
+  --sl-nav-height: 3.75rem;
+}
+
+@media (min-width: 50em) {
+  :root {
+    --sl-text-h1: var(--fp-text-3xl);
+    --sl-text-h2: var(--fp-text-xl);
+    --sl-text-h3: var(--fp-text-lg);
+    --sl-text-h4: var(--fp-text-base);
+    --sl-nav-height: 4rem;
+  }
+}
+
+:root[data-theme='light'],
+[data-theme='light'] ::backdrop {
+  color-scheme: light;
+
+  --fp-bg: #fafaf9;
+  --fp-surface: #ffffff;
+  --fp-surface-2: #f4f4f5;
+  --fp-text-strong: #18181b; /* 16.96:1 */
+  --fp-text: #3f3f46; /* 10.00:1 */
+  --fp-text-muted: #52525b; /* 7.40:1 */
+  --fp-text-subtle: #71717a; /* 4.63:1 */
+  --fp-border: #e4e4e7;
+  --fp-border-strong: #8a8a93; /* 3.28:1 */
+  --fp-accent: #c2410c; /* 4.96:1 */
+  --fp-accent-strong: #9a3412; /* 7.00:1 */
+  --fp-accent-soft: #ffedd5;
+  --fp-on-accent: #ffffff; /* 5.18:1 on accent */
+  --fp-note: #1d4ed8;
+  --fp-tip: #15803d;
+  --fp-warning: #a16207; /* 4.71:1; yellow-700, so it reads apart from the orange accent */
+  --fp-interview: #6d28d9;
+
+  --sl-color-white: var(--fp-text-strong);
+  --sl-color-gray-1: #27272a;
+  --sl-color-gray-2: var(--fp-text);
+  --sl-color-gray-3: var(--fp-text-muted);
+  --sl-color-gray-4: #a1a1aa;
+  --sl-color-gray-5: #d4d4d8;
+  --sl-color-gray-6: var(--fp-border);
+  --sl-color-gray-7: var(--fp-surface-2);
+  --sl-color-black: var(--fp-bg);
+
+  --sl-color-accent-low: var(--fp-accent-soft);
+  --sl-color-accent: var(--fp-accent);
+  --sl-color-accent-high: var(--fp-accent-strong);
+
+  --sl-color-text: var(--fp-text);
+  --sl-color-text-accent: var(--fp-accent);
+  --sl-color-text-invert: var(--fp-on-accent);
+  --sl-color-bg: var(--fp-bg);
+  --sl-color-bg-nav: color-mix(in srgb, var(--fp-bg) 82%, transparent);
+  --sl-color-bg-sidebar: var(--fp-bg);
+  --sl-color-bg-inline-code: var(--fp-surface-2);
+  --sl-color-bg-accent: var(--fp-accent);
+  --sl-color-hairline-light: var(--fp-border);
+  --sl-color-hairline: var(--fp-border);
+  --sl-color-hairline-shade: var(--fp-border);
+  --sl-color-backdrop-overlay: rgb(24 24 27 / 0.45);
+}
+
+/* ─────────────────────────────────────────────────────────────────────────────
+ * Base and layout
+ * ──────────────────────────────────────────────────────────────────────────── */
+@layer components {
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+    font-feature-settings: 'ss01', 'cv11';
+  }
+
+  ::selection {
+    background: color-mix(in srgb, var(--fp-accent) 30%, transparent);
+    color: var(--fp-text-strong);
+  }
+
+  /* One visible, consistent focus style everywhere. */
+  :focus-visible {
+    outline: 2px solid var(--fp-accent);
+    outline-offset: 2px;
+    border-radius: 4px;
+  }
+
+  /* Header: translucent with a blur, separated by a hairline. */
+  header.header {
+    border-bottom: 1px solid var(--fp-border);
+    backdrop-filter: saturate(1.4) blur(12px);
+  }
+  /* The mobile "On this page" bar shares the translucent nav color, so it needs the blur too. */
+  mobile-starlight-toc nav {
+    backdrop-filter: saturate(1.4) blur(12px);
+  }
+
+  /* Sidebar */
+  nav.sidebar .top-level > li > details > summary .group-label > span,
+  nav.sidebar .top-level > li > .large {
+    font-size: var(--fp-text-sm);
+    font-weight: 600;
+    color: var(--fp-text-strong);
+  }
+  /* Module groups (nested): same size as links, a step quieter than track labels. */
+  nav.sidebar ul ul summary .group-label > .large {
+    font-size: var(--fp-text-sm);
+    font-weight: 600;
+    color: var(--fp-text);
+  }
+  nav.sidebar a {
+    border-radius: var(--fp-radius-sm);
+    font-size: var(--fp-text-sm);
+    transition:
+      background-color var(--fp-duration) var(--fp-ease),
+      color var(--fp-duration) var(--fp-ease);
+  }
+  nav.sidebar a:not([aria-current='page']):hover {
+    background: var(--fp-surface-2);
+    color: var(--fp-text-strong);
+  }
+  nav.sidebar a[aria-current='page'],
+  nav.sidebar a[aria-current='page']:hover,
+  nav.sidebar a[aria-current='page']:focus {
+    background: var(--fp-accent-soft);
+    color: var(--fp-accent-strong);
+    font-weight: 600;
+  }
+  [data-theme='light'] nav.sidebar a[aria-current='page'] {
+    color: var(--fp-accent-strong);
+  }
+
+  /* Right-hand table of contents */
+  starlight-toc nav h2 {
+    font-size: var(--fp-text-xs);
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--fp-text-subtle);
+  }
+  starlight-toc a {
+    font-size: var(--fp-text-sm);
+    color: var(--fp-text-muted);
+    transition: color var(--fp-duration) var(--fp-ease);
+  }
+  starlight-toc a:hover {
+    color: var(--fp-text-strong);
+  }
+  starlight-toc a[aria-current='true'],
+  starlight-toc a[aria-current='true']:hover {
+    color: var(--fp-accent);
+    font-weight: 500;
+  }
+
+  /* Page title */
+  .content-panel h1#_top {
+    font-weight: 700;
+    letter-spacing: -0.025em;
+    line-height: 1.1;
+    text-wrap: balance;
+  }
+
+  /* Pagination cards */
+  .pagination-links a {
+    border-color: var(--fp-border);
+    border-radius: var(--fp-radius);
+    box-shadow: none;
+    transition:
+      border-color var(--fp-duration) var(--fp-ease),
+      background-color var(--fp-duration) var(--fp-ease);
+  }
+  .pagination-links a:hover {
+    border-color: var(--fp-accent);
+    background: var(--fp-surface);
+  }
+  .pagination-links .link-title {
+    font-size: var(--fp-text-lg);
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    text-wrap: balance;
+  }
+
+  /* ───────────────────────────────────────────────────────────────────────────
+   * Prose (lesson content)
+   * ────────────────────────────────────────────────────────────────────────── */
+  .sl-markdown-content {
+    font-size: var(--sl-text-body);
+  }
+  .sl-markdown-content :is(p, li, blockquote, dd):not(:where(.not-content *)) {
+    max-width: 70ch;
+  }
+  .sl-markdown-content :is(h2, h3, h4):not(:where(.not-content *)) {
+    font-weight: 650;
+    letter-spacing: -0.015em;
+    text-wrap: balance;
+    scroll-margin-top: calc(var(--sl-nav-height) + 1.5rem);
+  }
+  .sl-markdown-content h2:not(:where(.not-content *)) {
+    margin-top: 2.75rem;
+    padding-top: 0.25rem;
+  }
+  .sl-markdown-content h3:not(:where(.not-content *)) {
+    margin-top: 2rem;
+  }
+  .sl-markdown-content :is(h2, h3):not(:where(.not-content *)) + * {
+    margin-top: 0.75rem;
+  }
+
+  .sl-markdown-content a:not(:where(.not-content *, .sl-anchor-link)) {
+    color: var(--fp-accent);
+    text-decoration-line: underline;
+    text-decoration-thickness: 1px;
+    text-decoration-color: color-mix(in srgb, var(--fp-accent) 45%, transparent);
+    text-underline-offset: 0.2em;
+    transition: text-decoration-color var(--fp-duration) var(--fp-ease);
+  }
+  .sl-markdown-content a:not(:where(.not-content *, .sl-anchor-link)):hover {
+    text-decoration-color: currentColor;
+  }
+
+  .sl-markdown-content :not(pre) > code {
+    padding: 0.125em 0.375em;
+    border: 1px solid var(--fp-border);
+    border-radius: 5px;
+    font-size: 0.875em;
+    color: var(--fp-text-strong);
+  }
+
+  .sl-markdown-content strong {
+    color: var(--fp-text-strong);
+    font-weight: 600;
+  }
+
+  .sl-markdown-content :is(ul, ol) > li::marker {
+    color: var(--fp-text-subtle);
+  }
+
+  .sl-markdown-content blockquote {
+    border-inline-start: 3px solid var(--fp-accent);
+    padding-inline-start: 1rem;
+    color: var(--fp-text-muted);
+    font-style: normal;
+  }
+
+  .sl-markdown-content hr {
+    border-color: var(--fp-border);
+    margin-block: 2.5rem;
+  }
+
+  /*
+   * Tables shrink-wrap their content up to the column width, then scroll inside their
+   * own border instead of pushing the page sideways on narrow screens.
+   */
+  .sl-markdown-content table {
+    display: block;
+    width: fit-content;
+    max-width: 100%;
+    overflow-x: auto;
+    border-collapse: separate;
+    border-spacing: 0;
+    border: 1px solid var(--fp-border);
+    border-radius: var(--fp-radius);
+    font-size: var(--fp-text-sm);
+  }
+  .sl-markdown-content :is(th, td) {
+    padding: 0.625rem 0.875rem;
+    border-bottom: 1px solid var(--fp-border);
+    border-inline-end: 0;
+    text-align: start;
+  }
+  /*
+   * A scrolling table otherwise sizes every column to its longest word. The last
+   * column usually holds the prose, so it keeps a readable width on phones.
+   */
+  .sl-markdown-content td:last-child {
+    min-width: 12rem;
+  }
+  .sl-markdown-content tr:last-child td {
+    border-bottom: 0;
+  }
+  .sl-markdown-content th {
+    background: var(--fp-surface);
+    color: var(--fp-text-strong);
+    font-weight: 600;
+  }
+
+  /*
+   * Starlight asides, mapped to our callout hues (note = blue, tip = green,
+   * caution = amber, danger = red) with a quiet tinted fill instead of a solid one.
+   */
+  .starlight-aside {
+    --fp-aside-hue: var(--fp-note);
+    border: 1px solid color-mix(in srgb, var(--fp-aside-hue) 28%, var(--fp-border));
+    border-inline-start: 3px solid var(--fp-aside-hue);
+    border-radius: var(--fp-radius);
+    background: color-mix(in srgb, var(--fp-aside-hue) 7%, var(--fp-bg));
+    color: var(--fp-text);
+    padding: 1rem 1.125rem;
+  }
+  .starlight-aside--note {
+    --fp-aside-hue: var(--fp-note);
+  }
+  .starlight-aside--tip {
+    --fp-aside-hue: var(--fp-tip);
+  }
+  .starlight-aside--caution {
+    --fp-aside-hue: var(--fp-warning);
+  }
+  .starlight-aside--danger {
+    --fp-aside-hue: #ef4444;
+  }
+  [data-theme='light'] .starlight-aside--danger {
+    --fp-aside-hue: #b91c1c;
+  }
+  .starlight-aside .starlight-aside__title {
+    color: color-mix(in srgb, var(--fp-aside-hue) 80%, var(--fp-text-strong));
+    font-size: var(--fp-text-base);
+  }
+  .starlight-aside .starlight-aside__content {
+    font-size: var(--fp-text-base);
+  }
+  .starlight-aside :not(pre) > code {
+    background: color-mix(in srgb, var(--fp-aside-hue) 10%, var(--fp-surface));
+    border-color: color-mix(in srgb, var(--fp-aside-hue) 25%, var(--fp-border));
+  }
+
+  /* Buttons (hero actions, LinkButton): same radius as other controls, not pills. */
+  .sl-link-button {
+    border-radius: var(--fp-radius-sm);
+    font-weight: 600;
+    transition:
+      background-color var(--fp-duration) var(--fp-ease),
+      border-color var(--fp-duration) var(--fp-ease),
+      color var(--fp-duration) var(--fp-ease);
+  }
+  .sl-link-button.primary:hover {
+    background: var(--fp-accent-strong);
+    border-color: var(--fp-accent-strong);
+  }
+  [data-theme='light'] .sl-link-button.primary:hover {
+    background: var(--fp-accent-strong);
+  }
+
+  /* Mobile menu button: a bordered square like the theme toggle. */
+  .sl-menu-button {
+    width: 2.25rem;
+    height: 2.25rem;
+    top: calc((var(--sl-nav-height) - 2.25rem) / 2);
+    border: 1px solid var(--fp-border);
+    border-radius: var(--fp-radius-sm);
+    background: var(--fp-surface);
+    color: var(--fp-text-strong);
+    box-shadow: none;
+  }
+  .sl-menu-button:has(~ :popover-open),
+  [data-theme='light'] .sl-menu-button,
+  [data-theme='light'] .sl-menu-button:has(~ :popover-open) {
+    background: var(--fp-surface-2);
+    color: var(--fp-text-strong);
+  }
+
+  /* Expressive Code frames */
+  .sl-markdown-content .expressive-code {
+    margin-block: 1.5rem;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}
+
+/*
+ * Page transitions (D1): native cross-document view transitions, no client-side router.
+ * The header and sidebar are named so they stay put; only the content fades and rises
+ * a little. Browsers without support just navigate normally. Off for reduced motion.
+ */
+@media (prefers-reduced-motion: no-preference) {
+  @view-transition {
+    navigation: auto;
+  }
+  header.header {
+    view-transition-name: fp-header;
+  }
+  .sidebar-pane {
+    view-transition-name: fp-sidebar;
+  }
+  .main-frame {
+    view-transition-name: fp-main;
+  }
+  ::view-transition-group(fp-main) {
+    animation-duration: 220ms;
+  }
+  ::view-transition-old(fp-main) {
+    animation: 120ms var(--fp-ease) both fp-fade-out;
+  }
+  ::view-transition-new(fp-main) {
+    animation: 220ms var(--fp-ease) 40ms both fp-rise-in;
+  }
+  /* The header and sidebar don't animate between pages. */
+  ::view-transition-old(fp-header),
+  ::view-transition-new(fp-header),
+  ::view-transition-old(fp-sidebar),
+  ::view-transition-new(fp-sidebar) {
+    animation: none;
+  }
+}
+
+@keyframes fp-fade-out {
+  to {
+    opacity: 0;
+  }
+}
+@keyframes fp-rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}

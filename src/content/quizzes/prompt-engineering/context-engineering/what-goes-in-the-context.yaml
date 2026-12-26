@@ -1,0 +1,33 @@
+questions:
+  - prompt: Your audit shows tool definitions are 56% of a support feature's input tokens. Of the 24 tools, the feature uses 4. What's the first fix?
+    options:
+      - Shorten the descriptions of all 24 tools
+      - Send only the 4 tools the feature uses, then check quality on the same cases
+      - Move the tools into the system prompt
+      - Switch to a model with a larger context window
+    answer: 1
+    explanation: Tools the feature can't use cost tokens on every request and invite wrong tool choices. Remove them, and confirm on labeled cases that quality held.
+  - prompt: The system prompt starts with "Current time - 10:42:17". What does this do to prompt caching?
+    options:
+      - Nothing; caching ignores the system prompt
+      - It caches the time, so answers use a stale time
+      - It improves caching, because each request is unique
+      - The prefix changes on every request, so nothing after it is read from the cache; move the time to the latest user message
+    answer: 3
+    explanation: Caching reuses an identical prefix. A value that changes every request, early in the prefix, prevents every later part from being read from the cache.
+  - prompt: In what order does the API read a request's parts, which is also the order to arrange from most stable to most volatile?
+    options:
+      - Tools, system prompt, messages
+      - System prompt, tools, messages
+      - Messages, system prompt, tools
+      - The order doesn't matter for caching
+    answer: 0
+    explanation: Tools come first, then the system prompt, then the messages. Keep tools and the system prompt stable, and put changing content at the end.
+  - prompt: Halfway through a conversation on Claude Opus 5.6, the user switches to a topic that needs an extra rule. How should you add it?
+    options:
+      - Edit the system prompt and resend the conversation
+      - Start the conversation over with the new rule
+      - Append a mid-conversation message with role "system" containing the rule
+      - Prefill the assistant's next turn with the rule
+    answer: 2
+    explanation: A mid-conversation system message applies from that point on and keeps the cached prefix. Editing the system prompt mid-conversation can fail the prefix check with a 400 error on models with preserved thinking, and prefill isn't supported.

@@ -1,0 +1,33 @@
+questions:
+  - prompt: Which question is safe to answer from a response cache shared across requests?
+    options:
+      - '"Where is order SO-104233?"'
+      - '"What are your opening hours?", keyed by tenant and prompt version'
+      - '"Can I get a refund of £250?"'
+      - Any question asked more than twice
+    answer: 1
+    explanation: A cached answer is safe only when the same question deserves the same answer for everyone it's served to. Questions about one customer's order or amount are answered fresh.
+  - prompt: The primary model returns 400 invalid_request_error. What should the client do?
+    options:
+      - Let the error propagate and fix the request, because the fallback would fail the same way
+      - Switch to the fallback model
+      - Open the circuit breaker
+      - Retry with exponential backoff
+    answer: 0
+    explanation: Fall back only on transient errors such as rate limits, overloads, server errors, and timeouts. A 400 means the request itself is wrong.
+  - prompt: What does server-side fallback with fallbacks "default" cover?
+    options:
+      - Rate limits and overloads, by switching models
+      - Network timeouts
+      - Requests a safety classifier declined, which it runs again on a recommended model
+      - Every error, on every model
+    answer: 2
+    explanation: It covers refusals only, on supported models such as Claude Opus 5.6 and Sonnet 5.6. Rate limits, overloads, and server errors come back as usual, so you still need retries and a fallback.
+  - prompt: Why add a circuit breaker when the SDK already retries?
+    options:
+      - It makes each request cheaper
+      - The SDK's retries don't work on overloaded errors
+      - It improves answer quality
+      - During an outage, it stops each new customer from waiting through all the retries before the fallback answers
+    answer: 3
+    explanation: After repeated failures, the breaker skips the primary for a cooldown, so later requests go straight to the fallback in milliseconds.

@@ -1,0 +1,33 @@
+questions:
+  - prompt: A customer types "{{shop_name}}" in their email. What should a safe renderer do with it?
+    options:
+      - Replace it with the shop's name, like any placeholder
+      - Insert it as is, inside the email's tag, because placeholders are filled in one pass
+      - Reject the email
+      - Remove the braces
+    answer: 1
+    explanation: Filling placeholders in a single substitution means text inside a value is never expanded. The customer's text stays exactly as typed, inside its tag.
+  - prompt: Where should a customer's email go when you build a request from templates?
+    options:
+      - In the system template, so the model takes it seriously
+      - In a user template, as data wrapped in its own tag
+      - In the tool definitions
+      - In a prefilled assistant message
+    answer: 1
+    explanation: The system prompt is for your instructions. User text goes in user turns, wrapped in tags, where the model treats it as information.
+  - prompt: What does a snapshot test of a prompt template catch?
+    options:
+      - Whether the model's answers got better
+      - Whether the API key is valid
+      - Any change to the fully rendered prompt, shown as a diff that a reviewer must approve
+      - Prompt injection attempts in production traffic
+    answer: 2
+    explanation: A snapshot compares the rendered prompt with a reviewed copy. It checks the prompt itself, not answer quality, which needs an eval set.
+  - prompt: Your renderer is called with a policy value but the template has no {{policy}} placeholder. What should happen?
+    options:
+      - Raise an error, because the extra value usually means a typo or a renamed variable
+      - Append the value at the end of the prompt
+      - Ignore it silently
+      - Insert it in the system prompt
+    answer: 0
+    explanation: An extra or missing value is almost always a mistake, such as a renamed variable. Failing loudly in tests is better than sending a prompt that's missing its policy.

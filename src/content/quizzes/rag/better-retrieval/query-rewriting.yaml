@@ -1,0 +1,33 @@
+questions:
+  - prompt: After "How hot can my cast iron pan get in the oven?", a customer asks "What about the stainless ones?" Why does searching for the follow-up as typed retrieve poorly?
+    options:
+      - The query is too long
+      - The follow-up doesn't say what it's about; the topic, oven temperatures for pans, is in the earlier turn the retriever never sees
+      - Embeddings can't handle questions
+      - Stainless steel isn't in the corpus
+    answer: 1
+    explanation: Retrieval sees only the text it's given. A standalone rewrite, or even prepending the previous question, puts the missing topic back.
+  - prompt: What should a model-based rewriter be measured against?
+    options:
+      - The follow-up as typed only
+      - A larger model's rewrite
+      - A free baseline, such as the previous question plus the follow-up, as well as the raw follow-up
+      - Nothing; rewriting always helps
+    answer: 2
+    explanation: Here the free baseline got every follow-up's answer into the top five. A rewriter has to beat that to justify a model call before every search.
+  - prompt: Why does expanded_search keep the original question in the fusion, alongside the generated queries?
+    options:
+      - So that a poor expansion can push good results down but rarely remove them
+      - Because RRF needs at least four lists
+      - To make the request cheaper
+      - Because the generated queries aren't searchable
+    answer: 0
+    explanation: Generated queries can drift from what was asked. Fusing the original ranking in keeps its results in contention.
+  - prompt: Which is a real risk of query rewriting?
+    options:
+      - It makes keyword search impossible
+      - It can drop or invent a constraint, such as "for a trade account", so the search answers a different question
+      - It disables permission filters
+      - It requires a vector database
+    answer: 1
+    explanation: Log the original and rewritten queries together so drift is visible, and keep permissions in the retriever so no rewrite can widen access.

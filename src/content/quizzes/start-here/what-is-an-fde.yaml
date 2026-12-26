@@ -1,0 +1,36 @@
+questions:
+  - prompt: Which description fits a Forward Deployed AI Engineer best?
+    options:
+      - A salesperson who demos AI products
+      - An engineer who builds AI systems in a customer's environment and owns the outcome
+      - A researcher who trains models for specific customers
+      - A support engineer who answers API tickets
+    answer: 1
+    explanation: FDEs write production code, but what sets the role apart is owning whether the system solves the customer's problem, in their environment.
+
+  - prompt: Why is a prototype built on the customer's real data worth more than a polished demo on sample data?
+    options:
+      - Real data is always cleaner
+      - It shows how the system handles the customer's actual exceptions and mess
+      - Sample data is more expensive
+      - Customers can't read sample data
+    answer: 1
+    explanation: Real data has the gaps, formats, and edge cases that sample data hides. A prototype on it tells you, and the customer, whether the idea survives contact with reality.
+
+  - prompt: The pilot shows users want something different from what was scoped. What does that usually mean?
+    options:
+      - The engagement failed
+      - The FDE should have done more discovery, so start over
+      - "It's a normal step: rescope with what you learned"
+      - Ignore it and ship what was agreed
+    answer: 2
+    explanation: Pilots almost always surface changes. Planning one rescoping round, and telling the customer early, turns it into progress rather than a crisis.
+
+  - prompt: Which of these is NOT usually part of what an FDE delivers?
+    options:
+      - An eval suite that measures quality
+      - A newly trained foundation model
+      - Written decisions and known limits
+      - Feedback to their own product team
+    answer: 1
+    explanation: FDEs build with the best available models. Training new foundation models is research work, not deployment work.

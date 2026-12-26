@@ -1,0 +1,301 @@
+---
+title: "Live coding"
+description: "Prepare for live coding rounds that involve APIs, data wrangling, and LLM calls. The formats you'll meet, how to talk while you code, what to do when stuck, and three timed problems with tests and solutions."
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 90
+prerequisites:
+  - career/the-interview-process
+  - foundations/production-python/project-setup-and-tooling
+objectives:
+  - "Prepare for practical coding rounds"
+  - "Think out loud effectively"
+  - "Handle getting stuck"
+tags: [career, interviews, python]
+lastUpdated: 2026-12-26
+sidebar:
+  order: 5
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz } from '~/components/mdx';
+
+FDE coding rounds tend to look like the job: read some data, call an API, handle
+the errors, and get a working answer in the time you have. They reward clear,
+tested, practical code over clever algorithms, and they're as much about how you
+work as what you write. This lesson covers the formats, how to communicate while
+coding, and three practice problems to time yourself on.
+
+## Formats you'll see
+
+- **Practical problem, live**: 45 to 60 minutes in a shared editor or your own,
+  often with a starter file. The most common.
+- **Extend a small codebase**: add a feature or fix a bug in code you haven't seen,
+  which tests reading code as much as writing it.
+- **Take-home**: a few hours on your own, then a review call where you explain your
+  choices. Treat the review as the real interview.
+- **Pair debugging**: something is broken; find it with the interviewer.
+
+Ask beforehand: which language, whether you can use your own editor and search the
+docs, and whether you can run code. Most practical rounds allow docs; assume so
+unless told otherwise, and say when you look something up.
+
+## Practical problems: APIs and data
+
+The problems are small versions of daily work. Expect things like:
+
+- Parse a log or export, and compute something: counts, percentiles, error rates.
+- Call a paginated API, combine the results, and handle rate limits and failures.
+- Clean messy records: missing fields, inconsistent dates, duplicates.
+- Turn a model's output into validated data, and decide what to do when it's wrong.
+
+The standard library gets you far: `json`, `csv`, `collections`, `datetime`,
+`re`, `statistics`. Know them well enough not to look up the basics.
+
+## Coding with LLM APIs
+
+When a problem involves a model call, interviewers usually care less about the call
+than about everything around it:
+
+- **Validate the output.** Never trust a model's JSON without checking it; decide
+  what happens when it fails: retry, default, or flag for a person.
+- **Retry the right errors.** Retry rate limits and overloads with backoff; fail
+  fast on bad requests.
+- **Keep the call behind a function**, so you can test the rest with a fake.
+- **Say what you'd measure**: "I'd run this over 50 labelled examples before
+  trusting it."
+
+If the round lets you call a real API, keep a working snippet you know by heart,
+with the key read from the environment, never typed into the shared editor.
+
+## Communicating while coding
+
+Silence is the most common way to lose a round you could have passed. A rhythm
+that works:
+
+1. **Restate the problem** and ask about edge cases before writing anything.
+2. **Say the plan** in two or three sentences, and check it's what they want.
+3. **Write the simplest working version**, narrating briefly as you go.
+4. **Test it** with a small example, out loud: "this line should be skipped."
+5. **Improve it**: edge cases, errors, then performance if it matters.
+
+**When you're stuck**, say so and say what you're trying: "I'm not sure why this
+count is off by one; I'll print the sorted list." Interviewers often help when they
+can see your thinking; they can't help with silence. If you've lost the thread,
+go back to a small example and work it by hand.
+
+<Callout type="in-the-field" title="This is how customer debugging feels">
+On site, you'll often fix something with the customer's engineer watching. The same
+habits work: say what you're checking and why, test with a small case, and keep
+them able to follow.
+</Callout>
+
+<Callout type="interview-angle">
+  For "how would you test this?", say: a happy-path example, the edge cases from the
+  spec (empty input, bad lines, boundaries), one test per error path, and a fake for
+  any external call so the tests run offline and fast.
+</Callout>
+
+<Exercise title="Three timed practice problems" minutes={60}>
+Three problems, 20 minutes each, in `live-coding/problems.py` in
+[fde-career.zip](/downloads/fde-career.zip). Set a timer for each, talk out loud as
+if someone were watching, and run the tests when you think you're done.
+
+```python title="live-coding/problems.py"
+"""Three practice problems for a live coding round. 20 minutes each; standard library only.
+
+Fill in each function, then run the tests:  uv run test_problems.py
+"""
+
+import time
+from collections.abc import Callable
+
+
+def latency_report(lines: list[str]) -> dict[str, dict[str, float]]:
+    """Problem 1: summarize a request log.
+
+    Each line is JSON: {"endpoint": "/chat", "ms": 812, "status": 200}. Skip blank or
+    malformed lines. Return, for each endpoint: "count", "p90" (milliseconds, by the
+    nearest-rank method: the value at position ceil(0.9 * n) in sorted order) and
+    "error_rate" (the share of responses with status 500 or above).
+    """
+    raise NotImplementedError
+
+
+class RetryableError(Exception):
+    """Raised by a call that may work if you try again, such as a 429 or a 529."""
+
+
+def with_retries[T](
+    fn: Callable[[], T],
+    attempts: int = 4,
+    base: float = 0.5,
+    sleep: Callable[[float], None] = time.sleep,
+) -> T:
+    """Problem 2: call fn, retrying on RetryableError with exponential backoff.
+
+    Wait base, then 2 * base, then 4 * base seconds between attempts; never wait after
+    the last attempt. Any other exception is raised at once. If every attempt fails,
+    raise the last RetryableError.
+    """
+    raise NotImplementedError
+
+
+CATEGORIES = {"billing", "delivery", "returns", "other"}
+
+
+def parse_classification(text: str) -> dict:
+    """Problem 3: read a model's classification from its reply.
+
+    The reply should contain one JSON object such as {"category": "billing",
+    "confidence": 0.82}, possibly inside a ```json fence or after a sentence. Return
+    the object. Raise ValueError with a clear message if there's no JSON object, the
+    category isn't one of CATEGORIES, or confidence isn't a number from 0 to 1.
+    """
+    raise NotImplementedError
+```
+
+```sh
+uv run test_problems.py
+```
+
+Before you start, the tests fail, as they should:
+
+```txt wrap=false
+ERROR LatencyReport.test_counts_and_skips_bad_lines
+ERROR LatencyReport.test_error_rate
+ERROR LatencyReport.test_p90_nearest_rank
+ERROR WithRetries.test_backoff_doubles_and_succeeds
+ERROR WithRetries.test_gives_up_without_a_last_wait
+ERROR WithRetries.test_other_errors_are_not_retried
+ERROR ParseClassification.test_plain_and_fenced
+ERROR ParseClassification.test_rejects_bad_confidence_and_no_json
+ERROR ParseClassification.test_rejects_unknown_category
+
+0 of 9 tests pass (problems.py)
+```
+
+  <div slot="hint">
+
+  Problem 1: sort each endpoint's times before taking the percentile, and remember
+  positions count from 1. Problem 2: count attempts, not retries. Problem 3: find
+  the object with a regular expression, parse it, then check each field in turn.
+
+  </div>
+
+  <div slot="solution">
+
+  ```python title="live-coding/solutions.py"
+  """One solution to each practice problem. Read them after you've tried, not before."""
+
+  import json
+  import math
+  import re
+  import time
+  from collections import defaultdict
+  from collections.abc import Callable
+
+
+  def latency_report(lines: list[str]) -> dict[str, dict[str, float]]:
+      by_endpoint: dict[str, list[tuple[float, int]]] = defaultdict(list)
+      for line in lines:
+          try:
+              row = json.loads(line)
+              by_endpoint[row["endpoint"]].append((float(row["ms"]), int(row["status"])))
+          except json.JSONDecodeError, KeyError, TypeError, ValueError:
+              continue  # blank or malformed: skip, as the spec says
+      report = {}
+      for endpoint, rows in by_endpoint.items():
+          times = sorted(ms for ms, _ in rows)
+          report[endpoint] = {
+              "count": len(rows),
+              "p90": times[math.ceil(0.9 * len(times)) - 1],
+              "error_rate": sum(status >= 500 for _, status in rows) / len(rows),
+          }
+      return report
+
+
+  class RetryableError(Exception):
+      """Raised by a call that may work if you try again, such as a 429 or a 529."""
+
+
+  def with_retries[T](
+      fn: Callable[[], T],
+      attempts: int = 4,
+      base: float = 0.5,
+      sleep: Callable[[float], None] = time.sleep,
+  ) -> T:
+      for attempt in range(attempts):
+          try:
+              return fn()
+          except RetryableError:
+              if attempt == attempts - 1:
+                  raise
+              sleep(base * 2**attempt)
+      raise ValueError("attempts must be at least 1")
+
+
+  CATEGORIES = {"billing", "delivery", "returns", "other"}
+
+
+  def parse_classification(text: str) -> dict:
+      match = re.search(r"\{.*?\}", text, re.DOTALL)
+      if not match:
+          raise ValueError("no JSON object in the reply")
+      try:
+          result = json.loads(match.group(0))
+      except json.JSONDecodeError as e:
+          raise ValueError(f"not valid JSON: {e}") from e
+      if result.get("category") not in CATEGORIES:
+          raise ValueError(f"unknown category: {result.get('category')!r}")
+      confidence = result.get("confidence")
+      if (
+          isinstance(confidence, bool)
+          or not isinstance(confidence, int | float)
+          or not 0 <= confidence <= 1
+      ):
+          raise ValueError(f"confidence must be a number from 0 to 1, got {confidence!r}")
+      return result
+  ```
+
+  ```sh
+  uv run test_problems.py solutions
+  ```
+
+  ```txt wrap=false
+  pass  LatencyReport.test_counts_and_skips_bad_lines
+  pass  LatencyReport.test_error_rate
+  pass  LatencyReport.test_p90_nearest_rank
+  pass  WithRetries.test_backoff_doubles_and_succeeds
+  pass  WithRetries.test_gives_up_without_a_last_wait
+  pass  WithRetries.test_other_errors_are_not_retried
+  pass  ParseClassification.test_plain_and_fenced
+  pass  ParseClassification.test_rejects_bad_confidence_and_no_json
+  pass  ParseClassification.test_rejects_unknown_category
+
+  9 of 9 tests pass (solutions.py)
+  ```
+
+  Things an interviewer would ask about, and good answers:
+
+  - **Why skip bad log lines instead of raising?** The spec says so; in real work,
+    count them and report the count, so silent data loss shows up.
+  - **What's the cost of the retry loop?** With the defaults, at most 3.5 seconds of
+    waiting; a real client would also add jitter and respect a retry-after header.
+  - **What about nested JSON?** The regex stops at the first `}`, so it fails on
+    nested objects. For those, use `json.JSONDecoder().raw_decode` from the first
+    `{`, or better, structured outputs, so the API returns valid JSON in the first
+    place.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Expect practical problems: logs, APIs, messy data, and model output to validate.
+- Ask the format beforehand: language, editor, docs, and whether you can run code.
+- Restate, plan, write the simplest version, test out loud, then improve.
+- When stuck, say what you're trying, and go back to a small example.
+- Around a model call, validation, retries and testability matter more than the call.
+</KeyTakeaways>

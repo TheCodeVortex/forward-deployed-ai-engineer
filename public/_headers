@@ -1,0 +1,21 @@
+# Response headers for Netlify and Cloudflare Pages (same syntax on both).
+# Other hosts ignore this file; set the same headers in their own config.
+
+/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  X-Frame-Options: DENY
+  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()
+  Strict-Transport-Security: max-age=31536000
+
+# Hashed file names: safe to cache for a year.
+/_astro/*
+  Cache-Control: public, max-age=31536000, immutable
+
+# OpenGraph images change only when a page's title or description does.
+/og/*
+  Cache-Control: public, max-age=86400
+
+# Starter-kit downloads are replaced in place, so revalidate them.
+/downloads/*
+  Cache-Control: public, max-age=0, must-revalidate

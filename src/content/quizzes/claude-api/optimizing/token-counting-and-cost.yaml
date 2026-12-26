@@ -1,0 +1,36 @@
+questions:
+  - prompt: You call count_tokens with only the user's message, but the real request also has a long system prompt and five tools. What happens?
+    options:
+      - The count is accurate anyway
+      - The count is far too low, because the system prompt and tools are input tokens too
+      - The API adds them automatically
+      - The request fails
+    answer: 1
+    explanation: Count exactly what you'll send. System prompts, tool definitions, and images all count as input.
+
+  - prompt: Which part of a request's cost can't be counted in advance?
+    options:
+      - The system prompt
+      - The tool definitions
+      - The output, including thinking
+      - The cached prefix
+    answer: 2
+    explanation: You only know the output length after the model has written it. Measure it on a sample of real inputs and give a range.
+
+  - prompt: Which field in your usage log tells you whether prompt caching is working?
+    options:
+      - stop_reason
+      - cache_read_input_tokens
+      - output_tokens
+      - request_id
+    answer: 1
+    explanation: A healthy cache shows most of the stable prefix as cache reads. Zero reads on repeated requests means something in the prefix is changing.
+
+  - prompt: A report shows one feature is 1% of requests and 37% of cost, almost all of it input tokens. What's the likely fix?
+    options:
+      - Use a bigger model
+      - Send less input, for example only the relevant parts of the document
+      - Shorten the output
+      - Turn off logging
+    answer: 1
+    explanation: When input dominates, the lever is sending less of it, through retrieval or trimming, or caching it if it repeats.

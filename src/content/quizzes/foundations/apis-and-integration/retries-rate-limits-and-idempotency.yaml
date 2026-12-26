@@ -1,0 +1,36 @@
+questions:
+  - prompt: A POST /refunds request times out with no response. Without an idempotency key, why is retrying risky?
+    options:
+      - Timeouts never happen twice
+      - The server may already have made the refund, so a retry can refund twice
+      - POST requests can't be retried
+      - The retry will always get a 400
+    answer: 1
+    explanation: A read timeout means you don't know whether the server acted. Only retry it when the request is idempotent or carries an idempotency key.
+
+  - prompt: Why add random jitter to exponential backoff?
+    options:
+      - To make retries faster
+      - So many clients that failed at the same moment don't all retry at the same moment
+      - To bypass rate limits
+      - Because servers require it
+    answer: 1
+    explanation: Without jitter, clients retry in synchronized waves that hit a recovering server all at once. Full jitter spreads them out.
+
+  - prompt: How should you generate idempotency keys for retries?
+    options:
+      - A new random key on every attempt
+      - One key per logical operation, created before the first attempt and reused on every retry
+      - The current timestamp
+      - Only on the last retry
+    answer: 1
+    explanation: The server recognizes a repeated key and returns the stored result. A new key per attempt makes every retry look like new work.
+
+  - prompt: Two workers each throttle themselves to the API's full limit of 10 requests per second. What happens?
+    options:
+      - They stay under the limit
+      - They still get 429s, because the limit is usually shared across the whole account or key
+      - The API doubles the limit
+      - Throttling stops working
+    answer: 1
+    explanation: Rate limits usually apply per account or key. Split the budget between workers, or throttle in one shared place.

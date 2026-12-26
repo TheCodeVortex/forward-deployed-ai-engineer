@@ -1,0 +1,579 @@
+---
+title: Building an MCP server
+description: Build an MCP server for a ticketing system with the Python SDK, with clear schemas, actionable errors, resources, and prompts; run it over stdio and HTTP; and test it in memory and with the Inspector.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 55
+prerequisites:
+  - agents/model-context-protocol/mcp-concepts
+  - foundations/production-python/typing-and-pydantic
+objectives:
+  - Build an MCP server with the Python or TypeScript SDK
+  - Expose tools and resources with clear schemas
+  - Test it with an MCP client
+tags: [agents, mcp, python, typescript]
+lastUpdated: 2026-12-26
+lastVerified: 2026-12-26
+sources:
+  - label: MCP Python SDK (GitHub)
+    url: https://github.com/modelcontextprotocol/python-sdk
+  - label: MCP Python SDK releases (GitHub)
+    url: https://github.com/modelcontextprotocol/python-sdk/releases
+  - label: MCP TypeScript SDK (GitHub)
+    url: https://github.com/modelcontextprotocol/typescript-sdk
+  - label: Upgrading to the TypeScript SDK v2 (MCP docs)
+    url: https://ts.sdk.modelcontextprotocol.io/v2/migration/upgrade-to-v2
+  - label: MCP Inspector (MCP docs)
+    url: https://modelcontextprotocol.io/docs/2026-07-28/tools/inspector
+  - label: MCP specification, latest (modelcontextprotocol.io)
+    url: https://modelcontextprotocol.io/specification/latest
+sidebar:
+  order: 2
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz, Tabs, TabItem } from '~/components/mdx';
+
+Example Homeware's support team wants every AI tool they use to work with their
+ticketing system: Claude Code for the team that maintains it, the support assistant,
+and a triage agent. This lesson builds that MCP server. The ticket store is a
+dictionary standing in for the real API, so you can run everything locally; replacing
+it with HTTP calls to the real system changes the function bodies and nothing else.
+
+## Choosing an SDK
+
+The official SDKs cover the common languages. The two you'll use most:
+
+| | Python | TypeScript |
+| --- | --- | --- |
+| Package | `mcp` 2.4.1 (Python 3.11 or later) | `@modelcontextprotocol/server` 2.6.0, and `@modelcontextprotocol/client` for clients |
+| Defining a tool | A decorated function; type hints become the schema | `registerTool` with a Zod schema |
+| In-memory testing | `Client(server)` | A client and an in-memory transport |
+
+Choose the language of the system you're wrapping, or of the team that will own the
+server. Version 2 of the TypeScript SDK split the old `@modelcontextprotocol/sdk`
+package into server and client packages; code written for version 1 needs the
+migration guide.
+
+## Defining tools and resources
+
+```python title="building-an-mcp-server/tickets_server.py"
+"""An MCP server for a support ticketing system (an in-memory stand-in for the real API).
+
+stdio (for local clients):        python tickets_server.py
+Streamable HTTP (for remote ones): python tickets_server.py --http
+"""
+
+import sys
+from datetime import UTC, datetime
+from typing import Annotated, Any, Literal
+
+from mcp.server import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+from mcp.types import ToolAnnotations
+from pydantic import Field
+
+mcp = MCPServer(
+    "tickets",
+    instructions="Example Homeware's support tickets. Search first, then get a ticket by ID.",
+)
+
+TICKETS: dict[str, dict[str, Any]] = {
+    "T-1042": {
+        "subject": "Kettle KT-200 won't switch on",
+        "customer": "sam@example.com",
+        "status": "open",
+        "priority": "normal",
+        "updated": "2026-12-22",
+        "messages": [
+            {
+                "from": "customer",
+                "text": "Bought it last week; the light "
+                "comes on but it never heats. Order SO-104233.",
+            }
+        ],
+    },
+    "T-1043": {
+        "subject": "Toaster arrived with a cracked case",
+        "customer": "sam@example.com",
+        "status": "pending",
+        "priority": "high",
+        "updated": "2026-12-23",
+        "messages": [
+            {"from": "customer", "text": "Photos attached. Order SO-104233."},
+            {"from": "agent", "text": "Sorry! Replacement or refund?"},
+        ],
+    },
+    "T-1050": {
+        "subject": "Where is my blender?",
+        "customer": "jo@example.com",
+        "status": "solved",
+        "priority": "normal",
+        "updated": "2026-12-20",
+        "messages": [{"from": "customer", "text": "Order SO-104377 is late."}],
+    },
+}
+
+TicketId = Annotated[str, Field(description="Ticket ID, like T-1042", pattern=r"^T-\d+$")]
+
+
+def load(ticket_id: str) -> dict[str, Any]:
+    ticket = TICKETS.get(ticket_id)
+    if ticket is None:
+        # An error the model can act on: what went wrong and what to do next.
+        raise ToolError(f"No ticket {ticket_id}. Use tickets_search to find the right ID.")
+    return ticket
+
+
+@mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
+def tickets_search(
+    text: Annotated[str, Field(description="Words to find in subjects and messages")],
+    status: Annotated[
+        Literal["open", "pending", "solved", "any"],
+        Field(description="Only tickets with this status"),
+    ] = "any",
+    limit: Annotated[int, Field(ge=1, le=20, description="At most this many results")] = 10,
+) -> list[dict[str, str]]:
+    """Find tickets by words in their subject or messages. Returns ID, subject, status,
+    priority and last update, newest first. Use tickets_get for the full conversation."""
+    words = text.lower().split()
+    found = []
+    for ticket_id, t in TICKETS.items():
+        haystack = (t["subject"] + " " + " ".join(m["text"] for m in t["messages"])).lower()
+        if any(w in haystack for w in words) and status in ("any", t["status"]):
+            found.append(
+                {
+                    "id": ticket_id,
+                    "subject": t["subject"],
+                    "status": t["status"],
+                    "priority": t["priority"],
+                    "updated": t["updated"],
+                }
+            )
+    return sorted(found, key=lambda t: t["updated"], reverse=True)[:limit]
+
+
+@mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
+def tickets_get(ticket_id: TicketId) -> dict[str, Any]:
+    """Get one ticket with its full conversation."""
+    return {"id": ticket_id, **load(ticket_id)}
+
+
+@mcp.tool(
+    annotations=ToolAnnotations(destructive_hint=False, idempotent_hint=False, open_world_hint=True)
+)
+def tickets_add_note(
+    ticket_id: TicketId,
+    note: Annotated[str, Field(min_length=1, max_length=4000, description="The note text")],
+    visibility: Annotated[
+        Literal["internal", "customer"],
+        Field(description="customer: emailed to the customer; internal: staff only"),
+    ],
+) -> str:
+    """Add a note to a ticket. visibility='customer' emails it to the customer, which can't
+    be taken back, so draft it for a person to approve unless you were told to send it."""
+    ticket = load(ticket_id)
+    ticket["messages"].append({"from": "agent", "text": note, "visibility": visibility})
+    ticket["updated"] = datetime.now(UTC).date().isoformat()
+    return f"Added a note to {ticket_id} ({visibility})."
+
+
+@mcp.tool(annotations=ToolAnnotations(destructive_hint=False, idempotent_hint=True))
+def tickets_set_status(
+    ticket_id: TicketId,
+    status: Annotated[
+        Literal["open", "pending", "solved"], Field(description="pending: waiting on the customer")
+    ],
+) -> str:
+    """Change a ticket's status. Set 'solved' only when the customer's problem is fixed."""
+    load(ticket_id)["status"] = status
+    return f"{ticket_id} is now {status}."
+
+
+@mcp.resource("ticket://{ticket_id}")
+def ticket_as_markdown(ticket_id: str) -> str:
+    """A ticket as Markdown, for a client to attach as context."""
+    t = load(ticket_id)
+    lines = [f"# {ticket_id}: {t['subject']}", f"Status: {t['status']}, {t['priority']}", ""]
+    lines += [f"**{m['from']}:** {m['text']}" for m in t["messages"]]
+    return "\n".join(lines)
+
+
+@mcp.prompt()
+def triage(ticket_id: str) -> str:
+    """Triage a ticket: summary, category, priority, and the next step."""
+    return (
+        f"Read ticket {ticket_id} with tickets_get. Reply with a two-line summary, a "
+        "category, whether the priority is right, and the next step for the agent."
+    )
+
+
+if __name__ == "__main__":
+    if "--http" in sys.argv:
+        # Local testing only: bind to localhost. A deployed server needs HTTPS and auth.
+        mcp.run(transport="streamable-http", host="127.0.0.1", port=8000)
+    else:
+        mcp.run()  # stdio: the client starts this process and talks over stdin/stdout
+```
+
+What makes the schemas clear:
+
+- **Every parameter has a description.** `Annotated[str, Field(description=...)]` puts
+  it in the schema. `TicketId` is defined once, with a pattern, so `1042` fails
+  validation before your code runs and the error says what was expected.
+- **Closed sets are `Literal`s**, which become enums: `status` can only be `open`,
+  `pending`, `solved`, or `any`.
+- **Limits are in the schema.** `limit` must be from 1 to 20, and a note at most 4,000
+  characters.
+- **Docstrings say what comes back and when to use the tool**, and
+  `tickets_add_note` says that customer notes are emailed and can't be taken back.
+- **Annotations describe behaviour.** `read_only_hint=True` on the two read tools lets a
+  host approve them without asking. They're hints: a host shouldn't trust them from a
+  server it doesn't trust, which the [security lesson](/agents/model-context-protocol/mcp-security/)
+  returns to.
+- **Errors are actionable.** `ToolError("No ticket T-9999. Use tickets_search to find the
+  right ID.")` reaches the model as an error result it can act on.
+- **`instructions`** tell the host how the tools fit together: search first, then get.
+
+The resource template `ticket://{ticket_id}` lets a host attach a ticket to the
+conversation as Markdown, without a tool call. The `triage` prompt gives users a
+ready-made command.
+
+### The same server in TypeScript
+
+<Tabs syncKey="lang">
+  <TabItem label="Python">
+    The Python server is above. Run it with `uv run tickets_server.py`.
+  </TabItem>
+  <TabItem label="TypeScript">
+
+```ts title="building-an-mcp-server/tickets_server.ts"
+// The tickets server in TypeScript, over stdio. Run: node tickets_server.ts
+import { McpServer } from '@modelcontextprotocol/server';
+import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
+import * as z from 'zod/v4';
+
+type Ticket = { subject: string; status: 'open' | 'pending' | 'solved'; messages: string[] };
+
+const TICKETS: Record<string, Ticket> = {
+  'T-1042': {
+    subject: "Kettle KT-200 won't switch on",
+    status: 'open',
+    messages: ['Bought it last week; the light comes on but it never heats.'],
+  },
+  'T-1043': {
+    subject: 'Toaster arrived with a cracked case',
+    status: 'pending',
+    messages: ['Photos attached. Order SO-104233.'],
+  },
+};
+
+const server = new McpServer({ name: 'tickets', version: '1.0.0' });
+
+server.registerTool(
+  'tickets_search',
+  {
+    description:
+      'Find tickets by words in their subject or messages. Returns ID, subject and status. ' +
+      'Use tickets_get for the full conversation.',
+    inputSchema: z.object({
+      text: z.string().describe('Words to find in subjects and messages'),
+      status: z.enum(['open', 'pending', 'solved', 'any']).default('any').describe('Filter'),
+    }),
+    annotations: { readOnlyHint: true },
+  },
+  async ({ text, status }) => {
+    const words = text.toLowerCase().split(/\s+/);
+    const found = Object.entries(TICKETS)
+      .filter(([, t]) => status === 'any' || t.status === status)
+      .filter(([, t]) =>
+        words.some((w) => [t.subject, ...t.messages].join(' ').toLowerCase().includes(w)),
+      )
+      .map(([id, t]) => ({ id, subject: t.subject, status: t.status }));
+    return { content: [{ type: 'text', text: JSON.stringify(found) }] };
+  },
+);
+
+server.registerTool(
+  'tickets_get',
+  {
+    description: 'Get one ticket with its full conversation.',
+    inputSchema: z.object({
+      ticket_id: z.string().regex(/^T-\d+$/).describe('Ticket ID, like T-1042'),
+    }),
+    annotations: { readOnlyHint: true },
+  },
+  async ({ ticket_id }) => {
+    const ticket = TICKETS[ticket_id];
+    if (!ticket) {
+      // isError tells the model the call failed; the text says how to recover.
+      return {
+        content: [{ type: 'text', text: `No ticket ${ticket_id}. Use tickets_search first.` }],
+        isError: true,
+      };
+    }
+    return { content: [{ type: 'text', text: JSON.stringify({ id: ticket_id, ...ticket }) }] };
+  },
+);
+
+await server.connect(new StdioServerTransport());
+```
+
+```json title="building-an-mcp-server/package.json"
+{
+  "name": "tickets-server-ts",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "tsc",
+    "start": "node tickets_server.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "^2.6.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "^7.1.2"
+  }
+}
+```
+
+```sh
+npm install
+npm run check   # tsc, type-checking only
+npm start       # node runs the .ts file directly
+```
+
+Node.js 24 or later runs TypeScript files directly by stripping the types, which is
+why `tsconfig.json` sets `erasableSyntaxOnly` and `allowImportingTsExtensions`. This
+version has the two read tools. `tsc` passed on it, and a Python client over stdio got
+its two tools, the search result, the "No ticket" error, and a validation error for
+`ticket_id: "bad"`.
+
+  </TabItem>
+</Tabs>
+
+## Running locally and remotely
+
+**stdio** is the default: the client starts `tickets_server.py` as a subprocess and
+talks over standard input and output. Nothing listens on a port. That's what Claude
+Code and other local hosts use.
+
+**Streamable HTTP** runs it as a web service:
+
+```sh
+cd building-an-mcp-server
+uv run tickets_server.py --http
+```
+
+The server listens on `http://127.0.0.1:8000/mcp`. It binds to localhost because it has
+no authentication yet. Before anyone else can reach it, it needs HTTPS and
+authorization, which the [next lesson](/agents/model-context-protocol/connecting-mcp-clients/)
+adds.
+
+<Callout type="warning" title="Don't print to standard output in a stdio server">
+  In a stdio server, standard output carries the protocol. A stray `print()` corrupts
+  it and the client disconnects. Log to standard error, or to a file.
+</Callout>
+
+## Testing and debugging
+
+**Test in memory**, as a client would use it, with no process or network:
+
+```python title="building-an-mcp-server/test_tickets.py"
+"""Test the server in memory, the way a client will use it: python test_tickets.py"""
+
+import anyio
+from mcp import Client
+
+from tickets_server import TICKETS, mcp
+
+
+def text(result) -> str:
+    return " ".join(getattr(block, "text", "") for block in result.content)
+
+
+async def main() -> int:
+    failures = 0
+
+    def check(name: str, ok: bool, detail: str = "") -> None:
+        nonlocal failures
+        failures += not ok
+        print(f"{'PASS' if ok else 'FAIL'} {name} {detail}")
+
+    async with Client(mcp) as client:
+        tools = {t.name: t for t in (await client.list_tools()).tools}
+        check("four tools", len(tools) == 4, str(sorted(tools)))
+        for name, tool in tools.items():
+            props = tool.input_schema.get("properties", {})
+            undocumented = [p for p, spec in props.items() if "description" not in spec]
+            check(f"{name} has a description", bool(tool.description))
+            check(f"{name} params described", not undocumented, str(undocumented))
+        hints = tools["tickets_search"].annotations
+        check("search is read-only", hints is not None and hints.read_only_hint is True)
+
+        found = await client.call_tool("tickets_search", {"text": "SO-104233", "status": "any"})
+        check(
+            "search finds both tickets",
+            found.structured_content is not None and len(found.structured_content["result"]) == 2,
+        )
+
+        missing = await client.call_tool("tickets_get", {"ticket_id": "T-9999"})
+        check("unknown ticket is a tool error", missing.is_error, text(missing))
+
+        bad = await client.call_tool("tickets_get", {"ticket_id": "1042"})
+        check("bad ID fails validation", bad.is_error, text(bad)[:90])
+
+        await client.call_tool(
+            "tickets_add_note",
+            {
+                "ticket_id": "T-1042",
+                "note": "Asked for a photo of the base.",
+                "visibility": "internal",
+            },
+        )
+        check("note added", TICKETS["T-1042"]["messages"][-1]["visibility"] == "internal")
+
+        page = await client.read_resource("ticket://T-1043")
+        check("resource renders", "cracked case" in getattr(page.contents[0], "text", ""))
+
+        prompt = await client.get_prompt("triage", {"ticket_id": "T-1043"})
+        check("prompt renders", "T-1043" in getattr(prompt.messages[0].content, "text", ""))
+    return failures
+
+
+if __name__ == "__main__":
+    raise SystemExit(anyio.run(main))
+```
+
+```sh
+uv run test_tickets.py
+```
+
+It printed 16 PASS lines and exited with code 0. The checks cover the schema, not only
+the behaviour: every tool has a description, every parameter is described, and the read
+tools are marked read-only. The first version of this server failed one of them,
+because `note` had no description. The SDK also logs each failing call to standard
+error, which is how you'd see these two in a real client:
+
+```txt wrap=false
+Tool 'tickets_get' failed: 'Error executing tool tickets_get: No ticket T-9999. Use tickets_search to find the right ID.'
+Tool 'tickets_get' rejected arguments: ['ticket_id']
+```
+
+**Use the Inspector** to call the server by hand. Its CLI mode is the quickest way to
+see exactly what a client gets:
+
+```sh
+npx -y @modelcontextprotocol/inspector --cli uv run tickets_server.py --method tools/list
+npx -y @modelcontextprotocol/inspector --cli uv run tickets_server.py --method tools/call --tool-name tickets_get --tool-arg ticket_id=T-1042
+```
+
+The second printed the ticket twice: as text `content`, for any client, and as
+`structuredContent`, because the tool returns a dict:
+
+```json
+{
+  "content": [{ "type": "text", "text": "{\"id\":\"T-1042\",\"subject\":\"Kettle KT-200 won't switch on\",...}" }],
+  "structuredContent": {
+    "id": "T-1042",
+    "subject": "Kettle KT-200 won't switch on",
+    "customer": "sam@example.com",
+    "status": "open",
+    "priority": "normal",
+    "updated": "2026-12-22",
+    "messages": [{ "from": "customer", "text": "Bought it last week; the light comes on but it never heats. Order SO-104233." }]
+  },
+  "isError": false
+}
+```
+
+The text is shortened here. With the HTTP server running, point the Inspector at it
+instead:
+
+```sh
+npx -y @modelcontextprotocol/inspector --cli --server-url http://127.0.0.1:8000/mcp --transport http --method tools/list
+```
+
+Without `--cli`, the Inspector opens a web interface for browsing tools, resources, and
+prompts.
+
+<Callout type="in-the-field">
+  Hand over the server with its tests. The customer's team will change it, often by
+  adding a parameter without a description or a write tool without a warning. A test
+  that fails on an undocumented parameter catches that in their CI, long after you've
+  left.
+</Callout>
+
+<Callout type="interview-angle">
+  Asked how you'd build an MCP server, describe the schema work: a description on every
+  parameter, enums for closed sets, patterns for IDs, limits, and read-only annotations.
+  Then testing: an in-memory client in CI, checking schemas as well as behaviour, and
+  the Inspector for manual checks. Mention that stdio servers must never print to
+  standard output.
+</Callout>
+
+<Exercise title="An MCP server for a ticketing system" minutes={35}>
+  The triage agent needs to find urgent tickets.
+
+  1. Add a `priority` filter to `tickets_search`: `high`, `normal`, or `any`, defaulting
+     to `any`.
+  2. Add a test that a search for "SO-104233" with priority `high` returns only T-1043.
+  3. Check the new parameter in the Inspector's `tools/list` output.
+
+  <div slot="hint">
+    Follow the pattern of the `status` parameter: an `Annotated` `Literal` with a
+    `Field` description and a default. Search results are in
+    `result.structured_content["result"]`.
+  </div>
+
+  <div slot="solution">
+
+  The new parameter, after `status`:
+
+  ```python
+  priority: Annotated[
+      Literal["high", "normal", "any"], Field(description="Only tickets with this priority")
+  ] = "any",
+  ```
+
+  and the condition in the loop:
+
+  ```python
+  if (
+      any(w in haystack for w in words)
+      and status in ("any", t["status"])
+      and priority in ("any", t["priority"])
+  ):
+  ```
+
+  The test, before the `missing` check:
+
+  ```python
+  urgent = await client.call_tool("tickets_search", {"text": "SO-104233", "priority": "high"})
+  ids = [t["id"] for t in (urgent.structured_content or {}).get("result", [])]
+  check("priority filter", ids == ["T-1043"], str(ids))
+  ```
+
+  With those changes the tests printed 17 PASS lines, including
+  `PASS priority filter ['T-1043']`, and pyright reported no errors. The existing test
+  that every parameter has a description also covers the new one. In the Inspector's
+  `tools/list` output, `priority` appears with its enum and description: that's what
+  the triage agent will read when it decides how to search.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Use the official SDK in the language of the system or its owners: `mcp` for Python,
+  `@modelcontextprotocol/server` for TypeScript.
+- Give every parameter a description, use enums and patterns, put limits in the
+  schema, and return errors that say what to do next.
+- Mark read-only tools with annotations, and say in descriptions what can't be undone.
+- Run over stdio for local hosts and Streamable HTTP for remote ones, bound to
+  localhost until it has HTTPS and authorization.
+- Test in memory in CI, schemas included, and check by hand with the Inspector.
+</KeyTakeaways>

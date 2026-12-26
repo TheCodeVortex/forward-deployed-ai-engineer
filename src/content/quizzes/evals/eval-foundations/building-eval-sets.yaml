@@ -1,0 +1,33 @@
+questions:
+  - prompt: Which cases are most valuable to start an eval set with?
+    options:
+      - Real conversations that went wrong, with personal data removed
+      - Cases a model generates from the product catalogue
+      - The questions from the sales demo
+      - Benchmark questions from a public dataset
+    answer: 0
+    explanation: Real failures show what matters to the customer and where the system breaks. Successes, edge cases, and reviewed synthetic cases come after.
+  - prompt: Why split cases into dev and test by hashing each case's ID?
+    options:
+      - Hashing is faster than shuffling
+      - It keeps the test split secret from the model
+      - Adding new cases never moves an existing case between splits, so results stay comparable
+      - It balances categories automatically
+    answer: 2
+    explanation: A random shuffle reassigns cases each time the set grows. A hash of the ID gives each case a fixed split.
+  - prompt: The assistant passes 98% of synthetic cases and 78% of production cases. What's the likeliest explanation?
+    options:
+      - The assistant is better than the production numbers suggest
+      - The synthetic cases are easier than real traffic and shouldn't be pooled with it
+      - The production cases are mislabelled
+      - The grader is broken
+    answer: 1
+    explanation: Model-written variations tend to be cleaner than real messages. Report sources separately and keep synthetic cases a reviewed minority.
+  - prompt: An eval case has no must_mention, no must_not, and escalate false. What's wrong with it?
+    options:
+      - Nothing; it tests that the assistant doesn't escalate
+      - It's too short
+      - It should be in the test split
+      - Almost any reply passes it, so it measures nothing; give it an expectation
+    answer: 3
+    explanation: A case should be able to fail. check_set.py flags cases with nothing to grade.

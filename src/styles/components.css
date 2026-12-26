@@ -1,0 +1,347 @@
+/*
+ * Styles for React islands (Quiz, runners) and build-time output (Mermaid), which
+ * can't use Astro's scoped <style>. Astro components keep their own scoped styles.
+ */
+@layer components {
+  /* ── Quiz ─────────────────────────────────────────────────────────────── */
+  .fp-quiz {
+    margin-block: 2.5rem;
+    border: 1px solid var(--fp-border);
+    border-radius: var(--fp-radius);
+    background: var(--fp-surface);
+    overflow: hidden;
+  }
+  .fp-quiz__header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: end;
+    justify-content: space-between;
+    gap: 0.5rem 1rem;
+    padding: 1.125rem 1.25rem;
+    border-bottom: 1px solid var(--fp-border);
+  }
+  .fp-quiz__eyebrow {
+    margin: 0;
+    color: var(--fp-accent);
+    font-size: var(--fp-text-xs);
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+  .fp-quiz__title {
+    margin: 0.25rem 0 0;
+    color: var(--fp-text-strong);
+    font-size: var(--fp-text-lg);
+    font-weight: 650;
+    letter-spacing: -0.01em;
+  }
+  .fp-quiz__meta {
+    margin: 0;
+    color: var(--fp-text-subtle);
+    font-size: var(--fp-text-sm);
+  }
+  .fp-quiz__list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .fp-quiz__question {
+    display: grid;
+    gap: 0.875rem;
+    padding: 1.25rem;
+  }
+  .fp-quiz__question + .fp-quiz__question {
+    border-top: 1px solid var(--fp-border);
+  }
+  .fp-quiz__prompt {
+    margin: 0;
+    color: var(--fp-text-strong);
+    font-weight: 600;
+    line-height: 1.5;
+  }
+  .fp-quiz__num {
+    color: var(--fp-text-subtle);
+  }
+  .fp-quiz__option {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.625rem 0.875rem;
+    border: 1px solid var(--fp-border);
+    border-radius: var(--fp-radius-sm);
+    background: var(--fp-bg);
+    color: var(--fp-text);
+    cursor: pointer;
+    transition:
+      border-color var(--fp-duration) var(--fp-ease),
+      background-color var(--fp-duration) var(--fp-ease);
+  }
+  .fp-quiz__option:hover {
+    border-color: var(--fp-border-strong);
+  }
+  .fp-quiz__option:has([data-state='checked']) {
+    border-color: var(--fp-accent);
+    background: color-mix(in srgb, var(--fp-accent) 6%, var(--fp-bg));
+  }
+  .fp-quiz__option:has(:disabled) {
+    cursor: default;
+  }
+  .fp-quiz__option.is-correct {
+    border-color: var(--fp-tip);
+    background: color-mix(in srgb, var(--fp-tip) 10%, var(--fp-bg));
+  }
+  .fp-quiz__option.is-wrong {
+    border-color: #ef4444;
+    background: color-mix(in srgb, #ef4444 9%, var(--fp-bg));
+  }
+  .fp-quiz__mark {
+    margin-inline-start: auto;
+    flex-shrink: 0;
+    width: 18px;
+    height: 18px;
+  }
+  .is-correct .fp-quiz__mark {
+    color: var(--fp-tip);
+  }
+  .is-wrong .fp-quiz__mark {
+    color: #ef4444;
+  }
+  .fp-quiz__feedback {
+    padding: 0.75rem 0.875rem;
+    border-radius: var(--fp-radius-sm);
+    border-inline-start: 3px solid var(--fp-tip);
+    background: color-mix(in srgb, var(--fp-tip) 7%, var(--fp-bg));
+  }
+  .fp-quiz__feedback.is-wrong {
+    border-inline-start-color: var(--fp-warning);
+    background: color-mix(in srgb, var(--fp-warning) 7%, var(--fp-bg));
+  }
+  .fp-quiz__feedback p {
+    margin: 0;
+  }
+  .fp-quiz__verdict {
+    color: var(--fp-text-strong);
+    font-weight: 600;
+  }
+  .fp-quiz__footer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem 1rem;
+    padding: 0.875rem 1.25rem;
+    border-top: 1px solid var(--fp-border);
+    background: var(--fp-surface-2);
+    color: var(--fp-text-muted);
+    font-size: var(--fp-text-sm);
+  }
+  .fp-quiz__footer p {
+    margin: 0;
+  }
+
+  /* ── Code runners (Playground, PyRunner) ─────────────────────────────── */
+  .fp-runner {
+    margin-block: 1.5rem;
+  }
+  .fp-runner .expressive-code {
+    margin: 0;
+  }
+  .fp-runner [data-static-code] > * + * {
+    margin-top: 0.75rem;
+  }
+  .fp-runner__toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 0.75rem;
+    margin-top: 0.75rem;
+  }
+  .fp-runner__note,
+  .fp-runner__status {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    margin: 0;
+    color: var(--fp-text-subtle);
+    font-size: var(--fp-text-sm);
+  }
+  .fp-runner__note svg,
+  .fp-runner__status svg {
+    width: 16px;
+    height: 16px;
+  }
+  .fp-runner__live {
+    border: 1px solid var(--fp-border);
+    border-radius: var(--fp-radius);
+    overflow: hidden;
+  }
+  .fp-runner__live .sp-layout {
+    border: 0;
+    border-radius: 0;
+  }
+  .fp-runner__editor {
+    display: block;
+    width: 100%;
+    padding: 1rem 1.25rem;
+    border: 1px solid var(--fp-border-strong);
+    border-radius: var(--fp-radius);
+    background: var(--fp-surface);
+    color: var(--fp-text-strong);
+    font-family: var(--sl-font-mono);
+    font-size: 0.90625rem;
+    line-height: 1.7;
+    tab-size: 4;
+    resize: vertical;
+  }
+  .fp-runner__output {
+    margin-top: 0.75rem;
+    padding: 0.875rem 1rem;
+    border: 1px solid var(--fp-border);
+    border-radius: var(--fp-radius);
+    background: var(--fp-bg);
+    font-family: var(--sl-font-mono);
+    font-size: 0.875rem;
+    line-height: 1.6;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    max-height: 20rem;
+    overflow: auto;
+  }
+  .fp-runner__output .is-stdout {
+    color: var(--fp-text-strong);
+  }
+  .fp-runner__output .is-stderr {
+    color: #ef4444;
+  }
+  [data-theme='light'] .fp-runner__output .is-stderr {
+    color: #b91c1c;
+  }
+  .fp-runner__output .is-info {
+    color: var(--fp-text-subtle);
+    font-style: italic;
+  }
+
+  /* ── Mermaid diagrams (src/lib/remark-mermaid.ts) ────────────────────── */
+  .fp-mermaid {
+    margin: 1.75rem 0;
+    padding: 1.25rem;
+    border: 1px solid var(--fp-border);
+    border-radius: var(--fp-radius);
+    background: var(--fp-bg);
+    overflow-x: auto;
+  }
+  .fp-mermaid__svg svg {
+    display: block;
+    margin-inline: auto;
+    max-width: 100%;
+    height: auto;
+  }
+  [data-theme='dark'] .fp-mermaid__light,
+  [data-theme='light'] .fp-mermaid__dark {
+    display: none;
+  }
+  .fp-mermaid figcaption {
+    margin-top: 0.875rem;
+    text-align: center;
+    color: var(--fp-text-muted);
+    font-size: var(--fp-text-sm);
+  }
+
+  /* ── Search dialog (Starlight + Pagefind), restyled (decision D2) ────── */
+  site-search dialog {
+    border: 1px solid var(--fp-border-strong);
+    border-radius: 14px;
+    background: var(--fp-surface);
+    box-shadow: 0 24px 64px -16px rgb(0 0 0 / 0.5);
+  }
+  site-search dialog::backdrop {
+    background: color-mix(in srgb, var(--fp-bg) 70%, transparent);
+    backdrop-filter: blur(6px);
+  }
+  site-search .dialog-frame {
+    --pagefind-ui-background: var(--fp-surface);
+    --pagefind-ui-border: var(--fp-border);
+    --pagefind-ui-border-radius: var(--fp-radius-sm);
+  }
+  site-search button[data-open-modal] {
+    border-radius: var(--fp-radius-sm);
+    border-color: var(--fp-border);
+    background: var(--fp-surface);
+    color: var(--fp-text-subtle);
+    transition: border-color var(--fp-duration) var(--fp-ease);
+  }
+  /* The shortcut hint sits on gray-6: muted text keeps it ≥ 6:1 in both themes. */
+  site-search button[data-open-modal] > kbd {
+    color: var(--fp-text-muted);
+  }
+  /* A highlighted FileTree entry is accent-colored; bold names inherit its inverted text. */
+  .sl-markdown-content starlight-file-tree .highlight strong {
+    color: inherit;
+  }
+  site-search button[data-open-modal]:hover {
+    border-color: var(--fp-border-strong);
+    color: var(--fp-text-strong);
+  }
+  #starlight__search .pagefind-ui__search-input {
+    border-radius: var(--fp-radius-sm);
+  }
+  #starlight__search .pagefind-ui__result-link {
+    color: var(--fp-text-strong);
+  }
+  #starlight__search .pagefind-ui__result-inner > .pagefind-ui__result-link,
+  #starlight__search .pagefind-ui__result-nested {
+    border-radius: var(--fp-radius-sm);
+  }
+  #starlight__search mark {
+    background: none;
+    color: var(--fp-accent);
+    font-weight: 600;
+  }
+
+  /* ── Starlight built-ins: Cards, LinkCards, Tabs, Steps ──────────────── */
+  .sl-markdown-content .card {
+    border: 1px solid var(--fp-border);
+    border-radius: var(--fp-radius);
+    background: var(--fp-surface);
+    box-shadow: none;
+  }
+  .sl-markdown-content .card .icon {
+    border-radius: var(--fp-radius-sm);
+    background: var(--fp-accent-soft);
+    color: var(--fp-accent);
+    border: 0;
+  }
+  .sl-markdown-content .sl-link-card {
+    border: 1px solid var(--fp-border);
+    border-radius: var(--fp-radius);
+    background: var(--fp-surface);
+    box-shadow: none;
+    transition: border-color var(--fp-duration) var(--fp-ease);
+  }
+  .sl-markdown-content .sl-link-card:hover {
+    border-color: var(--fp-accent);
+    background: var(--fp-surface);
+  }
+  .sl-markdown-content starlight-tabs [role='tablist'] {
+    border-bottom: 1px solid var(--fp-border);
+  }
+  .sl-markdown-content starlight-tabs [role='tab'] {
+    font-size: var(--fp-text-sm);
+    font-weight: 500;
+    color: var(--fp-text-muted);
+  }
+  .sl-markdown-content starlight-tabs [role='tab'][aria-selected='true'] {
+    color: var(--fp-text-strong);
+    font-weight: 600;
+    border-color: var(--fp-accent);
+  }
+  .sl-markdown-content .sl-steps > li::before {
+    background: var(--fp-surface);
+    border: 1px solid var(--fp-border-strong);
+    color: var(--fp-text-strong);
+    font-weight: 600;
+  }
+  .sl-markdown-content .sl-steps > li::after {
+    background: var(--fp-border);
+  }
+}

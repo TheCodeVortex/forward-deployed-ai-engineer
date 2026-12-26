@@ -1,0 +1,8 @@
+dist/
+.astro/
+node_modules/
+package-lock.json
+# Lesson content is formatted by hand: Prettier reflows MDX prose and code samples.
+src/content/docs/**/*.mdx
+PROMPT.md
+PLAN.md

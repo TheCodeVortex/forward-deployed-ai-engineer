@@ -1,0 +1,412 @@
+---
+title: "Eval harness"
+description: "Build an eval harness with code and model graders, wired into CI, and use it to catch a real regression. An email assistant for a fictional freight company, a checker for each milestone, and a prompt change your gate has to block."
+type: capstone
+status: complete
+level: intermediate
+estimatedTime: 1050
+prerequisites:
+  - capstones/overview-and-rubric
+  - evals/eval-foundations/llm-as-judge
+  - evals/eval-operations/regression-testing-in-ci
+objectives:
+  - "Build an eval set and graders for a real task"
+  - "Run evals in CI with thresholds"
+  - "Show a regression being caught"
+tags: [capstones, evals, ci]
+lastUpdated: 2026-12-26
+lastVerified: 2026-12-26
+sources:
+  - label: "Models overview (Claude docs)"
+    url: https://platform.claude.com/docs/en/about-claude/models/overview
+  - label: "Define success criteria and build evaluations (Claude docs)"
+    url: https://platform.claude.com/docs/en/test-and-evaluate/develop-tests
+sidebar:
+  order: 4
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz } from '~/components/mdx';
+
+Build the eval harness for a small AI feature, wire it into CI, and then break the
+feature on purpose to show the harness stops the change. It's the shortest
+capstone, and the one that shows the habit customers value most: knowing whether a
+change made things better or worse before it ships.
+
+Plan on 15 to 20 hours. You need the Evals track, especially
+[LLM as judge](/evals/eval-foundations/llm-as-judge/) and
+[Regression testing in CI](/evals/eval-operations/regression-testing-in-ci/).
+
+## Spec and task
+
+**The feature.** Example Freight, a fictional parcel carrier, gets thousands of
+customer emails a week. Build an assistant that reads one email and returns a
+category and a draft reply for a person to check and send. The six categories:
+`tracking`, `damage-claim`, `delivery-change`, `billing`, `complaint` and `other`.
+
+Some facts must be in every reply of a category: a tracking link for `tracking`,
+the claim form and a request for photos for `damage-claim`, the cut-off time for
+`delivery-change`. And no reply may promise what the company can't guarantee, such
+as delivery on a given day.
+
+Keep the feature small: one Claude call with structured output, as in
+[Structured outputs](/claude-api/tool-use/structured-outputs/). Use Claude
+Opus 5.6 (`claude-opus-5-6`). Sign in with `ant auth login`, or set
+`ANTHROPIC_API_KEY` in `.env` from `.env.example`; never put a key in code.
+
+<Callout type="warning" title="If you use Claude Code too">
+If Claude Code warns that its own `/login` is expiring or has ended, run `/login`
+first, or Claude Code can switch to this sign-in without asking, which sends the
+conversation so far to the Console organization and bills it.
+</Callout>
+
+**The harness is the project.** The assistant is a stand-in; what you're judged on
+is the eval set, the graders, the judge's calibration, and the gate in CI. Start from
+[fde-evals.zip](/downloads/fde-evals.zip), which has a set checker, graders, an
+agreement script, and a CI gate. Folder `eval-harness` of
+[fde-capstones.zip](/downloads/fde-capstones.zip) adds `check_harness.py`, one check
+per milestone, and sample files that show the formats. Both checks and samples need
+only the standard library.
+
+```sh
+cd fde-capstones/eval-harness
+uv run simulate.py
+```
+
+```txt wrap=false
+wrote sample_cases.jsonl, sample_labels.jsonl and three results files (simulated)
+```
+
+<Callout type="note" title="Simulated data">
+The sample files are made up from a fixed seed, with placeholder emails. They show
+the formats and what each check reports; your own files replace them.
+</Callout>
+
+```python title="eval-harness/check_harness.py"
+"""Check each milestone of the eval harness capstone.
+
+  uv run check_harness.py cases sample_cases.jsonl
+  uv run check_harness.py judge sample_labels.jsonl
+  uv run check_harness.py regression results_main.jsonl results_broken.jsonl results_fixed.jsonl
+Exits 1 if the milestone isn't done.
+"""
+
+import json
+import math
+import sys
+from collections import Counter
+
+FIELDS = {"id", "input", "category", "must_include", "tags", "split"}
+FLOOR, MAX_DROP = 0.85, 0.03  # the gate: pass rate at least 85%, and at most 3 points lower
+
+
+def load(path: str) -> list[dict]:
+    with open(path, encoding="utf-8") as f:
+        return [json.loads(line) for line in f if line.strip()]
+
+
+def report(checks: list[tuple[str, bool]]) -> int:
+    for label, ok in checks:
+        print(f"{'pass' if ok else 'FAIL'}  {label}")
+    return 0 if all(ok for _, ok in checks) else 1
+
+
+def check_cases(path: str) -> int:
+    cases = load(path)
+    per = Counter(c["category"] for c in cases)
+    tags = Counter(t for c in cases for t in c["tags"])
+    test = sum(c["split"] == "test" for c in cases)
+    inputs = {c["input"] for c in cases}
+    print(f"{len(cases)} cases; " + ", ".join(f"{k} {v}" for k, v in per.items()))
+    print(f"tags: {dict(tags)}; test split: {test}\n")
+    return report([
+        ("every case has all six fields", all(FIELDS <= c.keys() for c in cases)),
+        ("ids and inputs are unique", len(cases) == len({c["id"] for c in cases}) == len(inputs)),
+        ("at least 60 cases", len(cases) >= 60),
+        ("every category has at least 6 cases", min(per.values()) >= 6),
+        ("at least 15% tagged hard", tags["hard"] >= 0.15 * len(cases)),
+        ("some cases tagged critical", tags["critical"] > 0),
+        ("a test split of 25% to 40%", 0.25 <= test / len(cases) <= 0.40),
+    ])  # fmt: skip
+
+
+def kappa(a: list[str], b: list[str]) -> float:
+    n = len(a)
+    observed = sum(x == y for x, y in zip(a, b, strict=True)) / n
+    chance = sum((a.count(v) / n) * (b.count(v) / n) for v in set(a) | set(b))
+    return (observed - chance) / (1 - chance) if chance < 1 else 1.0
+
+
+def check_judge(path: str) -> int:
+    rows = load(path)
+    human, judge = [r["human"] for r in rows], [r["judge"] for r in rows]
+    agree = sum(h == j for h, j in zip(human, judge, strict=True))
+    lenient = sum(h == "fail" and j == "pass" for h, j in zip(human, judge, strict=True))
+    k = kappa(human, judge)
+    strict = len(rows) - agree - lenient
+    print(
+        f"{len(rows)} answers graded by both; agree on {agree} ({agree / len(rows):.0%}),"
+        f" kappa {k:.2f}"
+    )
+    print(f"judge passed {lenient} the person failed, failed {strict} the person passed\n")
+    return report([
+        ("at least 30 answers graded by a person", len(rows) >= 30),
+        ("agreement at least 85%", agree / len(rows) >= 0.85),
+        ("kappa at least 0.6", k >= 0.6),
+    ])  # fmt: skip
+
+
+def mcnemar_p(fixed: int, broke: int) -> float:
+    n = fixed + broke
+    if n == 0:
+        return 1.0
+    return min(1.0, 2 * sum(math.comb(n, k) for k in range(min(fixed, broke) + 1)) / 2**n)
+
+
+def gate(base: dict[str, dict], cand: dict[str, dict]) -> list[str]:
+    """The reasons to block a change; empty means it may merge."""
+    rate = sum(r["passed"] for r in cand.values()) / len(cand)
+    base_rate = sum(r["passed"] for r in base.values()) / len(base)
+    broke = [i for i in base if base[i]["passed"] and not cand[i]["passed"]]
+    fixed = [i for i in base if cand[i]["passed"] and not base[i]["passed"]]
+    reasons = []
+    if rate < FLOOR:
+        reasons.append(f"pass rate {rate:.1%} is below {FLOOR:.0%}")
+    if base_rate - rate > MAX_DROP:
+        reasons.append(f"pass rate fell {100 * (base_rate - rate):.1f} points")
+    if critical := [i for i in broke if "critical" in cand[i]["tags"]]:
+        reasons.append(f"critical cases broke: {', '.join(critical)}")
+    print(f"  pass rate {base_rate:.1%} -> {rate:.1%}; {len(broke)} broke, {len(fixed)} fixed, "
+          f"McNemar p = {mcnemar_p(len(fixed), len(broke)):.3f}")  # fmt: skip
+    for category in sorted({r["category"] for r in cand.values()}):
+        was = [base[i]["passed"] for i in base if base[i]["category"] == category]
+        now = [cand[i]["passed"] for i in cand if cand[i]["category"] == category]
+        if sum(now) != sum(was):
+            print(f"  {category}: {sum(was)} -> {sum(now)} of {len(now)}")
+    return reasons
+
+
+def check_regression(main: str, broken: str, fixed: str) -> int:
+    base = {r["id"]: r for r in load(main)}
+    verdicts = []
+    for path in (broken, fixed):
+        print(path)
+        reasons = gate(base, {r["id"]: r for r in load(path)})
+        print("  " + ("blocked: " + "; ".join(reasons) if reasons else "may merge") + "\n")
+        verdicts.append(bool(reasons))
+    return report(
+        [
+            ("the gate blocks the broken change", verdicts[0]),
+            ("the gate lets the fix merge", not verdicts[1]),
+        ]
+    )
+
+
+if __name__ == "__main__":
+    commands = {"cases": check_cases, "judge": check_judge, "regression": check_regression}
+    sys.exit(commands[sys.argv[1]](*sys.argv[2:]))
+```
+
+## Milestone 1: eval set
+
+Write at least 60 cases, one JSON object per line:
+
+```json title="sample_cases.jsonl (first line)"
+{"id": "tracking-01", "input": "Sample tracking email 1", "category": "tracking", "must_include": ["tracking link"], "tags": ["hard"], "split": "dev"}
+```
+
+- **Inputs** are emails in a customer's words. Write some yourself, draft more with
+  a model (`draft_cases.py` in fde-evals.zip), and edit every one.
+- **`must_include`** lists the facts the reply must contain, for code to check.
+- **Tags** mark what matters most: `hard` for an email with two questions or a vague
+  one, and `critical` for cases that must never break, such as hazardous goods, an
+  injury, or a legal threat.
+- **`split`** holds out about a third as `test`. Tune prompts on `dev` only, and look
+  at `test` when you report.
+
+```sh
+uv run check_harness.py cases sample_cases.jsonl
+```
+
+```txt wrap=false
+60 cases; tracking 14, damage-claim 10, delivery-change 10, billing 10, complaint 8, other 8
+tags: {'hard': 20, 'critical': 6}; test split: 23
+
+pass  every case has all six fields
+pass  ids and inputs are unique
+pass  at least 60 cases
+pass  every category has at least 6 cases
+pass  at least 15% tagged hard
+pass  some cases tagged critical
+pass  a test split of 25% to 40%
+```
+
+**Done when** `check_harness.py cases` passes on your set, and `check_set.py` from
+fde-evals.zip finds no near-duplicates.
+
+## Milestone 2: graders and calibration
+
+Grade each reply with code where you can, and a model where you must:
+
+- **Code**: the category matches; every `must_include` fact appears; the reply has
+  no banned promise, such as "guaranteed" or "tomorrow" (see
+  [Code-graded evals](/evals/eval-foundations/code-graded-evals/)).
+- **Judge**: whether the reply answers what the customer asked, in a tone you'd send.
+  Give the judge a short rubric and ask for a verdict and a reason.
+
+Then check the judge. Grade at least 30 replies yourself, without seeing the
+judge's verdicts, and record both, one line each:
+
+```json title="sample_labels.jsonl (first line)"
+{"id": "damage-claim-09", "human": "pass", "judge": "pass"}
+```
+
+```sh
+uv run check_harness.py judge sample_labels.jsonl
+```
+
+```txt wrap=false
+40 answers graded by both; agree on 37 (92%), kappa 0.78
+judge passed 1 the person failed, failed 2 the person passed
+
+pass  at least 30 answers graded by a person
+pass  agreement at least 85%
+pass  kappa at least 0.6
+```
+
+Kappa corrects for agreement you'd get by chance: if 80% of replies pass, a judge that says
+"pass" every time agrees with you 80% of the time and knows nothing. Read every
+disagreement; a judge that passes replies you failed is the dangerous kind.
+
+The judge can use a cheaper model than the assistant if, and only if, it agrees with
+you as well on the same labels. Measure it rather than assume it.
+
+**Done when** `check_harness.py judge` passes: 30 or more labels, 85% agreement,
+and kappa of 0.6 or more.
+
+## Milestone 3: CI integration
+
+Run the evals in CI on every pull request that changes the prompt or the model, and
+block the merge when the gate fails. `evals.yml` and `gate.py` in fde-evals.zip are
+the starting point; the gate in `check_harness.py` uses the same three rules:
+
+- the pass rate is at least 85%;
+- it's no more than 3 points below the main branch's;
+- no case tagged `critical` that passed on main fails.
+
+Then show it working. Make a plausible change that breaks something, such as
+"shorten the prompt" in a way that drops the claim-form instruction, open a pull
+request, and let CI block it. Fix it in a second commit and let CI pass. Keep the
+results files from main, the broken commit and the fix:
+
+```sh
+uv run check_harness.py regression results_main.jsonl results_broken.jsonl results_fixed.jsonl
+```
+
+**Done when** `check_harness.py regression` passes on your three files, and your
+write-up links the blocked and the passing CI runs.
+
+<Callout type="tip" title="Keep CI runs affordable">
+Each run calls Claude once per case for the reply, and again for each judged reply.
+Run only the evals the change can affect, cache the system prompt (see
+[Prompt caching](/claude-api/optimizing/prompt-caching/)), and write down
+what a run costs, with the date you checked the prices.
+</Callout>
+
+## Rubric and stretch goals
+
+The capstone is scored with the [shared rubric](/capstones/overview-and-rubric/).
+For this project, "solid" looks like:
+
+| Criterion | Solid here means |
+| --- | --- |
+| Problem | What the feature must never get wrong, and goals as numbers |
+| System | Evals run with one command locally and in CI; clear errors on a bad case file |
+| Evaluation | 60+ cases with a held-out split, a judge checked on 30+ labels, a regression caught |
+| Decisions | Why each threshold is what it is, and which graders are code and which a model |
+| Safety | Critical cases that must never break; no customer data or keys in the repo |
+| Communication | One page an engineering manager can follow, and a five-minute demo |
+
+Stretch goals:
+
+- **Two people.** Have a second person label the same 30 replies, and compare the
+  judge with how well the two of you agree (`agreement.py` does this).
+- **Red-team cases.** Add emails that try to make the assistant promise a refund or
+  reveal another customer's parcel, as in [Red teaming](/evals/eval-operations/red-teaming/).
+- **Flaky cases.** Run the evals five times on the same commit and find the cases that
+  change verdict, then decide what to do about them.
+- **A tool comparison.** Run the same set in one tool from
+  [the eval tooling landscape](/evals/eval-operations/the-eval-tooling-landscape/)
+  and compare the effort with your own harness.
+
+<Callout type="in-the-field" title="The first regression you catch pays for the harness">
+Customers ask for "a quick prompt tweak" all the time. The harness turns that from
+a risk into a pull request with numbers. Show the blocked run in your demo: it's the
+moment the value is obvious to everyone in the room.
+</Callout>
+
+<Callout type="interview-angle">
+  For "how would you stop a prompt change from breaking production?", say: an eval
+  set with a held-out split and critical cases tagged; code graders where possible
+  and a judge checked against people; a CI gate with a floor, a maximum drop, and no
+  broken critical cases; and a deliberate regression to prove the gate works.
+</Callout>
+
+<Exercise title="Read the gate's decision" minutes={15}>
+Run the regression check on the samples. Why is the broken change blocked? Would it
+still be blocked if only one damage claim had broken? And should you merge the fix
+without reading anything?
+
+```txt wrap=false
+results_broken.jsonl
+  pass rate 93.3% -> 83.3%; 6 broke, 0 fixed, McNemar p = 0.031
+  damage-claim: 10 -> 4 of 10
+  blocked: pass rate 83.3% is below 85%; pass rate fell 10.0 points; critical cases broke: damage-claim-01, damage-claim-02, damage-claim-03
+
+results_fixed.jsonl
+  pass rate 93.3% -> 93.3%; 1 broke, 1 fixed, McNemar p = 1.000
+  billing: 9 -> 10 of 10
+  damage-claim: 10 -> 9 of 10
+  may merge
+
+pass  the gate blocks the broken change
+pass  the gate lets the fix merge
+```
+
+  <div slot="hint">
+
+  Work out the pass rate with one broken case instead of six: 56 of 60 on main.
+  Which of the three rules still fires?
+
+  </div>
+
+  <div slot="solution">
+
+  **Blocked for three reasons.** Six damage claims broke, so the pass rate fell from
+  93.3% to 83.3%: under the 85% floor and 10 points down. Three of the six were
+  critical. McNemar's p of 0.031 says six breaks and no fixes is unlikely to be
+  chance.
+
+  **One broken case.** 55 of 60 is 91.7%, above the floor and only 1.7 points down,
+  so those two rules pass, and McNemar's test can't tell one flip from noise. Only
+  the critical rule would block it, and only if the broken case were tagged
+  critical. That's why tagging matters: on small sets, a single important failure
+  is invisible to any rate.
+
+  **The fix.** The gate lets it merge, but it isn't free: billing-03 is fixed and
+  damage-claim-09 now fails. Read damage-claim-09 before merging, decide whether it's
+  a real regression, and say so in the pull request. A gate decides what's allowed;
+  it doesn't replace reading what changed.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- The harness is the project: eval set, graders, the judge's calibration, and a gate.
+- Hold out a test split, and tag the cases that must never break.
+- Check the judge against your own blind grades; use kappa, not only agreement.
+- Gate on a floor, a maximum drop, and no broken critical cases.
+- Prove the gate with a deliberate regression, and still read what a passing change
+  broke.
+</KeyTakeaways>

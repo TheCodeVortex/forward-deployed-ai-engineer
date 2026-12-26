@@ -1,0 +1,378 @@
+---
+title: Types and Zod
+description: Use TypeScript types for design-time safety, discriminated unions for data with several shapes, and Zod for runtime validation of API payloads, config, and model output.
+type: lesson
+status: complete
+level: beginner
+estimatedTime: 40
+prerequisites:
+  - foundations/production-typescript/node-and-ts-setup
+objectives:
+  - Explain what TypeScript types can and can't guarantee
+  - Model data with discriminated unions and narrow them safely
+  - Validate untrusted data at runtime with Zod
+  - Infer types from schemas so they never drift apart
+tags: [foundations, typescript, zod, validation]
+lastUpdated: 2026-12-25
+lastVerified: 2026-12-25
+sources:
+  - label: Zod documentation
+    url: https://zod.dev/
+  - label: Narrowing (TypeScript handbook)
+    url: https://www.typescriptlang.org/docs/handbook/2/narrowing.html
+  - label: Structured outputs (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/structured-outputs
+sidebar:
+  order: 2
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz } from '~/components/mdx';
+
+TypeScript catches a whole class of bugs before your code runs. But its types
+disappear when the code runs, and integration code is full of data TypeScript has
+never seen: API responses, webhook bodies, environment variables, model output. This
+lesson covers both halves: types for your own code, and **Zod** for checking data at
+the edges.
+
+It's the TypeScript version of [Typing and Pydantic](/foundations/production-python/typing-and-pydantic/).
+If you've read that, the ideas are the same.
+
+## What types can and can't guarantee
+
+Types check that your code is consistent with itself. They can't check the outside
+world. Look at this:
+
+```ts
+interface Ticket {
+  id: number;
+  subject: string;
+  assignee: { email: string } | null;
+}
+
+const response = await fetch("https://helpdesk.example.com/api/tickets/42");
+const ticket = (await response.json()) as Ticket; // a promise, not a check
+console.log(ticket.subject.toUpperCase());
+```
+
+`response.json()` returns `any`, and `as Ticket` tells the compiler to trust you. If
+the API returns `{"error": "not found"}`, or renames `subject` to `title`, this
+compiles fine and crashes at runtime with
+`TypeError: Cannot read properties of undefined`. Worse, sometimes it doesn't crash,
+and a wrong value travels through your system.
+
+The rule: **every `as` on external data is a bug waiting to happen.** Validate
+instead.
+
+## Discriminated unions and narrowing
+
+Before validation, one type pattern does a lot of work in integration code. When data
+can take several shapes, give each shape a literal `type` field and make a union:
+
+```ts title="events.ts"
+type HelpdeskEvent =
+  | { type: "ticket.created"; ticketId: number; subject: string }
+  | { type: "ticket.assigned"; ticketId: number; assignee: string }
+  | { type: "ticket.closed"; ticketId: number; resolution: string };
+
+export function describe(event: HelpdeskEvent): string {
+  switch (event.type) {
+    case "ticket.created":
+      return `New ticket #${event.ticketId}: ${event.subject}`;
+    case "ticket.assigned":
+      return `#${event.ticketId} assigned to ${event.assignee}`;
+    case "ticket.closed":
+      return `#${event.ticketId} closed: ${event.resolution}`;
+    default:
+      return event satisfies never; // compile error if a case is missing
+  }
+}
+
+console.log(describe({ type: "ticket.closed", ticketId: 7, resolution: "refunded" }));
+```
+
+Inside each `case`, TypeScript **narrows** `event` to that one shape, so
+`event.subject` only works in the `ticket.created` branch. The `satisfies never`
+line is an exhaustiveness check: add a `ticket.reopened` variant to the union and
+forget to handle it, and the compiler points straight at this line.
+
+Other ways to narrow:
+
+```ts
+function label(value: string | number | null): string {
+  if (value === null) return "none"; // equality
+  if (typeof value === "number") return value.toFixed(2); // typeof
+  return value.trim(); // only string is left
+}
+
+console.log(label(null), label(3.14159), label("  open "));
+```
+
+## Zod: schemas that check data at runtime
+
+[Zod](https://zod.dev/) describes the shape of data once, then gives you both a
+runtime check and a TypeScript type from that one description.
+
+```bash
+npm install zod
+```
+
+```ts title="ticket.ts"
+import { z } from "zod";
+
+export const Ticket = z.object({
+  id: z.number().int().positive(),
+  subject: z.string().min(1).max(200),
+  requester: z.email(),
+  priority: z.enum(["low", "normal", "urgent"]).default("normal"),
+  tags: z.array(z.string()).default([]),
+  createdAt: z.iso.datetime(),
+});
+
+export type Ticket = z.infer<typeof Ticket>; // the type, derived from the schema
+
+const result = Ticket.safeParse({ id: 4812, subject: "", requester: "dana" });
+if (!result.success) {
+  console.log(z.prettifyError(result.error));
+} else {
+  console.log(result.data.priority);
+}
+```
+
+```text
+✖ Too small: expected string to have >=1 characters
+  → at subject
+✖ Invalid email address
+  → at requester
+✖ Invalid input: expected string, received undefined
+  → at createdAt
+```
+
+The schema and the type have the same name, `Ticket`. That's a common convention:
+TypeScript knows from context whether you mean the value (the schema) or the type.
+Because the type comes from the schema, they can't drift apart.
+
+Two ways to run a schema:
+
+| Method | On invalid data | Use when |
+| ------ | --------------- | -------- |
+| `Ticket.parse(data)` | Throws a `ZodError` | Invalid data is a bug, and you want it to fail loudly |
+| `Ticket.safeParse(data)` | Returns `{ success: false, error }` | You'll handle invalid data, for example by returning a 400 |
+
+Now the `fetch` example from earlier is safe:
+
+```ts
+import { Ticket } from "./ticket.ts";
+
+const response = await fetch("https://helpdesk.example.com/api/tickets/42");
+const ticket = Ticket.parse(await response.json()); // throws if the shape is wrong
+console.log(ticket.subject.toUpperCase()); // guaranteed to be a string
+```
+
+### Coercion and transforms
+
+Data from query strings, CSV files, and environment variables is always text. Use
+`z.coerce` to convert it, and `.transform()` to clean values as they're parsed:
+
+```ts title="config.ts"
+import { z } from "zod";
+
+const Config = z.object({
+  HELPDESK_URL: z.url(),
+  HELPDESK_TOKEN: z.string().min(1),
+  MAX_CONCURRENCY: z.coerce.number().int().min(1).max(50).default(8),
+  DEBUG: z.stringbool().default(false), // "true", "1", "yes", "on" and their opposites
+});
+
+export const config = Config.parse(process.env); // fails at startup, not mid-request
+```
+
+Validating config at startup means a missing variable stops the service immediately
+with a clear message, instead of failing on the first request an hour later.
+
+Note `DEBUG`: `z.coerce.boolean()` would turn the string `"false"` into `true`,
+because any non-empty string is truthy. `z.stringbool()` understands the usual
+spellings, and rejects anything else, like `"maybe"`.
+
+## Validating webhooks and model output
+
+For a webhook that sends several event types, use `z.discriminatedUnion`. It picks the
+right schema from the `type` field and produces exactly the union type from the
+previous section:
+
+```ts title="webhook-events.ts"
+import { z } from "zod";
+
+const HelpdeskEvent = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("ticket.created"), ticketId: z.number(), subject: z.string() }),
+  z.object({ type: z.literal("ticket.closed"), ticketId: z.number(), resolution: z.string() }),
+]);
+type HelpdeskEvent = z.infer<typeof HelpdeskEvent>;
+
+const body: unknown = JSON.parse('{"type":"ticket.closed","ticketId":7,"resolution":"refunded"}');
+const event: HelpdeskEvent = HelpdeskEvent.parse(body);
+if (event.type === "ticket.closed") console.log(event.resolution);
+```
+
+Type untrusted input as `unknown`, not `any`. `unknown` forces you to validate
+before you use it.
+
+Model output is untrusted input too. The Anthropic TypeScript SDK takes a Zod schema
+directly and constrains the model's output to it:
+
+```ts title="triage.ts"
+import Anthropic from "@anthropic-ai/sdk";
+import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
+import { z } from "zod";
+
+const Triage = z.object({
+  category: z.enum(["billing", "bug", "how_to", "other"]),
+  summary: z.string(),
+  needsHuman: z.boolean(),
+});
+
+const client = new Anthropic();
+
+const response = await client.messages.parse({
+  model: "claude-opus-5-6",
+  max_tokens: 16000,
+  output_config: { effort: "low", format: zodOutputFormat(Triage) },
+  messages: [
+    {
+      role: "user",
+      content: "Triage this ticket: 'I was charged twice this month and nobody answers the phone.'",
+    },
+  ],
+});
+
+const triage = response.parsed_output; // typed from the schema, or null
+if (!triage) {
+  throw new Error(`No structured output (stop reason: ${response.stop_reason ?? "none"})`);
+}
+console.log(triage.category, triage.needsHuman);
+```
+
+`parsed_output` is `null` when there's nothing to parse, for example if the answer
+was cut off or refused, so check it. In rare cases the output doesn't match the schema:
+the stop reason is then `schema_enforcement_failed`, and `parse()` can throw an
+`AnthropicError` instead of returning, so unattended code should catch it and retry
+once. [Structured outputs](/claude-api/tool-use/structured-outputs/)
+covers this in depth. With any other model or provider, call `Triage.safeParse()` on
+the parsed JSON text yourself.
+
+<Callout type="in-the-field">
+  Keep schemas for a customer's API in one file, and add a test that parses a real
+  (anonymized) response captured from their sandbox. When their API changes, that
+  test fails in CI with a clear Zod error, instead of a confusing `undefined` in
+  production a week later.
+</Callout>
+
+<Callout type="interview-angle">
+  "What's the difference between TypeScript types and runtime validation?" is a
+  common screening question. Types are erased at compile time and only check your own
+  code. Validation checks data at runtime, at every boundary where data enters the
+  system. A schema library like Zod gives you both from one definition.
+</Callout>
+
+<Exercise title="A typed, validated API client" minutes={30}>
+  Write `getTicket(baseUrl, id)` for a helpdesk API that:
+
+  - Calls `GET {baseUrl}/api/tickets/{id}` with `fetch`.
+  - Returns `{ ok: true, ticket }` on success, where `ticket` is validated with Zod.
+  - Returns `{ ok: false, error: "not_found" }` on a 404, and
+    `{ ok: false, error: "invalid_response", details }` when the body doesn't match
+    the schema.
+  - Throws on any other HTTP error.
+
+  Test it against a small local server built with `node:http` that returns a valid
+  ticket, a 404, and a malformed ticket.
+
+  <div slot="hint">
+    Define the return type as a discriminated union on `ok`. Use `safeParse` so a bad
+    body becomes a value, not an exception. `server.listen(0)` picks a free port, and
+    `server.address()` tells you which one.
+  </div>
+
+  <div slot="solution">
+
+  ```ts title="client.ts"
+  import { createServer } from "node:http";
+  import type { AddressInfo } from "node:net";
+  import { z } from "zod";
+
+  const Ticket = z.object({
+    id: z.number().int(),
+    subject: z.string(),
+    status: z.enum(["open", "pending", "closed"]),
+  });
+  type Ticket = z.infer<typeof Ticket>;
+
+  type GetTicketResult =
+    | { ok: true; ticket: Ticket }
+    | { ok: false; error: "not_found" }
+    | { ok: false; error: "invalid_response"; details: string };
+
+  export async function getTicket(baseUrl: string, id: number): Promise<GetTicketResult> {
+    const response = await fetch(`${baseUrl}/api/tickets/${id}`);
+    if (response.status === 404) return { ok: false, error: "not_found" };
+    if (!response.ok) throw new Error(`Helpdesk returned ${response.status}`);
+
+    const parsed = Ticket.safeParse(await response.json());
+    if (!parsed.success) {
+      return { ok: false, error: "invalid_response", details: z.prettifyError(parsed.error) };
+    }
+    return { ok: true, ticket: parsed.data };
+  }
+
+  // A stand-in helpdesk: ticket 1 is valid, 2 is malformed, anything else is a 404.
+  const server = createServer((req, res) => {
+    const bodies: Record<string, object> = {
+      "/api/tickets/1": { id: 1, subject: "Login fails", status: "open" },
+      "/api/tickets/2": { id: 2, title: "Renamed field", status: "archived" },
+    };
+    const body = bodies[req.url ?? ""];
+    res.writeHead(body ? 200 : 404, { "content-type": "application/json" });
+    res.end(JSON.stringify(body ?? { error: "not found" }));
+  });
+  server.listen(0);
+  const { port } = server.address() as AddressInfo; // a value Node created, not external data
+  const base = `http://localhost:${port}`;
+
+  for (const id of [1, 2, 3]) {
+    const result = await getTicket(base, id);
+    if (result.ok) console.log(`#${id}: ${result.ticket.subject}`);
+    else if (result.error === "not_found") console.log(`#${id}: not found`);
+    else console.log(`#${id}: invalid response\n${result.details}`);
+  }
+  server.close();
+  ```
+
+  ```text
+  #1: Login fails
+  #2: invalid response
+  ✖ Invalid input: expected string, received undefined
+    → at subject
+  ✖ Invalid option: expected one of "open"|"pending"|"closed"
+    → at status
+  #3: not found
+  ```
+
+  Callers have to check `ok` before they can touch `ticket`, so the compiler makes
+  sure every failure case is handled.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Types are erased at runtime and only check your own code. `as` on external data
+  is a promise, not a check.
+- Use discriminated unions for data with several shapes, and `satisfies never` to
+  make sure every case is handled.
+- Validate every boundary with Zod, and derive types with `z.infer` so the schema and
+  the type can't drift apart.
+- Type untrusted input as `unknown`, coerce config values carefully, and validate env
+  vars at startup.
+- Treat model output as untrusted: use `zodOutputFormat` with the Claude API, and
+  check for a `null` result.
+</KeyTakeaways>

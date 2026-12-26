@@ -1,0 +1,27 @@
+questions:
+  - prompt: Which event tells you why the model stopped generating?
+    options:
+      - message_start
+      - content_block_stop
+      - message_delta
+      - message_stop
+    answer: 2
+    explanation: message_delta carries the stop_reason (and final output token usage). message_stop only signals that the message is complete.
+
+  - prompt: A streamed response ends with stop_reason "max_tokens". What does that mean?
+    options:
+      - Claude finished its answer normally
+      - The answer was cut off at the max_tokens limit
+      - The request was declined
+      - The connection dropped
+    answer: 1
+    explanation: The model hit the ceiling you set. The text is incomplete, so raise max_tokens or ask for a shorter answer.
+
+  - prompt: Why is streaming the default for anything a person waits on?
+    options:
+      - It makes the model generate tokens faster
+      - It costs fewer tokens
+      - The first words appear almost immediately, and long requests don't time out
+      - It's the only way to get usage data
+    answer: 2
+    explanation: Streaming doesn't change generation speed or price. It cuts the time to first token and keeps long connections busy so they don't drop.

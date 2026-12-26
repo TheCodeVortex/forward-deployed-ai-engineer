@@ -1,0 +1,379 @@
+---
+title: Webhooks
+description: Receive webhooks reliably, by verifying signatures, acknowledging fast, processing in the background, and handling retries, duplicates, and out-of-order deliveries.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 45
+prerequisites:
+  - foundations/apis-and-integration/http-and-rest
+objectives:
+  - Explain how webhooks fail and what senders do about it
+  - Verify webhook signatures and reject replays
+  - Acknowledge fast and process work in the background
+  - Handle duplicate and out-of-order deliveries
+tags: [foundations, webhooks, integration, security]
+lastUpdated: 2026-12-25
+lastVerified: 2026-12-25
+sources:
+  - label: Standard Webhooks specification
+    url: https://www.standardwebhooks.com/
+  - label: FastAPI documentation
+    url: https://fastapi.tiangolo.com/
+sidebar:
+  order: 2
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz, Steps } from '~/components/mdx';
+
+A **webhook** is an HTTP request another system sends you when something happens: a
+ticket is created, a payment succeeds, a document is uploaded. Instead of asking
+"anything new?" every minute, you give the system a URL, and it calls you.
+
+Many AI features start with a webhook. A new support ticket triggers triage. A signed
+contract triggers extraction. A CRM update triggers a summary. If the receiver drops
+events, the AI feature silently misses work, and nobody notices until a customer
+asks why their ticket was never answered.
+
+## How webhooks work and why they fail
+
+<Steps>
+
+1. You register a URL with the sender, such as `https://bot.example.com/webhooks/helpdesk`,
+   and usually choose which event types you want.
+2. The sender gives you a **signing secret**.
+3. When an event happens, the sender `POST`s a JSON body to your URL, with a
+   signature in the headers.
+4. You return a `2xx` status within the sender's timeout, often 5 to 30 seconds.
+   Anything else counts as a failed delivery.
+5. Failed deliveries are **retried**, typically with backoff over hours or days. After
+   enough failures, many senders disable the endpoint.
+
+</Steps>
+
+That design leads to four problems every receiver has to handle:
+
+| Problem | Cause | Defense |
+| ------- | ----- | ------- |
+| **Forged requests** | Your URL is public. Anyone can `POST` to it | Verify the signature |
+| **Slow responses** | Doing the real work (like a 30-second model call) before responding | Store the event, respond, process later |
+| **Duplicates** | The sender retries when your response was slow or lost, even if you processed the event | Deduplicate by event ID |
+| **Out-of-order delivery** | Retries and parallel delivery mean "updated" can arrive before "created" | Use timestamps or versions, or fetch the current state |
+
+## Verifying signatures
+
+The sender computes an HMAC of the request body with the shared secret and puts it in
+a header. You compute the same HMAC and compare. A request that wasn't signed with the
+secret, or whose body was changed, doesn't match.
+
+Many providers have their own header format, and their SDKs include a verify helper.
+Use it when there is one. A growing number follow the
+[Standard Webhooks](https://www.standardwebhooks.com/) specification, which signs the
+event ID and a timestamp along with the body. Here's a verifier for it:
+
+```python title="signatures.py"
+import base64
+import hashlib
+import hmac
+import time
+from collections.abc import Mapping
+
+TOLERANCE_SECONDS = 5 * 60
+
+
+class InvalidSignature(Exception):
+    pass
+
+
+def _key(secret: str) -> bytes:
+    return base64.b64decode(secret.removeprefix("whsec_"))
+
+
+def sign(secret: str, msg_id: str, timestamp: int, body: bytes) -> str:
+    signed = f"{msg_id}.{timestamp}.".encode() + body
+    digest = hmac.new(_key(secret), signed, hashlib.sha256).digest()
+    return "v1," + base64.b64encode(digest).decode()
+
+
+def verify(secret: str, headers: Mapping[str, str], body: bytes) -> None:
+    """Raise InvalidSignature unless the request was signed with `secret` recently."""
+    msg_id = headers.get("webhook-id")
+    timestamp = headers.get("webhook-timestamp")
+    signatures = headers.get("webhook-signature")
+    if not (msg_id and timestamp and signatures):
+        raise InvalidSignature("missing signature headers")
+    if not timestamp.isdigit() or abs(time.time() - int(timestamp)) > TOLERANCE_SECONDS:
+        raise InvalidSignature("timestamp missing or outside the tolerance")
+
+    expected = sign(secret, msg_id, int(timestamp), body)
+    # Senders can send several signatures, space-separated, while rotating secrets.
+    if not any(hmac.compare_digest(s, expected) for s in signatures.split()):
+        raise InvalidSignature("no matching signature")
+```
+
+Three details matter:
+
+- **Sign and verify the raw bytes.** Parsing the JSON and re-serializing it changes
+  whitespace and key order, so the signature won't match. Read the body as bytes
+  first, verify, then parse.
+- **Compare with `hmac.compare_digest`**, never `==`. A normal string comparison
+  stops at the first different character, and the time it takes can leak how much of
+  a forged signature was right.
+- **Reject old timestamps.** Without the timestamp check, someone who captured one
+  valid request could send it again tomorrow: a **replay attack**.
+
+<Callout type="warning" title="Keep the secret secret">
+  The signing secret is a credential. Store it like one, in a secret manager or an
+  environment variable, never in code. See [Secrets and configuration](/foundations/data-and-infrastructure/secrets-and-configuration/).
+</Callout>
+
+## Acknowledge first, process later
+
+The sender only needs to know you **received** the event. So the handler should do
+the minimum: verify, store the raw event, and respond. The real work, such as calling
+a model or updating a CRM, happens afterwards:
+
+```python
+@app.post("/webhooks/helpdesk", status_code=204)
+async def receive(request: Request, background: BackgroundTasks) -> None:
+    body = await request.body()              # raw bytes, for the signature
+    verify(SECRET, request.headers, body)    # 1. is it really from the sender?
+    event = Event.model_validate_json(body)  # 2. is it shaped the way we expect?
+    if store.save_new(event.id, body):       # 3. stored durably, and not seen before?
+        background.add_task(process_pending) # 4. work happens after the response
+    # 5. FastAPI returns 204 straight away
+```
+
+FastAPI's `BackgroundTasks` runs the function after the response is sent. That's fine
+for a demo and a small pilot, but the work runs in the same process, so a restart
+loses it. That's why the event is stored **before** responding: if the process dies,
+a worker can pick up everything that's stored but not yet processed. In production,
+that worker usually reads from a queue, like a database table, Amazon SQS, or a Redis
+stream.
+
+## Duplicates, ordering, and replay
+
+**Duplicates.** Expect every event at least once, sometimes more. Use the event's ID
+as a unique key, and do the work only the first time an ID is seen. With a database,
+let a unique constraint do it, so two simultaneous deliveries can't both win:
+
+```sql
+CREATE TABLE IF NOT EXISTS webhook_events (
+    id           TEXT PRIMARY KEY,   -- the sender's event ID
+    received_at  TEXT NOT NULL,
+    body         BLOB NOT NULL,      -- the raw payload, for replay
+    processed_at TEXT                -- NULL until the work is done
+);
+INSERT OR IGNORE INTO webhook_events (id, received_at, body) VALUES (?, ?, ?);
+-- 1 row inserted: a new event. 0 rows: a duplicate, so skip it.
+```
+
+**Ordering.** Don't assume events arrive in the order they happened. Two options:
+
+- Compare timestamps or version numbers, and ignore an event older than the state you
+  already have.
+- Treat the webhook as a notification only: "ticket 42 changed". Then fetch ticket 42
+  from the API to get its current state. This is simple and always correct, at the
+  cost of one extra call per event.
+
+**Replay.** Keep the raw payloads. When a bug in your processing code mishandled a
+day of events, you fix the bug and reprocess the stored events. Without them, you have
+to ask the customer to resend, and many systems can't.
+
+<Callout type="in-the-field">
+  During development, the sender needs to reach your laptop. A tunnel such as
+  `cloudflared tunnel` or ngrok gives you a public URL that forwards to localhost.
+  Ask the customer whether their security policy allows tunnels before you use one
+  with their sandbox. Some don't, and they'd rather hear it from you than find it in
+  their logs.
+</Callout>
+
+<Exercise title="A verified, idempotent webhook receiver" minutes={40}>
+  Build a FastAPI receiver for a helpdesk that signs requests with Standard Webhooks:
+
+  1. `POST /webhooks/helpdesk` verifies the signature (`401` if it's invalid), parses
+     the event `{"id", "type", "ticket_id"}`, stores it in SQLite, and returns `204`.
+  2. Duplicate event IDs are stored once and processed once.
+  3. A `process_pending()` function handles every stored, unprocessed event and marks
+     it processed. For this exercise, "handling" means appending the event to a list.
+  4. Write tests with FastAPI's `TestClient` for: a valid event, a bad signature, an
+     old timestamp, and the same event delivered twice.
+
+  Install `fastapi`, plus `pytest` and `httpx2` as dev dependencies: FastAPI's test
+  client is built on httpx2.
+
+  <div slot="hint">
+    Write a `create_app(secret, db_path)` factory so each test can use its own
+    temporary database. In the handler, catch `InvalidSignature` and raise
+    `HTTPException(401)`. Use `cursor.rowcount` after `INSERT OR IGNORE` to tell a new
+    event from a duplicate.
+  </div>
+
+  <div slot="solution">
+
+  ```python title="receiver.py"
+  import sqlite3
+  from datetime import UTC, datetime
+  from pathlib import Path
+
+  from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
+  from pydantic import BaseModel
+
+  from signatures import InvalidSignature, verify
+
+
+  class Event(BaseModel):
+      id: str
+      type: str
+      ticket_id: int
+
+
+  class EventStore:
+      def __init__(self, path: Path) -> None:
+          self.db = sqlite3.connect(path, check_same_thread=False)
+          self.db.execute(
+              "CREATE TABLE IF NOT EXISTS webhook_events ("
+              "id TEXT PRIMARY KEY, received_at TEXT NOT NULL, body BLOB NOT NULL, "
+              "processed_at TEXT)"
+          )
+          self.handled: list[Event] = []  # stands in for the real work
+
+      def save_new(self, event_id: str, body: bytes) -> bool:
+          with self.db:
+              cursor = self.db.execute(
+                  "INSERT OR IGNORE INTO webhook_events (id, received_at, body) VALUES (?, ?, ?)",
+                  (event_id, datetime.now(UTC).isoformat(), body),
+              )
+          return cursor.rowcount == 1
+
+      def process_pending(self) -> None:
+          rows = self.db.execute(
+              "SELECT id, body FROM webhook_events WHERE processed_at IS NULL ORDER BY received_at"
+          ).fetchall()
+          for event_id, body in rows:
+              self.handled.append(Event.model_validate_json(body))
+              with self.db:
+                  self.db.execute(
+                      "UPDATE webhook_events SET processed_at = ? WHERE id = ?",
+                      (datetime.now(UTC).isoformat(), event_id),
+                  )
+
+
+  def create_app(secret: str, db_path: Path) -> FastAPI:
+      app = FastAPI()
+      app.state.store = store = EventStore(db_path)
+
+      @app.post("/webhooks/helpdesk", status_code=204)
+      async def receive(request: Request, background: BackgroundTasks) -> None:
+          body = await request.body()
+          try:
+              verify(secret, request.headers, body)
+          except InvalidSignature as error:
+              raise HTTPException(status_code=401, detail=str(error)) from error
+          event = Event.model_validate_json(body)
+          if store.save_new(event.id, body):
+              background.add_task(store.process_pending)
+
+      return app
+  ```
+
+  ```python title="test_receiver.py"
+  import base64
+  import json
+  import time
+  from pathlib import Path
+
+  import pytest
+  from fastapi import FastAPI
+  from fastapi.testclient import TestClient
+
+  from receiver import create_app
+  from signatures import sign
+
+  SECRET = "whsec_" + base64.b64encode(b"test-secret-of-32-bytes-length!!").decode()
+
+
+  def signed_headers(body: bytes, msg_id: str, timestamp: int | None = None) -> dict[str, str]:
+      ts = timestamp if timestamp is not None else int(time.time())
+      return {
+          "webhook-id": msg_id,
+          "webhook-timestamp": str(ts),
+          "webhook-signature": sign(SECRET, msg_id, ts, body),
+          "content-type": "application/json",
+      }
+
+
+  def event_body(event_id: str = "evt_1") -> bytes:
+      return json.dumps({"id": event_id, "type": "ticket.created", "ticket_id": 42}).encode()
+
+
+  @pytest.fixture
+  def app(tmp_path: Path) -> FastAPI:
+      return create_app(SECRET, tmp_path / "events.db")
+
+
+  @pytest.fixture
+  def client(app: FastAPI) -> TestClient:
+      return TestClient(app)
+
+
+  def handled(app: FastAPI) -> list[str]:
+      return [e.id for e in app.state.store.handled]
+
+
+  def test_valid_event_is_processed(app: FastAPI, client: TestClient) -> None:
+      body = event_body()
+      headers = signed_headers(body, "msg_1")
+      response = client.post("/webhooks/helpdesk", content=body, headers=headers)
+      assert response.status_code == 204
+      assert handled(app) == ["evt_1"]
+
+
+  def test_bad_signature_is_rejected(app: FastAPI, client: TestClient) -> None:
+      body = event_body()
+      headers = signed_headers(body, "msg_1") | {"webhook-signature": "v1,AAAA"}
+      assert client.post("/webhooks/helpdesk", content=body, headers=headers).status_code == 401
+      assert handled(app) == []
+
+
+  def test_old_timestamp_is_rejected(client: TestClient) -> None:
+      body = event_body()
+      headers = signed_headers(body, "msg_1", timestamp=int(time.time()) - 3600)
+      assert client.post("/webhooks/helpdesk", content=body, headers=headers).status_code == 401
+
+
+  def test_duplicate_delivery_is_processed_once(app: FastAPI, client: TestClient) -> None:
+      body = event_body()
+      for _ in range(2):  # the sender retries, signing each attempt afresh
+          response = client.post(
+              "/webhooks/helpdesk", content=body, headers=signed_headers(body, "msg_1")
+          )
+          assert response.status_code == 204
+      assert handled(app) == ["evt_1"]
+  ```
+
+  ```bash
+  uv add fastapi
+  uv add --dev pytest httpx2
+  uv run pytest -q
+  ```
+
+  `TestClient` runs background tasks before returning the response, so the tests can
+  check processing straight away. Deduplication uses the event's own `id`, not the
+  `webhook-id` header: depending on the sender, a retry can carry a new delivery ID for
+  the same event.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Webhook URLs are public: verify the HMAC signature on the raw body, with a
+  constant-time comparison and a timestamp check.
+- Respond with `2xx` quickly. Store the event first, then do the work in the
+  background or a worker.
+- Every event can arrive more than once. Deduplicate with a unique key on the event ID.
+- Events can arrive out of order. Compare versions, or fetch the current state.
+- Keep raw payloads so you can replay events after fixing a bug.
+</KeyTakeaways>

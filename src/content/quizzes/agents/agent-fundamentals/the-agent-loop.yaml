@@ -1,0 +1,33 @@
+questions:
+  - prompt: The model returns two tool_use blocks in one response. What must the next request contain?
+    options:
+      - A tool_result for each, matched by tool_use_id, at the start of the next user message
+      - Only the result of the first call; the model will ask again for the second
+      - Both results as plain text in the system prompt
+      - Nothing; the API runs the tools itself
+    answer: 0
+    explanation: Every tool_use needs a matching tool_result in the next user message, and the results come before any other content in it.
+  - prompt: docs_read is asked for a path that doesn't exist. What should the loop do?
+    options:
+      - Raise an exception and end the run
+      - Retry the same call until it works
+      - Return a tool_result with is_error true and a message saying to use a path from docs_search
+      - Skip the call silently
+    answer: 2
+    explanation: Errors go back to the model as tool results. A message that says what to do instead lets it recover.
+  - prompt: A budget of $0.05 is checked before each call, and each call costs $0.02. Why does the run spend $0.06?
+    options:
+      - The prices in the code are wrong
+      - A call's cost is only known after it returns, so the last call can cross the limit
+      - Cached tokens are billed twice
+      - The time limit was reached first
+    answer: 1
+    explanation: After two calls the spend is $0.04, under the limit, so a third call runs. Budgets checked before each call are soft by up to one call.
+  - prompt: When the budget runs out mid-task, what does the research agent do?
+    options:
+      - Stops and returns an empty string
+      - Removes the tools from the request, which also breaks the prompt cache
+      - Raises an error for the caller to handle
+      - Sends one final request with tool_choice none and a note asking for an answer that says what couldn't be checked
+    answer: 3
+    explanation: The user still gets a partial answer that is honest about its gaps. Keeping the tools and switching tool_choice to none keeps the request prefix stable.

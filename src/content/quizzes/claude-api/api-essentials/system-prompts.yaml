@@ -1,0 +1,45 @@
+questions:
+  - prompt: Where does the system prompt go in a Messages API request?
+    options:
+      - As the first message, with role "user"
+      - In the top-level system parameter
+      - In a request header
+      - In output_config
+    answer: 1
+    explanation: The system prompt is its own top-level parameter. It frames every turn of the conversation.
+
+  - prompt: Your system prompt starts with "Current time is {now}". What does that cost you?
+    options:
+      - Nothing
+      - Prompt caching, because the start of every request is different
+      - Accuracy on time-related questions
+      - The request fails validation
+    answer: 1
+    explanation: Caching works on the unchanged beginning of a request. A value that changes at the top means nothing after it can be cached. Put per-request details in the messages.
+
+  - prompt: A user switches to "brief mode" halfway through a conversation. What's the best way to apply it?
+    options:
+      - Edit the system prompt for the rest of the conversation
+      - Start a new conversation
+      - Append a message with the system role after the latest user turn
+      - Delete the earlier long answers from the history
+    answer: 2
+    explanation: A mid-conversation system message carries operator authority without editing the start of the conversation, so the cache and the history stay intact.
+
+  - prompt: Why shouldn't a customer document be pasted into the system prompt?
+    options:
+      - The system prompt has a small size limit
+      - Text there is treated as your instructions, so a malicious document gains operator authority
+      - Documents can't contain Markdown
+      - It's slower
+    answer: 1
+    explanation: The system prompt speaks for you. Untrusted text belongs in a user turn, tagged and described as data, with limits on what the output can trigger.
+
+  - prompt: Which rule is written the way current models follow best?
+    options:
+      - 'NEVER EVER PROMISE REFUNDS!!!'
+      - "Don't promise refunds. Only the support team can approve them, and a wrong promise is costly."
+      - 'Refunds = bad'
+      - 'You may not, under any circumstances whatsoever, discuss refunds.'
+    answer: 1
+    explanation: A calm rule with its reason lets the model apply it sensibly to cases you didn't foresee. Shouted rules tend to make it overcautious.

@@ -1,0 +1,33 @@
+questions:
+  - prompt: How did the assistant stop users from seeing documents they weren't allowed to open?
+    options:
+      - The system prompt told the model not to reveal restricted documents
+      - Each chunk carried its source's permission groups, and every search filtered on the user's groups at query time
+      - Restricted documents were summarized before indexing
+      - Users agreed to a policy before using it
+    answer: 1
+    explanation: The model never sees what the user can't open, so it can't leak it. A prompt instruction is not a permission system.
+  - prompt: Retrieval failed on part numbers and model codes. Which change targeted that?
+    options:
+      - Hybrid search, adding keyword matching for exact strings
+      - Bigger chunks
+      - A larger model for answers
+      - Removing spec sheets from the index
+    answer: 0
+    explanation: Vector search is weak on exact identifiers. Keyword matching finds them, and each change was measured on the eval set.
+  - prompt: Sales staff tried the assistant and stopped using it. What was the cause?
+    options:
+      - The retrieval was slower for sales documents
+      - Sales staff don't like new tools
+      - The assistant was only on tablets
+      - Their pricing questions were correctly excluded by permissions, but the assistant said "I couldn't find that" instead of saying pricing wasn't included
+    answer: 3
+    explanation: A correct refusal that looks like a failure loses users. Telling people what's out of scope, and who to ask, keeps their trust.
+  - prompt: Why is "total questions asked" a poor number for the steering group?
+    options:
+      - It's hard to count
+      - It's always too low
+      - It rose while a whole department stopped using the assistant; retained users and the no-answer rate by department show what's happening
+      - It counts only one department
+    answer: 2
+    explanation: Report the funnel by group. Totals hide the departments that never started or quietly left.

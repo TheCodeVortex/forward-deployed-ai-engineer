@@ -1,0 +1,159 @@
+---
+title: How to use this wiki
+description: How FDE Path is organized, what every lesson contains, how progress and runnable code work, and how to plan your time.
+type: lesson
+status: complete
+level: beginner
+estimatedTime: 15
+objectives:
+  - Find your way around tracks, modules, and lessons
+  - Know what each part of a lesson is for and how to use it
+  - Run code in the browser and on your own machine
+  - Estimate how long the curriculum will take at your pace
+tags: [orientation]
+lastUpdated: 2026-12-26
+sidebar:
+  order: 1
+---
+
+import { Callout, Exercise, KeyTakeaways, PyRunner, Quiz, Term } from '~/components/mdx';
+import studyPlan from '~/examples/start-here/how-to-use-this-wiki/study_plan.py?raw';
+
+FDE Path teaches the job of a <Term id="fde">Forward Deployed Engineer</Term> who
+builds with AI: shipping LLM systems inside a customer's environment and owning the
+result. It's written for working developers. Each lesson takes 15 to 60 minutes and
+ends with something you do, not just something you read.
+
+## How it's organized
+
+There are 14 tracks, numbered 0 to 13 in the order they build on each other. Most
+tracks are split into modules of 3 to 5 lessons. The [roadmap](/roadmap/) shows all of
+them on one page with your progress.
+
+| Tracks | What they cover                                                                 |
+| ------ | ------------------------------------------------------------------------------- |
+| 0      | The role itself: this track                                                     |
+| 1–2    | The engineering and LLM basics everything else assumes                          |
+| 3–7    | Building: the Claude API, prompting, retrieval, agents, and evals              |
+| 8–9    | Running it: production operations, security, and compliance                     |
+| 10–11  | The customer side: discovery, scoping, stakeholders, and end-to-end case studies |
+| 12–13  | Proving it: portfolio capstones and interview prep                              |
+
+You don't have to go in order. The last lesson of this track,
+[Choose your learning path](/start-here/choose-your-path/), suggests a route for
+your background.
+
+## What's in a lesson
+
+Every lesson has the same parts, in the same places:
+
+- **The header** shows the level (one to three dots), reading time, total time with
+  exercises, and the lessons to read first. Below that is a short list of what you'll
+  be able to do afterwards. If you can already do all of it, skip the lesson.
+- **The explanation**, with code you can copy. Code blocks have a copy button, and
+  examples come in Python and TypeScript tabs when both make sense. Pick one tab and
+  every other page remembers it.
+- **An exercise** with a time estimate, an optional hint, and a worked solution. Try
+  it before you open the solution. The exercises are where you actually learn.
+- **A quiz** of three to five questions. It checks understanding, not trivia, and
+  each answer explains why it's right.
+- **Key takeaways** at the end, for review.
+
+Two callout types are specific to this wiki:
+
+<Callout type="in-the-field">
+  What the topic looks like on a real customer engagement: what goes wrong, what
+  customers ask, and what experienced FDEs do about it.
+</Callout>
+
+<Callout type="interview-angle">
+  How the topic comes up in FDE interviews, and what a strong answer covers.
+</Callout>
+
+Underlined terms like <Term id="llm" /> open a short definition when you hover over or
+tap them. All terms are listed in the [glossary](/reference/glossary/).
+
+## Progress
+
+At the bottom of each lesson, **Mark as complete** records the lesson as done. The
+sidebar shows a check next to finished lessons, and the roadmap and the module box
+beside each lesson show counts.
+
+<Callout type="note" title="No account needed">
+  Progress is saved in this browser only, in local storage. Nothing is sent anywhere.
+  It doesn't follow you to another browser or device, and clearing site data clears
+  it. You can reset it from the [roadmap](/roadmap/).
+</Callout>
+
+## Running the code
+
+There are two kinds of code in this wiki.
+
+**Code that runs in the page.** Some examples have a **Run** button. Python runs in
+your browser through WebAssembly, and nothing is installed on your machine. These
+examples use only the standard library and can't call external APIs. Try it now:
+change `HOURS_PER_WEEK` and `SKIP`, then run it to estimate your own schedule.
+
+<PyRunner title="study_plan.py" code={studyPlan} />
+
+**Code you run locally.** Anything that calls the Claude API runs on your machine,
+because it needs your credentials. You'll need:
+
+- Python 3.14 or later (uv installs it for you, as
+  [Project setup](/foundations/production-python/project-setup-and-tooling/) shows), or
+  Node.js 24 or later (26 is the current LTS and what the lessons use)
+- A Claude Console account for API access. The
+  [setup lesson](/claude-api/api-essentials/setup-and-authentication/) walks you
+  through it.
+
+Every sample is complete: the imports, the install command, and the environment
+variables it needs are on the page. API keys always come from the environment, never
+from the code.
+
+From Track 5 on, each track's scripts and data also come as one download, such as
+[fde-rag.zip](/downloads/fde-rag.zip), linked from the track's first lessons. Each
+has a README, a `pyproject.toml` for `uv sync`, and a `.env.example` if any script
+calls Claude.
+
+On Windows, unzip to a short folder such as `C:\fde`. Some files in the `anthropic`
+package have long names, and deep inside your user folder their paths can pass the
+260-character limit, so `import anthropic` fails. Turning on long paths in Windows
+also fixes it.
+
+## Keeping up with change
+
+Model names, prices, and SDK details change every few months. Pages that state them
+show a **Last verified** date and link to the official docs they were checked
+against. If a date is old, trust the linked docs over the page.
+
+<Exercise title="Plan your first month" minutes={10}>
+  Run the study planner above with your real weekly hours. Then write down three
+  things: the track you'll start with, the day and time you'll study each week, and
+  the date you expect to finish Track 3. Put the study time in your calendar now.
+
+  <div slot="hint">
+    Be honest about hours. Three focused hours a week that actually happen beat ten
+    that don't. If you already build production backends, add `"Engineering
+    foundations"` to `SKIP`, but skim its module overviews first to check.
+  </div>
+
+  <div slot="solution">
+    There's no single right answer. A realistic plan looks like this:
+
+    - **Start with:** Track 0, then Track 2 (I already ship backend code).
+    - **When:** Tuesday and Thursday 7–9 pm, Saturday morning 9–11.
+    - **Track 3 done by:** week 4, about a month from today.
+
+    The point is a time that's on your calendar and a date to check yourself against.
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- 14 tracks in build-up order, with modules of 3 to 5 lessons. The roadmap shows them all.
+- Every lesson has the same parts: objectives, explanation, exercise, quiz, and takeaways.
+- Progress is saved in your browser only. There's no account.
+- In-page Python runs in your browser. Claude API code runs locally with your own credentials.
+- Fast-changing facts carry a "Last verified" date. When in doubt, check the linked docs.
+</KeyTakeaways>

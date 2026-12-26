@@ -1,0 +1,500 @@
+---
+title: The agent loop
+description: Build a minimal agent on the Messages API, keep its history correct, and stop it on purpose with limits on model calls, time, and spend.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 50
+prerequisites:
+  - agents/agent-fundamentals/workflows-vs-agents
+  - claude-api/tool-use/the-tool-use-loop
+objectives:
+  - Explain the decide, act, observe loop
+  - Build a minimal agent loop
+  - Set limits on turns, time, and cost
+tags: [agents, agent-loop, tool-use, cost]
+lastUpdated: 2026-12-26
+lastVerified: 2026-12-26
+sources:
+  - label: How to implement tool use (Claude docs)
+    url: https://platform.claude.com/docs/en/agents-and-tools/tool-use/handle-tool-calls
+  - label: Handling stop reasons (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/handling-stop-reasons
+  - label: Tool runner (Claude docs)
+    url: https://platform.claude.com/docs/en/agents-and-tools/tool-use/tool-runner
+  - label: Building effective agents (Anthropic engineering)
+    url: https://www.anthropic.com/engineering/building-effective-agents
+  - label: Pricing (Claude docs)
+    url: https://platform.claude.com/docs/en/about-claude/pricing
+sidebar:
+  order: 2
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz, Term } from '~/components/mdx';
+
+An agent is a loop: the model decides on an action, your code carries it out, and
+the result goes back to the model, until the model says it's done or something stops
+it. [The tool use loop](/claude-api/tool-use/the-tool-use-loop/) showed the mechanics
+for one or two calls. This lesson turns them into an
+<Term id="agent-loop">agent loop</Term> you can leave running: one that keeps a
+correct history, stops for reasons you chose, and never spends more than you allowed.
+
+## The loop in detail
+
+Each turn has three steps:
+
+1. **Decide.** Send the conversation and the tool definitions. The model replies with
+   text, one or more `tool_use` blocks, or both.
+2. **Act.** If `stop_reason` is `tool_use`, run each requested tool in your code.
+3. **Observe.** Send every result back as a `tool_result` block in the next user
+   message, matched by `tool_use_id`, and go back to step 1.
+
+The model never runs anything. Each tool call is a request that your code can carry
+out, refuse, or change, which is what makes the limits and guardrails in this track
+possible.
+
+The example is a research agent over a folder of Markdown files: the help centre of
+Example Homeware from the [RAG track](/rag/retrieval-basics/when-to-use-rag/),
+included in [fde-agents.zip](/downloads/fde-agents.zip) as `docs/`. It has two
+tools, `docs_search` and `docs_read`, and a budget.
+
+```python title="the-agent-loop/research_agent.py"
+"""A minimal research agent: it searches a folder of Markdown files until it can answer.
+
+Usage: python research_agent.py DOCS_FOLDER "question"
+"""
+
+import json
+import re
+import sys
+from pathlib import Path
+from typing import Any
+
+import anthropic
+from anthropic.types import (
+    MessageParam,
+    TextBlockParam,
+    ToolParam,
+    ToolResultBlockParam,
+    ToolUseBlock,
+)
+
+from budget import Budget
+
+MODEL = "claude-opus-5-6"
+SYSTEM = (
+    "You answer questions from a company's internal documents. Search, read the most "
+    "relevant files, then answer in a few sentences and name the files you used. "
+    "If the documents don't answer the question, say so."
+)
+TOOLS: list[ToolParam] = [
+    {
+        "name": "docs_search",
+        "description": "Search the documents by keywords. Returns up to 5 files with the "
+        "lines that matched. Use a few specific words, not a full question.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "keywords": {"type": "string", "description": "e.g. 'refund limit manager'"},
+            },
+            "required": ["keywords"],
+        },
+    },
+    {
+        "name": "docs_read",
+        "description": "Read one document in full. Use a path returned by docs_search.",
+        "input_schema": {
+            "type": "object",
+            "properties": {"path": {"type": "string", "description": "e.g. 'returns.md'"}},
+            "required": ["path"],
+        },
+    },
+]
+
+
+class Docs:
+    def __init__(self, folder: Path) -> None:
+        self.root = folder.resolve()
+
+    def search(self, keywords: str) -> list[dict[str, Any]]:
+        """Rank files by how many of the keywords they contain ('refund' matches 'refunds')."""
+        words = {w for w in re.findall(r"\w+", keywords.lower()) if len(w) > 2}
+
+        def found(line: str) -> set[str]:
+            return {
+                w
+                for w in words
+                for token in re.findall(r"\w+", line.lower())
+                if token.startswith(w)
+            }
+
+        hits = []
+        for path in sorted(self.root.rglob("*.md")):
+            lines = [line.strip() for line in path.read_text(encoding="utf-8").splitlines()]
+            matched = set().union(*(found(line) for line in lines))
+            if matched:
+                best = sorted(lines, key=lambda line: -len(found(line)))[:3]
+                hits.append(
+                    {
+                        "path": path.relative_to(self.root).as_posix(),
+                        "matched": sorted(matched),
+                        "lines": best,
+                    }
+                )
+        hits.sort(key=lambda h: -len(h["matched"]))
+        return hits[:5]
+
+    def read(self, path: str) -> str:
+        target = (self.root / path).resolve()
+        if not target.is_relative_to(self.root) or not target.is_file():
+            raise LookupError(f"No document at {path!r}. Use a path from docs_search.")
+        return target.read_text(encoding="utf-8")[:20_000]  # cap what one call can add
+
+
+def run_tool(docs: Docs, call: ToolUseBlock) -> ToolResultBlockParam:
+    args: dict[str, Any] = call.input  # type: ignore[assignment]
+    print(f"  {call.name}({json.dumps(args)})")
+    try:
+        if call.name == "docs_search":
+            content = json.dumps(docs.search(args["keywords"]))
+        elif call.name == "docs_read":
+            content = docs.read(args["path"])
+        else:
+            raise LookupError(f"Unknown tool {call.name}")
+    except (LookupError, KeyError) as exc:
+        return {
+            "type": "tool_result",
+            "tool_use_id": call.id,
+            "is_error": True,
+            "content": str(exc),
+        }
+    return {"type": "tool_result", "tool_use_id": call.id, "content": content}
+
+
+def research(client: anthropic.Anthropic, docs: Docs, question: str, budget: Budget) -> str:
+    messages: list[MessageParam] = [{"role": "user", "content": question}]
+    out_of_budget: str | None = None
+    while True:
+        response = client.messages.create(
+            model=MODEL,
+            max_tokens=8000,
+            system=SYSTEM,
+            tools=TOOLS,  # the same tools every call; tool_choice switches them off at the end
+            tool_choice={"type": "none"} if out_of_budget else {"type": "auto"},
+            messages=messages,
+        )
+        budget.record(MODEL, response.usage)
+        messages.append({"role": "assistant", "content": response.content})
+        if response.stop_reason != "tool_use":
+            break
+        calls = [block for block in response.content if block.type == "tool_use"]
+        content: list[ToolResultBlockParam | TextBlockParam] = [run_tool(docs, c) for c in calls]
+        out_of_budget = budget.exhausted()
+        if out_of_budget:
+            # One last call with tools off, so the user still gets an answer.
+            print(f"  stopping: {out_of_budget}")
+            content.append(
+                {
+                    "type": "text",
+                    "text": "Budget reached. Answer now with what "
+                    "you have, and say what you couldn't check.",
+                }
+            )
+        messages.append({"role": "user", "content": content})
+
+    if response.stop_reason != "end_turn":
+        raise RuntimeError(f"Stopped early: {response.stop_reason}")
+    print(f"  {budget.calls} model calls, about ${budget.spent_usd:.4f}")
+    return "".join(block.text for block in response.content if block.type == "text")
+
+
+if __name__ == "__main__":
+    folder, question = Path(sys.argv[1]), sys.argv[2]
+    print(research(anthropic.Anthropic(), Docs(folder), question, Budget()))
+```
+
+The parts to notice:
+
+- **The tools are small and safe.** `docs_search` ranks files by how many distinct
+  keywords they contain, matching whole words by prefix so "refund" finds "refunds"
+  but "team" doesn't find "steam". `docs_read` resolves the path and refuses anything
+  outside the folder, so `../secrets.md` gets an error, not a file.
+- **Errors go back to the model.** A bad path or a missing argument returns a
+  `tool_result` with `is_error: true` and a message that says what to do instead. The
+  model can recover, and the loop doesn't crash.
+- **Every result is capped.** One `docs_read` can add at most 20,000 characters. Without
+  a cap, one large file can fill the context and the bill.
+
+Run the search on its own, with no model involved, to see what the agent will see:
+
+```python
+from pathlib import Path
+from research_agent import Docs
+
+docs = Docs(Path("../docs"))
+for hit in docs.search("refund team lead approve"):
+    print(hit["path"], hit["matched"])
+```
+
+This part makes no API calls, and it printed:
+
+```txt
+staff-refund-approvals.md ['approve', 'lead', 'refund', 'team']
+contact.md ['lead', 'team']
+staff-escalation.md ['refund', 'team']
+damaged-items.md ['refund']
+delivery.md ['refund']
+```
+
+## State and history
+
+The agent's state is the `messages` list. Three rules keep it valid:
+
+- **Append the whole assistant message.** `response.content` goes back as it came,
+  including thinking blocks and every `tool_use` block. Extracting only the text breaks
+  the next request.
+- **Answer every tool call.** Each `tool_use` needs a `tool_result` with its ID, in the
+  next user message, and the results go first in that message. Extra text, like the
+  budget note below, comes after them.
+- **Keep tools stable.** The same tool list on every call keeps the prompt cache warm
+  (see [Prompt caching](/claude-api/optimizing/prompt-caching/)). To stop tool use,
+  this loop sets `tool_choice` to `none` and leaves the tools in place.
+
+Long runs grow the history until it's expensive or too long. The options, from
+[Memory and summarization](/prompt-engineering/context-engineering/memory-and-summarization/),
+are to cap tool results, clear old ones, or compact the conversation.
+
+## Stopping conditions
+
+A loop stops for one of two kinds of reason, and you should log which:
+
+| Reason | Where it comes from | What to do |
+| --- | --- | --- |
+| `end_turn` | The model finished | Return the answer |
+| `max_tokens` | The reply was cut off | Raise `max_tokens`, or treat as a failure; never use a half answer silently |
+| `refusal` | The model declined | Return a safe message and log it |
+| Budget reached | Your code | Ask for a final answer with tools off, and say what couldn't be checked |
+| An error you can't recover from | Your code | Stop, and keep the history for debugging |
+
+`research` raises an error on anything but `end_turn` after the loop. That's strict on
+purpose: a cut-off answer that looks complete is worse than an error.
+
+## Limits and budgets
+
+An agent with no limits can loop on a hard question until something times out. Set
+three, and check them before each model call:
+
+```python title="the-agent-loop/budget.py"
+"""Limits for an agent loop: model calls, wall-clock time, and estimated cost."""
+
+import time
+from dataclasses import dataclass, field
+
+from anthropic.types import Usage
+
+# US dollars per million tokens, from the pricing page (check it: prices change).
+PRICES = {
+    "claude-opus-5-6": {"input": 4.00, "output": 20.00, "cache_read": 0.20, "cache_write": 5.00},
+    "claude-sonnet-5-6": {"input": 2.00, "output": 10.00, "cache_read": 0.10, "cache_write": 2.50},
+    "claude-haiku-5-5": {"input": 0.10, "output": 0.50, "cache_read": 0.01, "cache_write": 0.125},
+}
+
+
+def cost_usd(model: str, usage: Usage) -> float:
+    """Estimated cost of one response. cache_write uses the 5-minute rate (1.25x input)."""
+    p = PRICES[model]
+    return (
+        usage.input_tokens * p["input"]
+        + usage.output_tokens * p["output"]
+        + (usage.cache_read_input_tokens or 0) * p["cache_read"]
+        + (usage.cache_creation_input_tokens or 0) * p["cache_write"]
+    ) / 1_000_000
+
+
+@dataclass
+class Budget:
+    max_calls: int = 12
+    max_seconds: float = 120.0
+    max_usd: float = 0.50
+    calls: int = 0
+    spent_usd: float = 0.0
+    started: float = field(default_factory=time.monotonic)
+
+    def record(self, model: str, usage: Usage) -> None:
+        self.calls += 1
+        self.spent_usd += cost_usd(model, usage)
+
+    def exhausted(self) -> str | None:
+        """The reason to stop, or None. Checked before each model call."""
+        if self.calls >= self.max_calls:
+            return f"reached {self.max_calls} model calls"
+        if time.monotonic() - self.started >= self.max_seconds:
+            return f"ran for {self.max_seconds:.0f} seconds"
+        if self.spent_usd >= self.max_usd:
+            return f"spent ${self.spent_usd:.2f} of ${self.max_usd:.2f}"
+        return None
+```
+
+- **Model calls** catch loops: the same search again and again.
+- **Wall-clock time** keeps a user-facing agent responsive.
+- **Estimated spend** protects the bill. `cost_usd` prices each response from
+  `response.usage` with the rates on the pricing page. They change, so keep them in
+  one place.
+
+When a limit is reached, the loop doesn't just stop. It sends the tool results with a
+note, "Budget reached. Answer now with what you have", and one last request with
+`tool_choice` set to `none`. The user gets a partial answer that says what's missing,
+instead of an error. That final request is one beyond the limit, so set
+`max_usd` with room to spare.
+
+`test_budget.py` checks the arithmetic and each stop reason without calling the API:
+
+```python title="the-agent-loop/test_budget.py"
+"""Check the budget arithmetic and stop reasons without calling the API: python test_budget.py"""
+
+from anthropic.types import Usage
+
+from budget import Budget, cost_usd
+
+usage = Usage(
+    input_tokens=2_000,
+    output_tokens=500,
+    cache_read_input_tokens=10_000,
+    cache_creation_input_tokens=0,
+)
+# Opus 5.6: 2,000 x $4 + 500 x $20 + 10,000 x $0.20, per million tokens = $0.020
+print(f"one call: ${cost_usd('claude-opus-5-6', usage):.4f}")
+
+budget = Budget(max_calls=50, max_usd=0.05)
+while not budget.exhausted():
+    budget.record("claude-opus-5-6", usage)
+print(f"cost limit: {budget.calls} calls -> {budget.exhausted()}")
+
+budget = Budget(max_calls=3, max_usd=10)
+while not budget.exhausted():
+    budget.record("claude-haiku-5-5", usage)
+print(f"call limit: {budget.calls} calls -> {budget.exhausted()}")
+
+budget = Budget(max_seconds=0)
+print(f"time limit: {budget.exhausted()}")
+```
+
+```sh
+uv run test_budget.py
+```
+
+It printed:
+
+```txt
+one call: $0.0200
+cost limit: 3 calls -> spent $0.06 of $0.05
+call limit: 3 calls -> reached 3 model calls
+time limit: ran for 0 seconds
+```
+
+The cost limit shows a real property of checking before each call: the third call
+took spending from $0.04 to $0.06, past the $0.05 limit, because a call's cost isn't
+known until it returns. Budgets are soft by up to one call. If you need a hard cap,
+set the limit at the hard cap minus your most expensive call.
+
+<Callout type="tip" title="The tool runner does this loop for you">
+  The SDK's tool runner (`client.beta.messages.tool_runner`) runs the decide, act,
+  observe loop over tools you define, with hooks for each turn. Write the loop
+  yourself when you need limits, approvals, or logging between steps, as here; use
+  the runner when you don't.
+</Callout>
+
+## Measuring an agent
+
+The numbers to collect on every run, from the start:
+
+- **Calls per task**, and the spread: median and worst. A long tail usually means a
+  tool that returns too little, so the model keeps searching.
+- **Cost per task**, from `budget.spent_usd`. Compare it with what the task is worth.
+- **Stop reasons**: how often a task ended on a budget limit rather than `end_turn`.
+  More than a few percent means the limit or the tools need work.
+- **Answer quality**, graded on a set of questions with known answers, as in
+  [Building eval sets](/evals/eval-foundations/building-eval-sets/).
+
+<Callout type="in-the-field">
+  Put the budget in the customer's terms. "Each question costs between 2 and 8 cents,
+  and the agent stops at 50 cents" is a sentence a finance team can approve. "It uses
+  tokens" isn't. Log the cost per task from day one, so you can answer when they ask.
+</Callout>
+
+<Callout type="interview-angle">
+  Asked to sketch an agent, draw the loop: request, `tool_use`, run the tool,
+  `tool_result`, repeat, and name what stops it. Then add limits on calls, time, and
+  spend, and a graceful final answer when they're reached. Mentioning that errors go
+  back to the model as tool results, not exceptions, shows you've built one.
+</Callout>
+
+<Exercise title="A minimal research agent" minutes={40}>
+  Run the research agent on five questions and measure it.
+
+  1. Estimate the cost of one question, then run one to check.
+  2. Run these five, and record calls, cost, and stop reason for each:
+     "Who can approve a £300 refund?", "Can I put my cast iron pan in the
+     dishwasher?", "How long does delivery to the Scottish Highlands take?", "Do you
+     price match?", and "What should a support agent do about a fourth item-not-received
+     claim?"
+  3. Set `max_calls=2` and run the first question again. What does the answer say?
+
+  <div slot="hint">
+    Each call sends the system prompt, both tool definitions, and the whole history so
+    far, so input grows with every turn. A typical run is search, read one or two
+    files, answer: three or four calls.
+  </div>
+
+  <div slot="solution">
+
+  **Cost.** The first call sends about 400 tokens of system prompt and tool
+  definitions. Each file read adds 300 to 500 tokens to every later call. A
+  four-call run sends around 5,000 input tokens in total and writes about 1,000
+  output tokens, including thinking: about $0.02 + $0.02, so $0.03 to $0.05 per
+  question with Claude Opus 5.6.
+
+  ```sh
+  cd the-agent-loop
+  uv run --env-file ../.env research_agent.py ../docs "Who can approve a £300 refund?"
+  ```
+
+  Expect output of this shape:
+
+  ```txt
+    docs_search({"keywords": "refund approve limit"})
+    docs_read({"path": "staff-refund-approvals.md"})
+    3 model calls, about $0.03
+  <an answer: a team lead, since agents can approve up to £150 and team leads up to £500,
+  naming staff-refund-approvals.md>
+  ```
+
+  <Callout type="note" title="Not run against the API">
+    `research_agent.py` was type-checked and run against a local mock of the Messages
+    API: the tools ran for real on the documents, and the mock chose the calls. There
+    are no real answers or costs here.
+  </Callout>
+
+  "Do you price match?" should end with the agent saying the documents don't answer
+  it, after one or two searches. If it searches five times first, the system prompt
+  needs to say when to give up. With `max_calls=2`, the agent gets one search or read,
+  then the budget note: the answer should say what it found and what it couldn't
+  check. If it answers confidently anyway, add "say what you couldn't check" to the
+  system prompt, not only to the note.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- An agent loop is decide, act, observe: the model asks for a tool, your code runs it,
+  and the result goes back as a `tool_result`, until `end_turn`.
+- Append the whole assistant message, answer every tool call, and keep the tool list
+  stable.
+- Return tool errors to the model with a message that says what to do instead.
+- Check limits on calls, time, and spend before each call. They overshoot by up to one
+  call, so leave room.
+- When a limit hits, ask for a final answer with `tool_choice: none`, and log calls,
+  cost, and stop reason for every task.
+</KeyTakeaways>

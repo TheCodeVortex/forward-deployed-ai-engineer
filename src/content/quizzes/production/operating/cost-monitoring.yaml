@@ -1,0 +1,33 @@
+questions:
+  - prompt: Why log cost yourself when the provider has a Usage and Cost API?
+    options:
+      - The provider's numbers are wrong
+      - The API can't split cost by your features or your customers' plans, and it lags by hours
+      - Logging is required for prompt caching to work
+      - The API only reports output tokens
+    answer: 1
+    explanation: Your own log carries the feature, the tenant, and the request ID, and it's available as soon as the request finishes. Use the provider's numbers to reconcile and charge back.
+  - prompt: Support chat cost doubled in a week while traffic stayed flat. Which number points at the cause fastest?
+    options:
+      - The share of input read from cache, which fell from 87% to 0%
+      - The total monthly bill
+      - The number of API keys
+      - The average output length of triage
+    answer: 0
+    explanation: Cost per request jumped and cache reads disappeared on the same day. That is the signature of a broken prompt cache, for example a dropped cache_control or a changing value at the top of the prompt.
+  - prompt: Why does the report compare each customer's share of spend with that customer's usual share, rather than their spend in dollars?
+    options:
+      - Dollars can't be compared across days
+      - Shares are cheaper to compute
+      - A change that raises everyone's cost, like the cache break, would otherwise flag every customer
+      - Customers are billed by share
+    answer: 2
+    explanation: When every request gets more expensive, every customer's spend rises together, but their shares don't move. Only the runaway integration changes its share.
+  - prompt: What does the Usage and Cost Analytics API need, and how fresh is its data?
+    options:
+      - The application's API key; it's real time
+      - No key; it's public
+      - A Console login; it updates weekly
+      - An Admin API key; data usually arrives within 4 hours, up to 24, and can still change
+    answer: 3
+    explanation: Admin keys can manage the whole organization, so run the reconciliation from a separate job, never from the app, and use your own log for same-day alerts.

@@ -1,0 +1,426 @@
+---
+title: Streaming responses
+description: Stream Claude's output token by token with the Python and TypeScript SDKs, understand the event sequence, and get the final message when the stream ends.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 35
+prerequisites:
+  - claude-api/api-essentials/messages-api
+objectives:
+  - Explain when streaming helps and what it costs you
+  - Stream text with the Python and TypeScript SDK helpers
+  - Read the server-sent event sequence and know which event carries what
+  - Get the complete message and token usage once the stream ends
+tags: [claude-api, streaming, sdk]
+lastUpdated: 2026-12-25
+lastVerified: 2026-12-25
+sources:
+  - label: Streaming Messages (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/streaming
+  - label: Models overview (Claude docs)
+    url: https://platform.claude.com/docs/en/about-claude/models/overview
+  - label: Thinking (Claude docs)
+    url: https://platform.claude.com/docs/en/build-with-claude/thinking
+sidebar:
+  order: 4
+---
+
+import {
+  Callout,
+  Exercise,
+  KeyTakeaways,
+  Quiz,
+  Steps,
+  TabItem,
+  Tabs,
+  Term,
+} from '~/components/mdx';
+
+A non-streaming request makes your user stare at a spinner until Claude has written
+the last token. With streaming, the first words show up in well under a second and
+the rest arrive as they're generated. For anything a person waits on, such as a
+chat UI, a copilot, or a long report, streaming is the default you want.
+
+Streaming also protects you from timeouts. A long generation can run for minutes,
+and idle HTTP connections get dropped along the way. A stream keeps the connection
+busy the whole time.
+
+## How streaming works
+
+When you stream, the API answers with <Term id="sse" /> instead of one JSON body.
+Each event has a type, and they always arrive in the same order:
+
+```mermaid title="The event sequence of one streamed message"
+sequenceDiagram
+    participant App
+    participant API as Claude API
+    App->>API: POST /v1/messages (stream)
+    API-->>App: message_start
+    API-->>App: content_block_start
+    loop Until the block is complete
+        API-->>App: content_block_delta
+    end
+    API-->>App: content_block_stop
+    API-->>App: message_delta (stop_reason, usage)
+    API-->>App: message_stop
+```
+
+Here's what each event carries:
+
+| Event                 | What it carries                                | When it fires           |
+| --------------------- | ---------------------------------------------- | ----------------------- |
+| `message_start`       | Message metadata: ID, model, initial usage     | Once, first             |
+| `content_block_start` | The start of a text, thinking, or tool block   | Once per block          |
+| `content_block_delta` | A chunk of that block (for text, `text_delta`) | Many times per block    |
+| `content_block_stop`  | The block is complete                          | Once per block          |
+| `message_delta`       | `stop_reason` and final output token usage     | Once, near the end      |
+| `message_stop`        | The message is complete                        | Once, last              |
+
+You rarely handle these events by hand. Both official SDKs wrap them in a helper
+that accumulates the message for you, which is what the rest of this lesson uses.
+
+## Stream text with the SDK
+
+<Steps>
+
+1. Install the SDK for your language.
+
+   <Tabs syncKey="lang">
+     <TabItem label="Python">
+
+     ```bash
+     pip install anthropic
+     ```
+
+     </TabItem>
+     <TabItem label="TypeScript">
+
+     ```bash
+     npm install @anthropic-ai/sdk
+     ```
+
+     </TabItem>
+   </Tabs>
+
+2. Make sure the SDK can find credentials. On your own machine, `ant auth login`
+   signs you in through the browser, and the SDK picks it up automatically. You can
+   also set the `ANTHROPIC_API_KEY` environment variable instead.
+
+3. Call the streaming helper and print each text chunk as it arrives.
+
+   <Tabs syncKey="lang">
+     <TabItem label="Python">
+
+     ```python title="stream.py"
+     import anthropic
+
+     client = anthropic.Anthropic()  # reads credentials from the environment
+
+     with client.messages.stream(
+         model="claude-opus-5-6",
+         max_tokens=64000,
+         messages=[
+             {"role": "user", "content": "Explain idempotency keys to a new engineer."}
+         ],
+     ) as stream:
+         for text in stream.text_stream:
+             print(text, end="", flush=True)
+     ```
+
+     </TabItem>
+     <TabItem label="TypeScript">
+
+     ```ts title="stream.ts"
+     import Anthropic from "@anthropic-ai/sdk";
+
+     const client = new Anthropic(); // reads credentials from the environment
+
+     const stream = client.messages.stream({
+       model: "claude-opus-5-6",
+       max_tokens: 64000,
+       messages: [
+         { role: "user", content: "Explain idempotency keys to a new engineer." },
+       ],
+     });
+
+     stream.on("text", (text) => process.stdout.write(text));
+
+     await stream.finalMessage();
+     ```
+
+     </TabItem>
+   </Tabs>
+
+</Steps>
+
+<Callout type="tip" title="Why such a high max_tokens?">
+  `max_tokens` is a ceiling, not a target. You only pay for tokens Claude actually
+  writes. With streaming there's no timeout risk, so give the model room and avoid
+  answers that get cut off mid-sentence.
+</Callout>
+
+## Get the final message
+
+Showing text as it arrives is half the job. You usually also need the complete
+response: to store it, to check why the model stopped, or to log token usage. The
+helpers build it while they stream, so you don't have to stitch chunks together
+yourself.
+
+<Tabs syncKey="lang">
+  <TabItem label="Python">
+
+  ```python ins={8-11}
+  with client.messages.stream(
+      model="claude-opus-5-6",
+      max_tokens=64000,
+      messages=[{"role": "user", "content": "Summarize our onboarding doc."}],
+  ) as stream:
+      for text in stream.text_stream:
+          print(text, end="", flush=True)
+      message = stream.get_final_message()
+
+  print(f"\n\nStopped because: {message.stop_reason}")
+  print(f"Output tokens: {message.usage.output_tokens}")
+  ```
+
+  </TabItem>
+  <TabItem label="TypeScript">
+
+  ```ts ins={9-12}
+  const stream = client.messages.stream({
+    model: "claude-opus-5-6",
+    max_tokens: 64000,
+    messages: [{ role: "user", content: "Summarize our onboarding doc." }],
+  });
+
+  stream.on("text", (text) => process.stdout.write(text));
+
+  const message = await stream.finalMessage();
+
+  console.log(`\n\nStopped because: ${message.stop_reason}`);
+  console.log(`Output tokens: ${message.usage.output_tokens}`);
+  ```
+
+  </TabItem>
+</Tabs>
+
+<Callout type="warning" title="Always check stop_reason">
+  A stream can end for reasons other than Claude finishing its answer. `end_turn`
+  means it finished. `max_tokens` means the answer was cut off. `refusal` means the
+  request was declined. Check it before you treat the text as complete.
+</Callout>
+
+## Working with raw events
+
+Sometimes you need more than text: showing a "thinking…" indicator, rendering tool
+calls as they form, or updating a token counter. Iterate over the stream itself to
+get every event.
+
+<Tabs syncKey="lang">
+  <TabItem label="Python">
+
+  ```python
+  with client.messages.stream(
+      model="claude-opus-5-6",
+      max_tokens=64000,
+      messages=[{"role": "user", "content": "Draft a rollout plan."}],
+  ) as stream:
+      for event in stream:
+          if event.type == "content_block_start":
+              print(f"\n[{event.content_block.type} block started]")
+          elif event.type == "content_block_delta" and event.delta.type == "text_delta":
+              print(event.delta.text, end="", flush=True)
+          elif event.type == "message_delta":
+              print(f"\n[stop_reason: {event.delta.stop_reason}]")
+  ```
+
+  </TabItem>
+  <TabItem label="TypeScript">
+
+  ```ts
+  const stream = client.messages.stream({
+    model: "claude-opus-5-6",
+    max_tokens: 64000,
+    messages: [{ role: "user", content: "Draft a rollout plan." }],
+  });
+
+  for await (const event of stream) {
+    if (event.type === "content_block_start") {
+      console.log(`\n[${event.content_block.type} block started]`);
+    } else if (event.type === "content_block_delta" && event.delta.type === "text_delta") {
+      process.stdout.write(event.delta.text);
+    } else if (event.type === "message_delta") {
+      console.log(`\n[stop_reason: ${event.delta.stop_reason}]`);
+    }
+  }
+  ```
+
+  </TabItem>
+</Tabs>
+
+On the wire, those events look like this:
+
+```txt title="Server-sent events"
+event: message_start
+data: {"type":"message_start","message":{"id":"msg_...","type":"message",...}}
+
+event: content_block_start
+data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hello"}}
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":0}
+
+event: message_delta
+data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":12}}
+
+event: message_stop
+data: {"type":"message_stop"}
+```
+
+## Show what the model is thinking
+
+Claude Opus 5.6 thinks before it answers, and on a hard question that can take a
+while. With the default settings, the thinking block streams with no text, so the user
+just waits. Ask for a summary of the reasoning, and you can show progress while the
+model works.
+
+<Tabs syncKey="lang">
+  <TabItem label="Python">
+
+  ```python ins={4}
+  with client.messages.stream(
+      model="claude-opus-5-6",
+      max_tokens=64000,
+      thinking={"type": "adaptive", "display": "summarized"},
+      messages=[{"role": "user", "content": "Plan a zero-downtime database migration."}],
+  ) as stream:
+      for event in stream:
+          if event.type == "content_block_delta":
+              if event.delta.type == "thinking_delta":
+                  print(event.delta.thinking, end="", flush=True)  # show it dimmed in a UI
+              elif event.delta.type == "text_delta":
+                  print(event.delta.text, end="", flush=True)
+  ```
+
+  </TabItem>
+  <TabItem label="TypeScript">
+
+  ```ts ins={4}
+  const stream = client.messages.stream({
+    model: "claude-opus-5-6",
+    max_tokens: 64000,
+    thinking: { type: "adaptive", display: "summarized" },
+    messages: [{ role: "user", content: "Plan a zero-downtime database migration." }],
+  });
+
+  for await (const event of stream) {
+    if (event.type === "content_block_delta") {
+      if (event.delta.type === "thinking_delta") {
+        process.stdout.write(event.delta.thinking); // show it dimmed in a UI
+      } else if (event.delta.type === "text_delta") {
+        process.stdout.write(event.delta.text);
+      }
+    }
+  }
+  ```
+
+  </TabItem>
+</Tabs>
+
+`display` only changes what you see. The model thinks, and you're billed for it, the
+same either way. The summary is written for people, so show it as progress, not as
+part of the answer.
+
+On Claude Opus 5.6, each summary arrives once that stretch of reasoning ends, not word
+by word. While the model thinks, the API sends an empty `thinking_delta` about once a
+second. Show a "Thinking…" indicator until the summary text arrives, and if your client
+has an idle timeout, reset it on every event, not only on text.
+
+## Handle errors mid-stream
+
+Errors can reach you at two points. If the request fails before the stream starts,
+for example a bad credential, a rate limit that outlasted the SDK's retries, or an
+overloaded API, you get the same typed errors as a normal request. The
+[errors lesson](/claude-api/api-essentials/errors-and-rate-limits/) covers them.
+
+Once the stream has started, nothing is retried for you. A dropped connection raises
+`APIConnectionError`. An error event sent by the API raises a general
+`APIStatusError` (in TypeScript, `APIError`), even when the cause is an overload, so
+check its `type`. Either way, throw away the partial text, because it's incomplete.
+
+```python
+try:
+    with client.messages.stream(
+        model="claude-opus-5-6",
+        max_tokens=64000,
+        messages=[{"role": "user", "content": "Write the release notes."}],
+    ) as stream:
+        for text in stream.text_stream:
+            print(text, end="", flush=True)
+except anthropic.RateLimitError:
+    print("\nStill rate limited after the SDK's retries. Try again later.")
+except anthropic.APIConnectionError:
+    print("\nConnection lost. Discard the partial answer and retry.")
+except anthropic.APIStatusError as error:
+    # Also what an error event in the middle of the stream raises.
+    print(f"\nAPI error ({error.type}): {error.message}")
+```
+
+<Callout type="in-the-field">
+  When a customer says "the AI feels slow," check whether the app streams before you
+  touch the model or the prompt. <Term id="ttft">Time to first token</Term> is what
+  people feel, and streaming changes it more than anything else.
+</Callout>
+
+## Practice
+
+<Exercise title="Show progress while Claude writes" minutes={15}>
+  Write a script that streams a response and, after the stream ends, prints how many
+  text chunks arrived, the `stop_reason`, and the output token count. If the
+  `stop_reason` is `max_tokens`, print a warning that the answer was cut off.
+
+  <div slot="hint">
+    Iterate over the stream's events and count the `content_block_delta` events
+    whose `delta.type` is `text_delta`. Then call `get_final_message()`.
+  </div>
+
+  <div slot="solution">
+
+  ```python title="progress.py"
+  import anthropic
+
+  client = anthropic.Anthropic()
+  chunks = 0
+
+  with client.messages.stream(
+      model="claude-opus-5-6",
+      max_tokens=64000,
+      messages=[{"role": "user", "content": "Write a short onboarding checklist."}],
+  ) as stream:
+      for event in stream:
+          if event.type == "content_block_delta" and event.delta.type == "text_delta":
+              chunks += 1
+              print(event.delta.text, end="", flush=True)
+      message = stream.get_final_message()
+
+  print(f"\n\n{chunks} chunks, stop_reason={message.stop_reason}, "
+        f"{message.usage.output_tokens} output tokens")
+  if message.stop_reason == "max_tokens":
+      print("Warning: the answer was cut off.")
+  ```
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Stream anything a person waits for, and any request with a long output.
+- Use the SDK helpers: `text_stream` in Python, the `text` event in TypeScript.
+- Call `get_final_message()` or `finalMessage()` to get the full message and usage.
+- Check `stop_reason` before treating the output as complete.
+</KeyTakeaways>

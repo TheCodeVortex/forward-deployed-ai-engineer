@@ -1,0 +1,33 @@
+questions:
+  - prompt: Why alert on the error budget's burn rate over two windows instead of on error rate above 1%?
+    options:
+      - It pages less often on short blips, still catches slow leaks, and clears soon after the fix
+      - Burn rates are cheaper to compute
+      - Error rates can't be measured for LLM calls
+      - It removes the need for an SLO
+    answer: 0
+    explanation: The long window shows the problem is big enough to matter, and the short window shows it's still happening. A fixed threshold pages on every blip and misses a slow leak.
+  - prompt: A prompt change makes answers worse but every request returns 200. What catches it first?
+    options:
+      - The availability burn-rate alert
+      - The latency warning
+      - A synthetic probe of fixed eval cases run against production, graded by code
+      - The monthly invoice
+    answer: 2
+    explanation: Quiet failures produce no errors. In the simulation, only the probe saw the 04:00 change, 10 minutes after it shipped.
+  - prompt: An incident starts 20 minutes after a prompt version went to 100%. What's the first move?
+    options:
+      - Debug the prompt in production until you find the problem line
+      - Roll back to the previous prompt version, then investigate
+      - Switch to a bigger model
+      - Wait for customer reports to confirm it
+    answer: 1
+    explanation: Versioned prompts and flags make rollback a quick config change you can undo. Debugging while the bad version is live keeps hurting customers.
+  - prompt: Which postmortem finding is blameless and useful?
+    options:
+      - The engineer should have been more careful with the prompt
+      - The model made a mistake
+      - Nobody could have predicted this
+      - A prompt change could reach all traffic without an eval run or a canary
+    answer: 3
+    explanation: Describe what the system and process allowed, so the fix is a change to them, such as an eval gate, a canary, or a new alert, with an owner and a due date.

@@ -1,0 +1,33 @@
+---
+/**
+ * Wraps any markup that shows progress for a set of lessons. progress-dom.ts sets
+ * `data-fp-state` and `--fp-progress` on it, and fills `[data-fp-count]`,
+ * `[data-fp-percent]`, `[data-fp-state-label]`, and any ProgressBar inside.
+ */
+import type { LessonRef } from '~/lib/curriculum';
+
+interface Props {
+  lessons: LessonRef[];
+  total: number;
+  available: number;
+  as?: 'div' | 'li' | 'section' | 'article' | 'header';
+  class?: string;
+  [attr: `data-${string}`]: string | undefined;
+  id?: string;
+  'aria-label'?: string;
+}
+
+const { lessons, total, available, as: Tag = 'div', class: className, ...rest } = Astro.props;
+---
+
+<Tag
+  class={className}
+  data-fp-meter
+  data-fp-lessons={lessons.map((l) => l.id).join(' ')}
+  data-fp-total={total}
+  data-fp-available={available}
+  data-fp-state={available > 0 ? 'todo' : 'soon'}
+  {...rest}
+>
+  <slot />
+</Tag>

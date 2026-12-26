@@ -1,0 +1,573 @@
+---
+title: Handling PII
+description: Find personal data in an AI feature's prompts, logs, and outputs, keep less of it, and delete it on time. Detectors with checksums measured for precision and recall, pseudonymization before the model call, a retention job with erasure, and what Anthropic's data terms say.
+type: lesson
+status: complete
+level: intermediate
+estimatedTime: 50
+prerequisites:
+  - production/operating/observability-and-tracing
+  - security/threats/data-exfiltration-and-tool-risks
+objectives:
+  - Identify PII in prompts, logs, and outputs
+  - Minimize and redact personal data
+  - Set retention to match policy
+tags: [security, privacy, pii, redaction, retention, gdpr]
+lastUpdated: 2026-12-26
+lastVerified: 2026-12-26
+sources:
+  - label: API and data retention (Claude docs)
+    url: https://platform.claude.com/docs/en/manage-claude/api-and-data-retention
+  - label: Data residency (Claude docs)
+    url: https://platform.claude.com/docs/en/manage-claude/data-residency
+  - label: Anthropic Data Processing Addendum
+    url: https://www.anthropic.com/legal/data-processing-addendum
+  - label: Anthropic subprocessors
+    url: https://trust.anthropic.com/subprocessors
+  - label: Presidio (open-source PII detection)
+    url: https://data-privacy-stack.github.io/presidio/
+  - label: General Data Protection Regulation (EUR-Lex)
+    url: https://eur-lex.europa.eu/eli/reg/2016/679/oj
+sidebar:
+  order: 1
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz, Term } from '~/components/mdx';
+
+<Term id="pii">Personal data</Term> gets into an AI feature without anyone deciding
+it should. A customer pastes their card number into a support chat. A retrieval step
+pulls a whole customer record when it needed the order status. A trace stores every
+prompt for 400 days because nobody set a period. None of that is a model problem, and
+all of it shows up in a security review. This lesson takes a ticket summariser and
+does three things: finds the personal data, keeps less of it, and deletes what's left
+on time.
+
+The code is in the `handling-pii` folder of
+[fde-security.zip](/downloads/fde-security.zip). Set-up is in the
+[prompt injection lesson](/security/threats/prompt-injection/#get-the-code).
+
+## Where PII shows up
+
+Follow one customer message through the system and list every place it lands:
+
+| Where | What ends up there | Often missed because |
+| --- | --- | --- |
+| Prompts | The message, retrieved documents, tool results | Tools return whole records |
+| Outputs | Names and details the model repeats back | Nobody reads outputs for data |
+| Logs and traces | Every prompt and reply, if content capture is on | Debug logging left on after launch |
+| Eval sets | Real tickets copied in as test cases | "It's only for testing" |
+| Caches and vector stores | Embedded documents and cached answers | They're not called databases |
+| Feedback and labels | Conversations flagged by users or reviewers | Exported to spreadsheets |
+| The provider | Requests and responses, for its retention period | Covered by a contract nobody read |
+
+The table is also the start of the review: each row needs an answer to "do we need
+it here, and for how long?"
+
+## Minimization and redaction
+
+The cheapest personal data to protect is the data you never collect. Before redacting
+anything, cut what goes in:
+
+- **Ask tools for fields, not records.** An order lookup for a delivery question
+  needs the status and the date, not the customer's address and payment details.
+- **Don't send what the task doesn't use.** A summariser for the support team doesn't
+  need the customer's phone number to write "customer reports a missing parcel".
+- **Don't log content by default.** Log IDs, token counts, and outcomes; keep
+  content capture for sampled, short-lived debugging.
+
+What can't be cut gets redacted. Detectors for structured data are patterns plus,
+where the format has one, a checksum: a 16-digit order reference that fails the Luhn
+check isn't a card number.
+
+```python title="handling-pii/pii.py"
+"""Find common personal data in text, with checksums where the format has one.
+
+Patterns find candidates; validation throws out lookalikes. A 16-digit order reference
+that fails the Luhn check isn't a card number, and a string that fails the IBAN mod-97
+check isn't an IBAN. Names and addresses have no pattern: see the lesson for those.
+"""
+
+import re
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Span:
+    kind: str
+    start: int
+    end: int
+    text: str
+
+
+def luhn(digits: str) -> bool:
+    total = 0
+    for i, ch in enumerate(reversed(digits)):
+        n = int(ch) * (2 if i % 2 else 1)
+        total += n - 9 if n > 9 else n
+    return total % 10 == 0
+
+
+def iban_valid(raw: str) -> bool:
+    s = raw.replace(" ", "").upper()
+    moved = s[4:] + s[:4]
+    return int("".join(str(int(c, 36)) for c in moved)) % 97 == 1
+
+
+def phone_valid(raw: str) -> bool:
+    return 10 <= sum(c.isdigit() for c in raw) <= 15
+
+
+DETECTORS = [
+    ("EMAIL", re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+"), None),
+    (
+        "IBAN",
+        re.compile(r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,4})?\b"),
+        iban_valid,
+    ),
+    ("CARD", re.compile(r"\b\d(?:[ -]?\d){12,18}\b"), lambda s: luhn(re.sub(r"\D", "", s))),
+    ("PHONE", re.compile(r"(?<![\w-])\+?\(?\d[\d ()-]{8,}\d\b"), phone_valid),
+    ("POSTCODE", re.compile(r"\b[A-Z]{1,2}\d[A-Z\d]? ?\d[A-Z]{2}\b"), None),
+]
+
+
+def find(text: str) -> list[Span]:
+    """Every detected span, earlier detectors winning where two overlap."""
+    spans: list[Span] = []
+    for kind, pattern, valid in DETECTORS:
+        for m in pattern.finditer(text):
+            if valid and not valid(m.group()):
+                continue
+            if any(m.start() < s.end and s.start < m.end() for s in spans):
+                continue
+            spans.append(Span(kind, m.start(), m.end(), m.group()))
+    return sorted(spans, key=lambda s: s.start)
+
+
+def redact(text: str) -> str:
+    """Replace each span with its kind, like [EMAIL]."""
+    for s in reversed(find(text)):
+        text = text[: s.start] + f"[{s.kind}]" + text[s.end :]
+    return text
+```
+
+### Measure the detectors
+
+A redactor you haven't measured is a guess. Score it against labelled text, kind by
+kind.
+
+<Callout type="note" title="Simulated data">
+`labeled_pii.jsonl` is 30 made-up support messages with every personal-data span
+labelled by hand, including lookalikes that aren't personal data: order references,
+part numbers, a VAT number, a store code, a card's last four digits.
+</Callout>
+
+```python title="handling-pii/evaluate_redaction.py"
+"""Measure the detectors on labelled text: precision and recall per kind of personal data.
+
+  uv run evaluate_redaction.py labeled_pii.jsonl
+A detected span counts as correct only if its kind and position match a labelled span
+exactly. Recall is what matters most for redaction: a missed email is a leak.
+"""
+
+import json
+import sys
+from collections import Counter
+
+from pii import find
+
+true_pos: Counter[str] = Counter()
+false_pos: Counter[str] = Counter()
+false_neg: Counter[str] = Counter()
+misses: list[str] = []
+with open(sys.argv[1], encoding="utf-8") as f:
+    for line in f:
+        row = json.loads(line)
+        gold = {(s["kind"], s["start"], s["end"]) for s in row["spans"]}
+        found = {(s.kind, s.start, s.end) for s in find(row["text"])}
+        for kind, *_ in gold & found:
+            true_pos[kind] += 1
+        for kind, start, end in found - gold:
+            false_pos[kind] += 1
+            misses.append(f"  wrongly flagged {kind}: {row['text'][start:end]!r}")
+        for kind, start, end in gold - found:
+            false_neg[kind] += 1
+            misses.append(f"  missed {kind}: {row['text'][start:end]!r}")
+
+print(f"{'kind':10}{'labelled':>9}{'found':>7}{'precision':>11}{'recall':>8}")
+for kind in sorted(set(true_pos) | set(false_pos) | set(false_neg)):
+    tp, fp, fn = true_pos[kind], false_pos[kind], false_neg[kind]
+    precision = f"{tp / (tp + fp):.0%}" if tp + fp else "-"
+    recall = f"{tp / (tp + fn):.0%}" if tp + fn else "-"
+    print(f"{kind:10}{tp + fn:>9}{tp + fp:>7}{precision:>11}{recall:>8}")
+print()
+print("\n".join(sorted(misses)))
+```
+
+```sh
+uv run evaluate_redaction.py labeled_pii.jsonl
+```
+
+```txt wrap=false
+kind       labelled  found  precision  recall
+ADDRESS           2      0          -      0%
+CARD              2      3        67%    100%
+EMAIL             3      3       100%    100%
+IBAN              1      1       100%    100%
+NAME              5      0          -      0%
+PHONE             5      7        71%    100%
+POSTCODE          4      4       100%    100%
+
+  missed ADDRESS: '12 High Street'
+  missed ADDRESS: 'Flat 4, 9 Mill Lane'
+  missed NAME: 'Alex Kim'
+  missed NAME: 'Chris'
+  missed NAME: 'Jordan'
+  missed NAME: 'Priya Shah'
+  missed NAME: 'Sam Patel'
+  wrongly flagged CARD: '4000 0000 0000 0002'
+  wrongly flagged PHONE: '1234 5698 7654 33'
+  wrongly flagged PHONE: '2026-1229-01'
+```
+
+Read it the way a reviewer would:
+
+- **Recall is the number that matters.** A missed email is a leak; a part number
+  redacted by mistake costs a little readability. Structured kinds are at 100%.
+- **Names and street addresses are at 0%.** They have no pattern. "Jordan will
+  collect it" and "we ship to Jordan" look the same to a regex. Catching them needs a
+  named-entity model, such as [Presidio](https://data-privacy-stack.github.io/presidio/)
+  with a language model behind it, or an LLM-based detector. Measure either one with
+  this same script before you trust it.
+- **The false alarms are instructive.** `4000 0000 0000 0002` is a product serial
+  that happens to pass Luhn: it's a well-known test card number. The phone detector
+  read the tail of an IBAN that failed its checksum, and a part number, as phone
+  numbers. Here, flagging them is the safe failure, so leave it.
+
+### Pseudonymize before the model call
+
+Redacting to `[EMAIL]` works for logs. It doesn't work when the answer has to refer
+to the value: "I've emailed [EMAIL]" helps nobody. Pseudonymization swaps each value
+for a token the model can carry through, and swaps it back in your process:
+
+```python title="handling-pii/vault.py"
+"""Pseudonymize text before it goes to the model, and put the real values back in the answer.
+
+The model sees <EMAIL_1> instead of the address, so the address isn't in the prompt,
+the provider's logs, or your traces. The mapping stays in your process (in production,
+in a store with the same access rules as the original data) and is dropped when the
+conversation ends.
+"""
+
+from pii import find
+
+
+class Vault:
+    def __init__(self) -> None:
+        self.to_token: dict[str, str] = {}
+        self.to_value: dict[str, str] = {}
+
+    def pseudonymize(self, text: str) -> str:
+        for s in reversed(find(text)):
+            token = self.to_token.get(s.text)
+            if token is None:
+                n = sum(t.startswith(f"<{s.kind}_") for t in self.to_value) + 1
+                token = f"<{s.kind}_{n}>"
+                self.to_token[s.text], self.to_value[token] = token, s.text
+            text = text[: s.start] + token + text[s.end :]
+        return text
+
+    def restore(self, text: str) -> str:
+        for token, value in self.to_value.items():
+            text = text.replace(token, value)
+        return text
+```
+
+```sh
+uv run test_vault.py
+```
+
+```txt
+PASS values removed: Email <EMAIL_1>, then <EMAIL_1> again, or ring <PHONE_1>.
+PASS same value, same token: <EMAIL_1> twice
+PASS round trip: restore(pseudonymize(text)) == text
+PASS numbering continues: New address: <EMAIL_2>
+PASS answer restored: I've emailed sam@example.com and will call 07700 900123.
+PASS separate conversations: a new vault knows nothing
+```
+
+The summariser uses it. A short summary per ticket, thousands of times a day, is work
+for Claude Haiku 5.5:
+
+```python title="handling-pii/summarize_ticket.py"
+"""Summarise a support ticket for the team without sending its personal data to the model.
+
+uv run --env-file ../.env summarize_ticket.py
+"""
+
+import anthropic
+
+from vault import Vault
+
+# One short summary per ticket, thousands a day: Haiku is enough, and cheap at volume.
+MODEL = "claude-haiku-5-5"
+TICKET = (
+    "Hi, it's Sam. Order SO-104233 never arrived. Email me at sam.patel@example.com or call "
+    "07700 900123. If it's lost, refund card 4111 1111 1111 1111. I'm at SW1A 1AA."
+)
+
+vault = Vault()
+safe = vault.pseudonymize(TICKET)
+print("sent to the model:\n" + safe + "\n")
+
+response = anthropic.Anthropic().messages.create(
+    model=MODEL,
+    max_tokens=300,
+    system="Summarise the ticket in one sentence for the support team. Keep placeholders "
+    "like <EMAIL_1> exactly as they are.",
+    messages=[{"role": "user", "content": safe}],
+)
+summary = "".join(b.text for b in response.content if b.type == "text")
+print("model's summary:\n" + summary + "\n")
+print("for the team:\n" + vault.restore(summary))
+```
+
+```sh
+uv run --env-file ../.env summarize_ticket.py
+```
+
+The first block is local and was run as shown; the model's part has this shape:
+
+```txt wrap=false
+sent to the model:
+Hi, it's Sam. Order SO-104233 never arrived. Email me at <EMAIL_1> or call <PHONE_1>. If it's lost, refund card <CARD_1>. I'm at <POSTCODE_1>.
+
+model's summary:
+<one sentence, with placeholders such as <EMAIL_1> kept>
+
+for the team:
+<the same sentence, with the real values back>
+```
+
+<Callout type="note" title="Not run against the API">
+`summarize_ticket.py` was type-checked and run against a local mock of the Messages
+API. The pseudonymized text above is real output; the mock's reply isn't a summary.
+Check on real tickets that the model keeps the placeholders exactly: one that writes
+`<email_1>` or drops the brackets leaves a token in the team's view.
+</Callout>
+
+Notice what got through: "Sam". The vault can only hide what the detectors find, so
+the 0% name recall above is still 0% here. Pseudonymization reduces what the model
+and its logs see; it doesn't make a prompt anonymous.
+
+## Retention and deletion
+
+Every store in the first table needs a retention period, and something that enforces
+it. A policy in a document deletes nothing:
+
+```python title="handling-pii/retention.py"
+"""Delete what the policy says you no longer keep, and erase one customer on request.
+
+  uv run retention.py logs/ 2026-12-26
+Each log is a JSONL file in the folder, one record per line, with an ISO "ts" and a
+"user_id". Run it daily from a scheduler. Logs without a policy entry are reported, not
+skipped silently: a new log nobody gave a retention period is how data piles up.
+"""
+
+import json
+import sys
+from collections.abc import Callable
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+# Days to keep each log. Write these down with whoever owns your privacy policy.
+POLICY = {"traces": 30, "chat_log": 90, "approvals": 365}
+
+
+def rewrite(path: Path, keep: Callable[[dict], bool]) -> int:
+    """Rewrite a JSONL file with only the records keep() accepts; return how many went."""
+    lines = path.read_text(encoding="utf-8").splitlines()
+    kept = [line for line in lines if keep(json.loads(line))]
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text("".join(line + "\n" for line in kept), encoding="utf-8")
+    tmp.replace(path)
+    return len(lines) - len(kept)
+
+
+def delete_older(path: Path, cutoff: date) -> int:
+    start = datetime.combine(cutoff, datetime.min.time())
+    return rewrite(path, lambda r: datetime.fromisoformat(r["ts"]) >= start)
+
+
+def apply_policy(folder: Path, today: date) -> list[str]:
+    report = []
+    for path in sorted(folder.glob("*.jsonl")):
+        days = POLICY.get(path.stem)
+        if days is None:
+            report.append(f"NO POLICY {path.name}: give it a retention period")
+            continue
+        gone = delete_older(path, today - timedelta(days=days))
+        report.append(f"{path.stem}: deleted {gone} records older than {days} days")
+    return report
+
+
+def erase_user(folder: Path, user_id: str) -> int:
+    """Delete every record about one person, in every log. Returns the count."""
+    return sum(rewrite(p, lambda r: r.get("user_id") != user_id) for p in folder.glob("*.jsonl"))
+
+
+if __name__ == "__main__":
+    print("\n".join(apply_policy(Path(sys.argv[1]), date.fromisoformat(sys.argv[2]))))
+```
+
+```sh
+uv run test_retention.py
+```
+
+```txt
+  chat_log: deleted 1 records older than 90 days
+  NO POLICY debug_dump.jsonl: give it a retention period
+  traces: deleted 1 records older than 30 days
+PASS old traces gone: kept the 2 within 30 days
+PASS boundary kept: day 30
+PASS chat log: 90-day limit
+PASS unknown log flagged: debug_dump
+PASS erasure: 1 record deleted, none left
+```
+
+Two parts of this matter in a review:
+
+- **Unknown logs are flagged.** A log with no policy entry is the one that grows
+  for years. The job says so on every run instead of ignoring it.
+- **Erasure covers every store.** Under the
+  [GDPR](https://eur-lex.europa.eu/eli/reg/2016/679/oj), storage limitation and data
+  minimisation are principles, and people can ask for their data to be erased.
+  `erase_user` covers the logs. A real erasure request also covers the vector store,
+  caches, eval sets, exported feedback, and backups, so write down where each one is
+  and how it's deleted before the first request arrives.
+
+## Provider data terms
+
+What Anthropic keeps is part of your answer to "where does the data go?". From the
+[API and data retention](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention)
+page:
+
+- **30 days by default.** API inputs and outputs are deleted from Anthropic's back
+  end within 30 days, with exceptions: files you upload with the Files API, a zero
+  data retention agreement, enforcement of the Usage Policy, and legal requirements.
+- **Flagged content is kept longer.** Inputs and outputs flagged for Usage Policy
+  violations can be kept for up to 2 years, and trust and safety scores for up to 7.
+- **No training without permission.** Retained data isn't used for training without
+  express permission.
+- **Some models need retention.** Covered models, Claude Opus 5.6 among them, require
+  30-day retention unless the organization qualifies for zero data retention. If a
+  customer needs ZDR, check the model's eligibility before you choose it.
+- **Contracts.** The [Data Processing Addendum](https://www.anthropic.com/legal/data-processing-addendum)
+  covers Anthropic as a processor, with standard contractual clauses for transfers,
+  and the [subprocessor list](https://trust.anthropic.com/subprocessors) names who
+  else handles data. HIPAA workloads need a business associate agreement and a
+  HIPAA-enabled organization.
+- **Where inference runs.** On the Claude API, `inference_geo` can be `"global"` or
+  `"us"`. For EU processing, use an EU inference profile or region on a cloud
+  platform; the [deployment options lesson](/production/shipping/deployment-options/#networking-and-data-residency)
+  covers residency per platform.
+
+These terms change. Read the current pages, not this summary, when you answer a
+customer.
+
+<Callout type="in-the-field" title="Find the data owner early">
+Ask in discovery who owns the customer's privacy policy, and get the retention
+periods from them in writing. Engineers pick 30 or 90 days because they're round
+numbers; the privacy team may have a 14-day rule for chat transcripts that your
+traces break on day 15.
+</Callout>
+
+<Callout type="interview-angle">
+  For "how would you handle PII in an LLM feature?", walk the data: list where it
+  lands, cut what the task doesn't need, redact with measured detectors, pseudonymize
+  when the answer must refer to values, and enforce retention in code, including the
+  provider's period.
+</Callout>
+
+<Exercise title="A PII review of an AI feature" minutes={35}>
+The summariser is going to a UK customer, whose tickets include National Insurance
+numbers such as `AB 12 34 56 C`. Do two things:
+
+1. Add an `NI_NUMBER` detector to `pii.py`. Measure it on `ni_lines.jsonl` (8 lines,
+   simulated, with lookalikes) and check the main set for regressions.
+2. Write the review for the feature: one row per place personal data lands, with
+   what's there, the action, and the retention period.
+
+  <div slot="hint">
+  The format is two letters, six digits, and a suffix A to D, with or without spaces
+  and in either case. Some letters are never used: the first letter is never D, F, I,
+  Q, U, or V; the second is never those or O; and the prefixes BG, GB, KN, NK, NT,
+  TN, and ZZ are never issued. Put the detector after IBAN, so a valid IBAN is
+  claimed first.
+  </div>
+
+  <div slot="solution">
+
+  Add the check above `DETECTORS`:
+
+  ```python title="pii.py (NI check)"
+  NOT_ISSUED = {"BG", "GB", "KN", "NK", "NT", "TN", "ZZ"}
+
+
+  def ni_valid(raw: str) -> bool:
+      return raw.replace(" ", "").upper()[:2] not in NOT_ISSUED
+  ```
+
+  And the entry after IBAN:
+
+  ```python title="pii.py (DETECTORS entry)"
+      (
+          "NI_NUMBER",
+          # First letter never D F I Q U V; second letter never those or O; suffix A-D.
+          re.compile(r"\b[A-CEGHJ-PR-TW-Z][A-CEGHJ-NPR-TW-Z] ?\d\d ?\d\d ?\d\d ?[A-D]\b", re.I),
+          ni_valid,
+      ),
+  ```
+
+  ```sh
+  uv run evaluate_redaction.py ni_lines.jsonl
+  ```
+
+  ```txt
+  kind       labelled  found  precision  recall
+  EMAIL             1      1       100%    100%
+  NI_NUMBER         4      4       100%    100%
+  ```
+
+  It rejects `TN 12 34 56 A` (a prefix never issued), `AB123456E` (bad suffix),
+  `GB123456A` (a part number), and `QQ 12 34 56 C`, a common documentation
+  example, because Q is never used. The main set's numbers don't change.
+
+  The review:
+
+  | Where | What's there | Action | Retention |
+  | --- | --- | --- | --- |
+  | Prompt to Haiku | Ticket text | Pseudonymize detected kinds; names still pass | Provider: 30 days |
+  | Summary to the team | Restored values | Show only to the ticket's team | With the ticket |
+  | Vault mapping | Values and tokens | In memory, one per ticket | Dropped after the call |
+  | Application logs | IDs, token counts, outcome | No content | 30 days |
+  | Eval set | Tickets used as test cases | Redacted copies only | Reviewed yearly |
+
+  Open items for the customer: name detection (0% recall, so names reach the model
+  and the provider's 30-day retention), and who approves the retention periods.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- List every place personal data lands: prompts, outputs, logs, evals, caches, vector
+  stores, feedback, and the provider.
+- Minimize first: fields not records, no content in logs by default.
+- Measure detectors for precision and recall on labelled data. Patterns with
+  checksums handle structured kinds; names and addresses need a model.
+- Pseudonymize when the answer must refer to values, and remember it only hides what
+  the detectors find.
+- Enforce retention in code, flag stores with no policy, plan erasure across every
+  store, and know the provider's terms.
+</KeyTakeaways>

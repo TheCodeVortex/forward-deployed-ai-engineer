@@ -1,0 +1,305 @@
+---
+title: Support-ticket triage agent
+description: An end-to-end engagement at a homeware retailer, covering ticket classification and routing, reply drafts, and the effect on response time. The refund tickets that two queues both claimed, the confusion matrix that found them, and the drafts built too early.
+type: case-study
+status: complete
+level: intermediate
+estimatedTime: 35
+prerequisites:
+  - claude-api/tool-use/structured-outputs
+  - evals/eval-foundations/building-eval-sets
+  - customer-craft/discovery-and-scoping/defining-success-metrics
+objectives:
+  - Follow an engagement from discovery to production
+  - See how classification, tools, and evals fit together
+  - Learn from the decisions that went wrong
+tags: [case-studies, classification, routing, evals]
+lastUpdated: 2026-12-26
+lastVerified: 2026-12-26
+sources:
+  - label: Models overview (Claude docs)
+    url: https://platform.claude.com/docs/en/about-claude/models/overview
+sidebar:
+  order: 1
+---
+
+import { Callout, Exercise, KeyTakeaways, Quiz } from '~/components/mdx';
+
+<Callout type="note" title="A fictional engagement">
+Example Homeware is fictional, and this engagement is a composite of common FDE
+projects. Every number in it is simulated, including the outputs of the scripts.
+</Callout>
+
+The analysis script is in the `support-ticket-triage-agent` folder of
+[fde-case-studies.zip](/downloads/fde-case-studies.zip). It needs only the standard
+library.
+
+## The customer and the problem
+
+Example Homeware sells furniture and homeware online. Its support inbox gets about
+9,000 tickets a week, from order status questions to damaged sofas. Thirty agents
+work in four queues: delivery, returns and refunds, billing, and product damage. A
+team of three dispatchers reads every new ticket and moves it to a queue.
+
+The support director, Leah, opened the first call with the number she reports every
+month: a median of 19 hours to first response. Her team blamed the dispatchers. The
+dispatchers blamed tickets that "could go anywhere". She wanted an agent to route
+tickets and answer the easy ones.
+
+## Discovery and scoping
+
+The FDE spent the first two days with the dispatchers rather than in meetings. Three
+things came out of it:
+
+- **Routing was the bottleneck, not replies.** Tickets waited a median of 11 hours to
+  be routed, and agents answered most of them within hours once they arrived.
+- **About one ticket in ten was moved twice.** An agent opened it, decided it
+  belonged elsewhere, and sent it back.
+- **Nobody agreed on refunds.** "Where's my refund?" went to billing if the customer
+  had been charged, and to returns if they'd sent something back, except when it
+  didn't. Two dispatchers labelling the same 200 tickets disagreed on 7% of them,
+  almost all refunds.
+
+The scope followed from that. Phase one routes tickets, with a dispatcher reviewing
+anything the classifier isn't sure of. Phase two drafts replies for order status
+questions, using the order lookup the support assistant already had. The success
+metric was time to first response, with misrouted tickets under 5% as a guardrail.
+See [Scoping and requirements](/customer-craft/discovery-and-scoping/scoping-and-requirements/)
+and [Defining success metrics](/customer-craft/discovery-and-scoping/defining-success-metrics/).
+
+## Building the triage agent
+
+Despite the name in the statement of work, the triage "agent" is a
+[workflow](/agents/agent-fundamentals/workflows-vs-agents/): read the ticket, look up
+the order if there is one, choose a queue, done. Every step is known in advance, so
+there was no reason to let a model decide what to do next.
+
+The classifier returns a queue, a confidence of high or low, and a one-line reason,
+through [structured outputs](/claude-api/tool-use/structured-outputs/), so the
+answer is always one of the six queues. Low confidence goes to a dispatcher. The
+order lookup came from the earlier support assistant's tools, which saved two weeks.
+
+The model choice came from the eval, not from a preference. Claude Opus 5.6, Claude
+Sonnet 5.6, and Claude Haiku 5.5 routed the eval set within a point of each other,
+too close for 600 tickets to separate. Routing runs on every ticket and sits in front
+of every reply, so the team chose Claude Haiku 5.5 for speed and cost, and kept
+Claude Opus 5.6 for the reply drafts in phase two, where quality showed a clear
+difference. The reasoning is the one in
+[Communicating trade-offs](/customer-craft/working-with-stakeholders/communicating-trade-offs/).
+
+## Evals and the pilot
+
+The eval set was 600 past tickets, labelled by two dispatchers, with disagreements
+settled by Leah. The first run looked respectable:
+
+```sh
+uv run simulate_evals.py
+uv run confusion.py eval_v1.csv
+```
+
+Simulated data:
+
+```txt
+eval_v1.csv: 600 tickets, 89.0% routed correctly
+
+true / predicted  deliver returns billing damaged account   other
+delivery              171       3       .       .       .       6
+returns                 .     101      18       1       .       .
+billing                 .      22      67       .       1       .
+damaged_item            1       5       .      84       .       .
+account                 .       .       2       .      58       .
+other                   6       .       .       .       1      53
+
+queue             tickets  recall  precision
+delivery              180     95%        96%
+returns               120     84%        77%
+billing                90     74%        77%
+damaged_item           90     93%        99%
+account                60     97%        97%
+other                  60     88%        90%
+
+most common mistakes:
+  billing sent to returns: 22 (24% of billing)
+  returns sent to billing: 18 (15% of returns)
+  other sent to delivery: 6 (10% of other)
+  delivery sent to other: 6 (3% of delivery)
+```
+
+89% sounds close to the target until you read the matrix. Of the 66 mistakes, 40
+are billing and returns swapping refund tickets, the same tickets the dispatchers
+disagreed on. The model wasn't failing at the task; the task wasn't defined.
+
+The fix wasn't a better model. Leah wrote a rule: refunds for items sent back go to
+returns, and refunds for wrong charges go to billing. The team added it to the
+prompt with six examples, and checked the eval labels against it. The second run:
+
+```sh
+uv run confusion.py eval_v2.csv
+```
+
+Simulated data:
+
+```txt
+eval_v2.csv: 600 tickets, 94.0% routed correctly
+
+true / predicted  deliver returns billing damaged account   other
+delivery              175       2       .       .       .       3
+returns                 .     111       4       5       .       .
+billing                 .       5      83       .       2       .
+damaged_item            2       6       .      82       .       .
+account                 .       .       .       .      60       .
+other                   7       .       .       .       .      53
+
+queue             tickets  recall  precision
+delivery              180     97%        95%
+returns               120     92%        90%
+billing                90     92%        95%
+damaged_item           90     91%        94%
+account                60    100%        97%
+other                  60     88%        95%
+
+most common mistakes:
+  other sent to delivery: 7 (12% of other)
+  damaged_item sent to returns: 6 (7% of damaged_item)
+  returns sent to damaged_item: 5 (4% of returns)
+  billing sent to returns: 5 (6% of billing)
+```
+
+The analysis script:
+
+```python title="support-ticket-triage-agent/confusion.py"
+"""Show where a classifier goes wrong: a confusion matrix, recall and precision per
+queue, and the most common mistakes.
+
+  uv run confusion.py eval_v1.csv
+Accuracy alone says how often; the matrix says where. Most fixes come from the top
+two or three mistakes, and those are usually a definition problem, not a model one.
+"""
+
+import csv
+import sys
+from collections import Counter
+
+
+def main(path: str) -> None:
+    with open(path, encoding="utf-8", newline="") as f:
+        pairs = [(r["true_queue"], r["predicted_queue"]) for r in csv.DictReader(f)]
+    counts = Counter(pairs)
+    queues = sorted({t for t, _ in pairs}, key=lambda q: (-sum(t == q for t, _ in pairs), q))
+    right = sum(counts[q, q] for q in queues)
+    print(f"{path}: {len(pairs)} tickets, {right / len(pairs):.1%} routed correctly\n")
+
+    print(f"{'true / predicted':<17}" + "".join(f"{q[:7]:>8}" for q in queues))
+    for t in queues:
+        print(f"{t:<17}" + "".join(f"{counts[t, p] or '.':>8}" for p in queues))
+
+    print(f"\n{'queue':<17}{'tickets':>8}{'recall':>8}{'precision':>11}")
+    for q in queues:
+        actual = sum(counts[q, p] for p in queues)
+        predicted = sum(counts[t, q] for t in queues)
+        recall = counts[q, q] / actual
+        precision = counts[q, q] / predicted if predicted else 0.0
+        print(f"{q:<17}{actual:>8}{recall:>8.0%}{precision:>11.0%}")
+
+    mistakes = [(n, t, p) for (t, p), n in counts.items() if t != p]
+    print("\nmost common mistakes:")
+    for n, t, p in sorted(mistakes, reverse=True)[:4]:
+        share = n / sum(counts[t, x] for x in queues)
+        print(f"  {t} sent to {p}: {n} ({share:.0%} of {t})")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])
+```
+
+The pilot ran in two stages. For a week the classifier ran in shadow mode: it chose a
+queue for every ticket, the dispatchers routed as usual, and the team compared. Then
+it routed live for delivery and account tickets only, the two queues with the
+fewest mistakes, behind a [feature flag](/production/shipping/feature-flags-and-rollouts/)
+per queue.
+
+## Production and results
+
+After eight weeks in production, across all six queues:
+
+- **Time to first response** fell from a median of 19 hours to 7, because most
+  tickets reach a queue within minutes.
+- **Misrouted tickets** were 4% of the total, measured by tickets moved after routing.
+- **The dispatchers** handle low-confidence tickets, about one in eight, and the
+  escalations that used to wait behind routing.
+- **Reply drafts** for order status questions are used for about 60% of them.
+
+Leah reports the first number. The second is the one that kept the agents on side.
+
+## What we'd do differently
+
+- **Define the labels before labelling.** The refund rule took a day to write and
+  fixed half the mistakes. It should have come out of discovery, from the 7%
+  disagreement, before anyone built a classifier.
+- **Measure agreement between labellers first.** If two people agree on 93% of
+  tickets, a model won't reliably beat 93%, and the target should say so.
+- **Don't build phase two early.** A first version of the reply drafts was built in
+  week two, while routing was still unreliable. Agents ignored drafts on tickets that
+  had arrived in the wrong queue, and the first impression stuck. It took a relaunch
+  to get them used.
+- **Track the move rate from day one.** Tickets moved after routing is the cheapest
+  quality measure in production, and it existed in the help desk the whole time.
+
+<Callout type="interview-angle">
+  For "tell me about a classification project", say: the accuracy number hid where
+  the mistakes were; the confusion matrix showed two queues swapping refund tickets,
+  which was a definition problem, not a model problem. We fixed it with a written
+  rule and examples, piloted in shadow mode, rolled out per queue, and tracked the
+  move rate in production.
+</Callout>
+
+<Exercise title="Is v2 good enough to route every queue?" minutes={20}>
+Leah asks whether v2 can route all six queues live, given the 5% misroute guardrail.
+Use the v2 report above to answer her in three or four sentences, and say what you'd
+change next.
+
+  <div slot="hint">
+
+  36 tickets in 600 were misrouted. Is 6% clearly above 5%, given the sample? Which
+  queues have the most mistakes, and how costly is each kind of mistake?
+
+  </div>
+
+  <div slot="solution">
+
+  Not all of them yet. Overall, 36 of 600 tickets were misrouted: 6.0%, likely
+  between 4.4% and 8.2%. That's above the guardrail, though 600 tickets can't
+  rule out 5%.
+
+  The mistakes are concentrated. Delivery (5 of 180) and account (none) are well
+  under 5%. The rest:
+
+  - **Damaged items, returns, and billing** (8, 9, and 7 misrouted). Most go between
+    damaged items and returns: "it arrived broken and I want to send it back". It's
+    a definition question for Leah, like the refund rule: does damage take priority
+    over the return?
+  - **Other sent to delivery** (7 of 60). These tickets mention a delivery in passing.
+    It's a cheap mistake: the delivery queue sees it at once and moves it.
+
+  What to tell Leah: "Delivery and account can go live now. Returns, damaged items,
+  and billing need one more rule from you, about damaged items sent back, and
+  another eval run. Until then, a dispatcher routes those." Send low-confidence
+  tickets to a dispatcher whatever the queue, and track tickets moved after routing
+  from the first day.
+
+  </div>
+</Exercise>
+
+<Quiz />
+
+<KeyTakeaways>
+- Spend discovery with the people doing the work: the bottleneck was routing, not
+  replies.
+- Read the confusion matrix, not only the accuracy. The biggest mistakes were a
+  definition problem, fixed with a written rule and examples.
+- Measure agreement between labellers before setting a target for the model.
+- Build a workflow when the steps are known; choose the model per step from the eval,
+  and say why.
+- Pilot in shadow mode, roll out per queue behind a flag, and don't build the next
+  phase before the first one is trusted.
+</KeyTakeaways>

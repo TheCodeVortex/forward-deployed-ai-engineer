@@ -1,0 +1,15 @@
+---
+/**
+ * Every learnable page in curriculum order, as JSON, so "Continue" links can find
+ * the next unfinished lesson without a framework. Include once on pages that have
+ * an `a[data-fp-continue]`.
+ */
+import { getCurriculum } from '~/lib/curriculum';
+
+const { order } = await getCurriculum();
+const json = JSON.stringify(
+  order.map((l) => ({ id: l.id, title: l.title, href: l.href, stub: l.status === 'stub' })),
+);
+---
+
+<script is:inline type="application/json" id="fp-lesson-order" set:html={json} />

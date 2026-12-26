@@ -1,0 +1,33 @@
+questions:
+  - prompt: A customer wants the model with the highest published benchmark score. What's the main problem with choosing that way?
+    options:
+      - Benchmarks are always fabricated
+      - The benchmark doesn't contain the customer's tasks, and scores depend on settings, contamination, and averages that hide failure modes
+      - Higher-scoring models are always slower
+      - Benchmarks only measure cost
+    answer: 1
+    explanation: Benchmarks are useful for shortlisting. The choice itself should come from a bake-off on the customer's own work.
+  - prompt: Which comparison set is most useful for choosing a ticket-triage model?
+    options:
+      - 1,000 tickets invented by the engineering team
+      - A public benchmark of reading-comprehension questions
+      - 30 to 100 real tickets, labeled by support staff, covering common and high-stakes cases
+      - Ten tickets the current model already handles well
+    answer: 2
+    explanation: Real inputs carry the ambiguity and messiness that invented ones lack, and expert labels define what correct means.
+  - prompt: Two models each score 93% on 30 tasks, and they got the same 28 tasks right. What does that tell you?
+    options:
+      - Nothing distinguishes them on this set; decide on cost, latency, and the failures, or add harder tasks
+      - The cheaper model is strictly better
+      - The set is too hard
+      - You should average their answers
+    answer: 0
+    explanation: Only tasks where the models disagree carry information about which is better. Here there are none.
+  - prompt: Model A wins 5 discordant tasks and model B wins 3, out of 30. What should you conclude?
+    options:
+      - A is clearly better
+      - B is clearly better
+      - 'The gap could easily be noise: a sign test gives p of about 0.7'
+      - The test is invalid with repeated runs
+    answer: 2
+    explanation: Small sets can't detect small differences. Add tasks, or choose on the other axes.

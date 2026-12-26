@@ -1,0 +1,33 @@
+questions:
+  - prompt: You add OpenTelemetry to the support agent, but no anthropic.messages.create spans appear. What is the most likely cause?
+    options:
+      - The tracer provider was registered after the client made its first call
+      - The model doesn't support tracing
+      - Spans are only sent for streamed requests
+      - The tool runner turns tracing off
+    answer: 0
+    explanation: The SDK emits spans to the registered tracer provider, so register it before the first call. The Claude docs give this as the first check when no spans arrive.
+  - prompt: What should you pass as conversation_id?
+    options:
+      - The customer's email address, so you can find their traces
+      - The full first message of the conversation
+      - Your own opaque ID, such as the ticket ID, because it's exported in every content mode
+      - Nothing; it's only for Managed Agents
+    answer: 2
+    explanation: gen_ai.conversation.id is exported even in metadata_only mode, so it must not contain personal data or secrets.
+  - prompt: 'A customer got no answer about returns. The trace shows every span OK, and retrieve_policies has app.retrieval.hits 0. Where is the problem?'
+    options:
+      - The model, so switch to a larger one
+      - Retrieval found nothing to give the model, so fix retrieval and add the question to the retrieval evals
+      - The prompt, so add more instructions
+      - The tracing setup, because it should have raised an error
+    answer: 1
+    explanation: Quality problems often start in the inputs. With no policy in the context, the model had nothing to ground an answer in. Read retrieval and tools before blaming the model or the prompt.
+  - prompt: In the incident, model calls kept a p50 of about 1.4 s, but lookup_order's p95 went from 186 ms to 8.4 s. What do you tell the incident channel?
+    options:
+      - Claude is slow; wait for the status page
+      - Retry every model call twice
+      - Turn off tracing to reduce load
+      - The order service is the slow step; page its owner, and attach the slowest trace
+    answer: 3
+    explanation: Comparing before and after by span name points at the step that changed. The model is the visible part, but here the slow ticket spent most of its time in two order lookups.

@@ -1,0 +1,33 @@
+questions:
+  - prompt: A customer's assistant must answer "How many refunds did we issue in March?" from their help desk data. Why is RAG the wrong approach?
+    options:
+      - Embeddings can't represent numbers
+      - The answer is an aggregation over all records, which no single retrieved passage contains
+      - The help desk data is too small to index
+      - RAG can't handle dates
+    answer: 1
+    explanation: Retrieval returns a few similar passages. Counting across every record is a query for the system that holds them, through a read-only SQL or reporting tool.
+  - prompt: A 40-page policy manual changes twice a year and gets a few hundred questions a day. What should you try first?
+    options:
+      - A vector database with hybrid search and reranking
+      - Fine-tuning a model on the manual
+      - Sending the whole manual, document first, with prompt caching
+      - A web search tool
+    answer: 2
+    explanation: It fits easily, and every question shares it, so cached long context is simple, cheap, and sees the whole text. Measure it against retrieval if you have doubts.
+  - prompt: A customer asks for fine-tuning "so the model knows our product documentation". What's the best response?
+    options:
+      - Agree, since fine-tuning is the most accurate way to add knowledge
+      - Explain that fine-tuning teaches format and behaviour, not exact, current, citable facts, and propose retrieval or long context
+      - Suggest training a new model from scratch
+      - Say that models can't use documentation
+    answer: 1
+    explanation: Fine-tuned facts can't be cited and go stale when the documents change. Retrieval or long context puts the current text in front of the model at answer time.
+  - prompt: "A customer asks: 'Can I still return the kettle I bought in October?' Which design answers it reliably?"
+    options:
+      - RAG over the help centre alone
+      - A tool that looks up the order alone
+      - RAG for the returns policy and a tool for the order date, combined
+      - Long context over every order ever placed
+    answer: 2
+    explanation: The policy is prose in a document, and the purchase date is a record in the order system. Real assistants often need both.
